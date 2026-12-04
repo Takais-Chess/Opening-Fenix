@@ -256,18 +256,20 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2000, self.check_for_updates)
 
     def check_for_updates(self):
+        import os
         import sys
-        if "pytest" in sys.modules:
+        from PyQt6.QtCore import Qt
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
             return
         if sip.isdeleted(self):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
             return
         if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
             QTimer.singleShot(500, self.check_for_updates)
             return
-        from opening_fenix.core.services.update_service import UpdateCheckWorker
 
-        self.update_checker = UpdateCheckWorker(manual=False, parent=self)
-        self.update_checker.update_found.connect(self.on_update_found)
+        self.update_checker = None
 
         from opening_fenix.core.threads import AutoBackupThread
         self.backup_worker = AutoBackupThread(parent=self)
@@ -276,15 +278,16 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(3000, self._start_background_workers)
 
     def _start_background_workers(self):
+        from PyQt6.QtCore import Qt
         if sip.isdeleted(self):
             return
         if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
             QTimer.singleShot(500, self._start_background_workers)
             return
         try:
-            if hasattr(self, 'update_checker') and self.update_checker and not self.update_checker.isRunning():
-                logger.info("MainWindow: Starting background UpdateCheckWorker...")
-                self.update_checker.start(QThread.Priority.LowPriority)
+            if not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+                from opening_fenix.core.services.update_service import start_session_update_check
+                start_session_update_check(self, self.on_update_found)
             if hasattr(self, 'backup_worker') and self.backup_worker and not self.backup_worker.isRunning():
                 logger.info("MainWindow: Starting background AutoBackupThread...")
                 self.backup_worker.start(QThread.Priority.IdlePriority)
@@ -292,6 +295,19 @@ class MainWindow(QMainWindow):
             logger.warning(f"MainWindow error starting background workers: {e}")
 
     def on_update_found(self, release_info: dict):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication
+        if sip.isdeleted(self) or not self.isVisible() or self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
+            QTimer.singleShot(500, lambda info=release_info: self.on_update_found(info))
+            return
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(1000, lambda info=release_info: self.on_update_found(info))
+            return
+        from opening_fenix.core.services.update_service import consume_session_update_prompt
+        if not consume_session_update_prompt():
+            return
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
         UpdateDialog(release_info, self).exec()
 

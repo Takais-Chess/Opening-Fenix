@@ -248,7 +248,8 @@ class BugReportDialog(QDialog):
         self._source_window = parent
         self._upload_thread = None
         self.setWindowTitle(tr_ui("bug_report.title", "Fehler melden & Diagnose"))
-        self.setMinimumWidth(scale(490))
+        self.setMinimumSize(scale(510), scale(440))
+        self.resize(scale(540), scale(470))
         self.setModal(True)
 
         self.setStyleSheet(f"""
@@ -264,6 +265,9 @@ class BugReportDialog(QDialog):
                 color: {COLORS['brown_text']};
                 font-size: {scale(12)}px;
                 background: transparent;
+                spacing: {scale(8)}px;
+                min-height: {scale(24)}px;
+                padding: {scale(2)}px 0px;
             }}
             QPlainTextEdit {{
                 background-color: #ffffff;
@@ -310,7 +314,7 @@ class BugReportDialog(QDialog):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(scale(20), scale(18), scale(20), scale(18))
-        layout.setSpacing(scale(11))
+        layout.setSpacing(scale(12))
 
         lbl_title = QLabel(tr_ui("bug_report.heading", "Fehler melden & Diagnose"))
         lbl_title.setStyleSheet(f"font-size: {scale(16)}px; font-weight: bold;")

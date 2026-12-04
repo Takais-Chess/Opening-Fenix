@@ -64,10 +64,11 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     from opening_fenix.core.services.repertoire_core_service import RepertoireService
     from opening_fenix.core.services.training_service import TrainingManager
 
-    # Enforce ui_language in profile settings for this run
+    # Enforce ui_language and suppress onboarding tours in profile settings for this run
     orig_get_setting = TrainingManager.get_setting
     TrainingManager.get_setting = lambda self, k, *a, **kw: (
-        lang_code if k == "ui_language" else orig_get_setting(self, k)
+        lang_code if k == "ui_language"
+        else (True if k in ("creator_guide_shown", "trainer_guide_shown") else orig_get_setting(self, k))
     )
 
     # 1. Switch active language
@@ -181,6 +182,8 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
         translator.load_language(lang_code)
         from opening_fenix.creator.creator_window import CreatorWindow
         cwin = CreatorWindow(repertoire_name=chosen_repo)
+        cwin.config["creator_guide_shown"] = True
+        cwin.check_for_creator_onboarding = lambda: None
 
         tab_defs = [
             (0, "creator_tab_0_details", "Creator: 0 - Details & Moves"),
@@ -225,9 +228,15 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     # ─────────────────────────────────────────────────────────────
     print("\n--- [Section C] Unified Settings Dialog (All 14 Pages) ---")
     settings_dlg = None
+    orig_usd_get_setting = None
+    UnifiedSettingsDialog = None
     try:
         translator.load_language(lang_code)
         from opening_fenix.gui.dialogs.unified_settings_dialog import UnifiedSettingsDialog
+        orig_usd_get_setting = UnifiedSettingsDialog.get_setting
+        UnifiedSettingsDialog.get_setting = lambda self, k, default=None: (
+            lang_code if k == "ui_language" else orig_usd_get_setting(self, k, default)
+        )
         settings_dlg = UnifiedSettingsDialog()
 
         # Map sidebar items to capture
@@ -273,6 +282,8 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     except Exception as e:
         print(f"     [ERROR] UnifiedSettingsDialog: {e}")
     finally:
+        if UnifiedSettingsDialog is not None and orig_usd_get_setting is not None:
+            UnifiedSettingsDialog.get_setting = orig_usd_get_setting
         if settings_dlg:
             settings_dlg.close()
             settings_dlg.deleteLater()
@@ -399,11 +410,19 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     try:
         translator.load_language(lang_code)
         from opening_fenix.gui.dialogs.unified_settings_dialog import DeleteLevelDialog
-        sample_levels = [
-            {"order": 1, "name": "Basislinien", "moves": 45},
-            {"order": 2, "name": "Hauptvarianten", "moves": 120},
-            {"order": 3, "name": "Erweiterte Varianten", "moves": 230}
-        ]
+        sample_levels = (
+            [
+                {"order": 1, "name": "Basics", "moves": 45},
+                {"order": 2, "name": "Main Lines", "moves": 120},
+                {"order": 3, "name": "Extended Variations", "moves": 230},
+            ]
+            if lang_code == "en"
+            else [
+                {"order": 1, "name": "Basislinien", "moves": 45},
+                {"order": 2, "name": "Hauptvarianten", "moves": 120},
+                {"order": 3, "name": "Erweiterte Varianten", "moves": 230},
+            ]
+        )
         dlg = DeleteLevelDialog(levels=sample_levels, default_del_order=2)
         fname = "dialog_10_delete_level.png"
         capture_widget(dlg, os.path.join(lang_dir, fname), width=500, height=350)

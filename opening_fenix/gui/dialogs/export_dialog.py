@@ -6,7 +6,19 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from opening_fenix.gui.styles import get_export_dialog_style, COLORS, set_consistent_icon
 from opening_fenix.gui.scaling import scale
-from opening_fenix.core.translation import tr_ui
+from opening_fenix.core.translation import tr_ui, translator
+
+
+def _fmt_int(value: int) -> str:
+    """Formats an integer with locale-appropriate thousands separators."""
+    s = f"{int(value):,}"
+    return s.replace(",", ".") if translator.current_lang == "de" else s
+
+
+def _fmt_float(value: float, decimals: int = 1) -> str:
+    """Formats a float with locale-appropriate decimal separator."""
+    s = f"{float(value):.{decimals}f}"
+    return s.replace(".", ",") if translator.current_lang == "de" else s
 
 
 
@@ -86,6 +98,7 @@ class ExportDialog(QDialog):
         self.g_opt = QGroupBox(tr_ui("export.options_group", "3. Zusätzliche PGN Optionen"))
         l_opt = QFormLayout(self.g_opt)
         l_opt.setVerticalSpacing(scale(15))
+        l_opt.setHorizontalSpacing(scale(12))
 
         # Transpositions handling
         self.combo_transpos = NoWheelComboBox()
@@ -116,7 +129,7 @@ class ExportDialog(QDialog):
         
         # Language Selection
         self.combo_lang = NoWheelComboBox()
-        self.combo_lang.addItem(tr_ui("export.lang_en", "Standard (English)"), "en")
+        self.combo_lang.addItem(tr_ui("export.lang_en", "Standard (Englisch)"), "en")
         self.combo_lang.addItem(tr_ui("export.lang_de", "Deutsch"), "de")
         self.combo_lang.addItem(tr_ui("export.lang_multilingual", "Mehrsprachig (PGN-Tags)"), "multilingual")
         
@@ -149,9 +162,9 @@ class ExportDialog(QDialog):
         self.combo_level.currentIndexChanged.connect(self.update_estimation)
         
         h_l = QHBoxLayout()
+        h_l.setSpacing(scale(10))
         h_l.addWidget(self.chk_limit)
-        h_l.addWidget(self.combo_level)
-        h_l.addStretch()
+        h_l.addWidget(self.combo_level, 1)
         l_opt.addRow(h_l)
         layout.addWidget(self.g_opt)
 
@@ -159,6 +172,7 @@ class ExportDialog(QDialog):
         self.g_book_opt = QGroupBox(tr_ui("export.book_options_group", "3. Lehrbuch-Optionen"))
         l_book_opt = QFormLayout(self.g_book_opt)
         l_book_opt.setVerticalSpacing(scale(15))
+        l_book_opt.setHorizontalSpacing(scale(12))
 
         self.combo_book_fmt = NoWheelComboBox()
         self.combo_book_fmt.addItem(tr_ui("export.book_fmt_pdf", "PDF (Direkt druckfertig als PDF speichern)"), "pdf")
@@ -188,9 +202,9 @@ class ExportDialog(QDialog):
         self.chk_book_limit.toggled.connect(self.combo_book_level.setEnabled)
 
         h_book_lvl = QHBoxLayout()
+        h_book_lvl.setSpacing(scale(10))
         h_book_lvl.addWidget(self.chk_book_limit)
-        h_book_lvl.addWidget(self.combo_book_level)
-        h_book_lvl.addStretch()
+        h_book_lvl.addWidget(self.combo_book_level, 1)
         l_book_opt.addRow(h_book_lvl)
 
         self.lbl_book_hint = QLabel(tr_ui(
@@ -252,10 +266,10 @@ class ExportDialog(QDialog):
 
         est = self.current_estimation
         risk = est.get("risk_level", "safe")
-        moves = f"{est.get('estimated_moves', 0):,}"
-        cuts = f"{est.get('transposition_cuts', 0):,}"
-        size_mb = f"{est.get('estimated_size_mb', 0.0):.1f}"
-        ratio = f"{est.get('expansion_factor', 1.0):.1f}"
+        moves = _fmt_int(est.get('estimated_moves', 0))
+        cuts = _fmt_int(est.get('transposition_cuts', 0))
+        size_mb = _fmt_float(est.get('estimated_size_mb', 0.0), 1)
+        ratio = _fmt_float(est.get('expansion_factor', 1.0), 1)
 
         risk_changed = (risk != self._last_est_risk)
         self._last_est_risk = risk
@@ -365,9 +379,9 @@ class ExportDialog(QDialog):
 
         # Confirmation dialog for critical PGN export
         if fmt == "pgn" and transpos_mode == 0 and est and est.get("risk_level") == "critical":
-            moves = f"{est.get('estimated_moves', 0):,}"
-            size_mb = f"{est.get('estimated_size_mb', 0.0):.1f}"
-            ratio = f"{est.get('expansion_factor', 1.0):.1f}"
+            moves = _fmt_int(est.get('estimated_moves', 0))
+            size_mb = _fmt_float(est.get('estimated_size_mb', 0.0), 1)
+            ratio = _fmt_float(est.get('expansion_factor', 1.0), 1)
             ret = QMessageBox.warning(
                 self,
                 tr_ui("export.confirm_huge_title", "Sehr große PGN-Datei exportieren?"),

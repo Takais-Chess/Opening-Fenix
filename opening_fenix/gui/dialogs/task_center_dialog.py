@@ -173,9 +173,11 @@ class TaskCenterDialog(QDialog):
                 background-color: #ffffff;
                 border: 1px solid #e2e8f0;
                 border-radius: {scale(8)}px;
-                margin-top: {scale(12)}px;
+                margin-top: {scale(14)}px;
                 padding: {scale(10)}px;
+                padding-top: {scale(14)}px;
                 font-weight: bold;
+                font-size: {scale(13)}px;
                 color: #0f172a;
             }}
             QGroupBox::title {{
@@ -183,7 +185,6 @@ class TaskCenterDialog(QDialog):
                 left: {scale(12)}px;
                 padding: 0 {scale(6)}px;
                 color: #0f172a;
-                font-size: {scale(13)}px;
             }}
             QComboBox, QSpinBox {{
                 background-color: #ffffff;

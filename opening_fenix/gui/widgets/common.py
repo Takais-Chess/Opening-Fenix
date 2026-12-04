@@ -90,7 +90,7 @@ class AutoAdjustButton(QPushButton):
             fm = QFontMetrics(self.font())
             text_size = fm.size(0, self._full_text)
             sh.setWidth(max(sh.width(), text_size.width() + scale(24)))
-            sh.setHeight(max(sh.height(), scale(38)))
+            sh.setHeight(max(sh.height(), text_size.height() + scale(16), scale(38)))
         return sh
 
     def minimumSizeHint(self) -> QSize:
@@ -113,13 +113,7 @@ class AutoAdjustButton(QPushButton):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setRenderHint(QPainter.RenderHint.TextAntialiasing)
 
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        rect = self.style().subElementRect(QStyle.SubElement.SE_PushButtonContents, option, self)
-
-        padding_x = scale(6)
-        padding_y = scale(4)
-        avail_rect = rect.adjusted(padding_x, padding_y, -padding_x, -padding_y)
+        avail_rect = self.rect().adjusted(scale(10), scale(4), -scale(10), -scale(4))
         if avail_rect.width() <= 0 or avail_rect.height() <= 0:
             return
 
@@ -172,6 +166,8 @@ class AutoAdjustButton(QPushButton):
         painter.setFont(chosen_font)
 
         # Get current text color based on button state (disabled, hovered, normal)
+        option = QStyleOptionButton()
+        self.initStyleOption(option)
         color = option.palette.buttonText().color()
         if not self.isEnabled():
             color = option.palette.color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText)

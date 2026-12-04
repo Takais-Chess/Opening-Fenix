@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.2] - 2026-12-04
+
+### Added & Improved
+- **Session-Wide Update Notifications & Async Login Check**: Coordinated automatic GitHub update checks across `LoginDialog`, `MainWindow`, and `CreatorWindow` via `_SessionUpdateCoordinator` so update checks run asynchronously without delaying startup, hand off cleanly during profile/Creator transitions, and prompt at most once per app session.
+- **Creator NAG Menu Tooltips**: Added localized DE/EN hover tooltips and status tips to the Creator move annotation (`NAG`) submenu (`_build_nag_menu`).
+- **Multi-Display Visual QA & Localization Polish**: Improved HiDPI scaling, dialog layout spacing, combo box styling, locale-aware number/interval formatting, and DE/EN localization across `UnifiedSettingsDialog`, `ExportDialog`, `RepertoireStatisticsDialog`, `BugReportDialog`, `CourseIntroDialog`, `FAQDialog`, `TaskCenterDialog`, `UpdateDialog`, and `AutoAdjustButton`.
+
+### Fixed
+- **Duplicate Update Prompts**: Prevented `UpdateDialog` from popping up twice when opening or switching between Trainer and Creator within the same session.
+- **PyMuPDF Deprecation Warning**: Switched PDF textbook page-number inspection in `book_export_service.py` from legacy `import fitz` to `import pymupdf`.
+
 ## [1.4.1] - 2026-11-28
 
 ### Added & Improved

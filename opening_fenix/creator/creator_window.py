@@ -26,7 +26,7 @@ from PyQt6.QtWidgets import (
     QDialog, QTextEdit, QHeaderView, QMenu, QGridLayout,
     QScrollArea, QSlider, QSpinBox, QDoubleSpinBox, QRadioButton, QButtonGroup,
     QTabWidget, QProgressBar, QProgressDialog, QListWidget,
-    QTableWidget, QTableWidgetItem, QApplication, QToolBar, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
+    QTableWidget, QTableWidgetItem, QApplication, QToolBar, QToolTip, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
     QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QUrl, QRectF, QSize, QEvent, QThread
@@ -4128,14 +4128,15 @@ class CreatorWindow(QMainWindow):
 
     def check_for_updates(self):
         import sys
+        from PyQt6.QtCore import Qt
         if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ or getattr(self, "is_test", False):
             return
-        from opening_fenix.core.services.update_service import should_check_for_updates, UpdateCheckWorker
-        if not should_check_for_updates(manual=False):
+        if sip.isdeleted(self) or getattr(self, "_is_closing", False):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
             return
 
-        self.update_checker = UpdateCheckWorker(manual=False, parent=self)
-        self.update_checker.update_found.connect(self.on_update_found)
+        self.update_checker = None
         QTimer.singleShot(3000, self._start_background_workers)
 
     def _warmup_creator_services(self):
@@ -4153,14 +4154,33 @@ class CreatorWindow(QMainWindow):
             pass
 
     def _start_background_workers(self):
+        from PyQt6.QtCore import Qt
+        if sip.isdeleted(self) or getattr(self, "_is_closing", False):
+            return
         try:
-            if hasattr(self, 'update_checker') and self.update_checker and not self.update_checker.isRunning():
-                logger.info("CreatorWindow: Starting background UpdateCheckWorker...")
-                self.update_checker.start(QThread.Priority.LowPriority)
+            if not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+                from opening_fenix.core.services.update_service import start_session_update_check
+                start_session_update_check(self, self.on_update_found)
         except Exception as e:
             logger.warning(f"CreatorWindow error starting background workers: {e}")
 
     def on_update_found(self, release_info: dict):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication
+        if (
+            sip.isdeleted(self)
+            or getattr(self, "_is_closing", False)
+            or not self.isVisible()
+            or self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        ):
+            return
+        tour = getattr(self, "creator_tour", None)
+        if QApplication.activeModalWidget() is not None or (tour and not sip.isdeleted(tour) and tour.isVisible()):
+            QTimer.singleShot(1000, lambda info=release_info: self.on_update_found(info))
+            return
+        from opening_fenix.core.services.update_service import consume_session_update_prompt
+        if not consume_session_update_prompt():
+            return
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
         UpdateDialog(release_info, self).exec()
 
@@ -6968,6 +6988,46 @@ class CreatorWindow(QMainWindow):
         self.play_sound("move")
         self.update_ui_from_fen()
 
+    def _build_nag_menu(self, parent_menu: QMenu, uci: str) -> QMenu:
+        """Build the Annotation (NAG) submenu with localized hover tooltips."""
+        nag_menu = parent_menu.addMenu(tr_ui("creator.menu_nag", "Annotation (NAG)"))
+        nag_menu.setToolTipsVisible(True)
+        nags = [
+            (tr_ui("creator.nag_none", "Keine"), 0, tr_ui("creator.nag_none_tooltip", "Keine Annotation")),
+            ("!", 1, tr_ui("creator.nag_good_tooltip", "Guter Zug")),
+            ("?", 2, tr_ui("creator.nag_mistake_tooltip", "Fehler")),
+            ("!!", 3, tr_ui("creator.nag_brilliant_tooltip", "Brillanter Zug")),
+            ("??", 4, tr_ui("creator.nag_blunder_tooltip", "Grober Patzer")),
+            ("!?", 5, tr_ui("creator.nag_interesting_tooltip", "Interessanter Zug")),
+            ("?!", 6, tr_ui("creator.nag_dubious_tooltip", "Fragwürdiger Zug")),
+        ]
+        nag_actions = set()
+        for label, val, tooltip in nags:
+            a = QAction(label, nag_menu)
+            a.setToolTip(tooltip)
+            a.setStatusTip(tooltip)
+            a.triggered.connect(lambda checked=False, v=val: self.set_nag_action(uci, v))
+            nag_menu.addAction(a)
+            nag_actions.add(a)
+
+        def _show_nag_tooltip(action):
+            if action is None:
+                QToolTip.hideText()
+                return
+            tip = action.toolTip()
+            if tip:
+                rect = nag_menu.actionGeometry(action)
+                pos = nag_menu.mapToGlobal(QPoint(rect.right() + 4, rect.top()))
+                QToolTip.showText(pos, tip, nag_menu, rect)
+            else:
+                QToolTip.hideText()
+
+        nag_menu.hovered.connect(_show_nag_tooltip)
+        nag_menu.aboutToHide.connect(QToolTip.hideText)
+        # Qt's causedStack forwards submenu hovered signals to parent_menu; keep the tip for NAG actions.
+        parent_menu.hovered.connect(lambda act: QToolTip.hideText() if act not in nag_actions else None)
+        return nag_menu
+
     def show_tree_context_menu(self, pos):
         it = self.tree_widget.itemAt(pos)
         
@@ -6995,22 +7055,7 @@ class CreatorWindow(QMainWindow):
             menu.addAction(act_active)
 
         menu.addSeparator()
-        nag_menu = menu.addMenu(tr_ui("creator.menu_nag", "Annotation (NAG)"))
-        nags = {
-            "None": (0, "Keine Annotation"),
-            "!": (1, "Guter Zug"),
-            "?": (2, "Fehler"),
-            "!!": (3, "Brillanter Zug"),
-            "??": (4, "Grober Patzer"),
-            "!?": (5, "Interessanter Zug"),
-            "?!": (6, "Fragwürdiger Zug")
-        }
-        for label, (val, tooltip) in nags.items():
-            a = QAction(label, self)
-            a.setToolTip(tooltip)
-            a.setStatusTip(tooltip)
-            a.triggered.connect(lambda checked, v=val: self.set_nag_action(uci, v))
-            nag_menu.addAction(a)
+        self._build_nag_menu(menu, uci)
         lvl_menu = menu.addMenu(tr_ui("creator.menu_set_level", "Setze Level"))
         for lvl in self.backend.get_repertoire_levels():
             a = QAction(lvl['name'], self)

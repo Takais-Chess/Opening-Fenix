@@ -553,7 +553,7 @@ class LoginDialog(QDialog):
         self.scroll_content.setStyleSheet("#ProfileScrollContent { background: transparent; }")
         self.profile_grid = QGridLayout(self.scroll_content)
         self.profile_grid.setSpacing(scale(15))
-        self.profile_grid.setContentsMargins(0, 0, 0, 0)
+        self.profile_grid.setContentsMargins(0, 0, scale(12), scale(4))
 
         
         self.scroll_area.setWidget(self.scroll_content)
@@ -773,6 +773,7 @@ class LoginDialog(QDialog):
                 QTimer.singleShot(0, self.create_new_profile)
             else:
                 QTimer.singleShot(80, self._start_idle_prewarm)
+                QTimer.singleShot(150, self._check_for_updates_async)
 
     def _start_idle_prewarm(self):
         import sys
@@ -787,6 +788,37 @@ class LoginDialog(QDialog):
             except Exception:
                 pass
         threading.Thread(target=_bg, daemon=True, name="LoginIdlePrewarm").start()
+
+    def _check_for_updates_async(self):
+        import sys
+        from PyQt6 import sip
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if sip.isdeleted(self) or not self.isVisible() or not self.isEnabled():
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, "login_in_progress", False) or getattr(self, "open_creator_requested", False):
+            return
+        from opening_fenix.core.services.update_service import start_session_update_check
+        start_session_update_check(self, self._on_update_found)
+
+    def _on_update_found(self, release_info: dict):
+        from PyQt6 import sip
+        if sip.isdeleted(self) or not self.isVisible() or not self.isEnabled():
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, "login_in_progress", False) or getattr(self, "open_creator_requested", False):
+            return
+        if QApplication.activeModalWidget() not in (None, self):
+            QTimer.singleShot(1000, lambda info=release_info: self._on_update_found(info))
+            return
+        from opening_fenix.core.services.update_service import consume_session_update_prompt
+        if not consume_session_update_prompt():
+            return
+        from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
+        UpdateDialog(release_info, self).exec()
 
     def show_loading_state(self, profile_name):
         """Displays a loading message and disables interaction."""

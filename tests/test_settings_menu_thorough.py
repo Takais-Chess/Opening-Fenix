@@ -126,4 +126,8 @@ def test_interval_units_translation(dlg):
     for box_num in range(1, 8):
         combo = dlg.box_unit_combos[box_num]
         items = [combo.itemText(i) for i in range(combo.count())]
-        assert "Tage" in items or "Days" in items
+        spin = dlg.box_spinboxes[box_num]
+        if spin.value() == 1:
+            assert "Tag" in items or "Day" in items
+        else:
+            assert "Tage" in items or "Days" in items

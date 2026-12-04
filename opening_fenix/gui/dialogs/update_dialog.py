@@ -118,6 +118,7 @@ class UpdateDialog(QDialog):
         # Remind dropdown button
         self.btn_snooze = QPushButton(tr_widget("update.btn_snooze", "⏳ Später erinnern"))
         self.btn_snooze.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_snooze.setMinimumHeight(scale(40))
         self.btn_snooze.setStyleSheet(f"""
             QPushButton {{
                 background-color: white;
@@ -125,6 +126,7 @@ class UpdateDialog(QDialog):
                 border: 1px solid rgba(0,0,0,0.2);
                 border-radius: {scale(18)}px;
                 font-weight: bold;
+                font-size: {scale(14)}px;
                 padding: {scale(10)}px {scale(32)}px {scale(10)}px {scale(20)}px;
             }}
             QPushButton:hover {{ background-color: #f5f5f5; border-color: #999; }}
@@ -142,6 +144,7 @@ class UpdateDialog(QDialog):
         # Primary download button
         self.btn_download = QPushButton(tr_widget("update.btn_download", "⬇️ Jetzt herunterladen & installieren"))
         self.btn_download.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_download.setMinimumHeight(scale(40))
         self.btn_download.setStyleSheet(f"""
             QPushButton {{
                 background-color: {COLORS['burnt_orange']};

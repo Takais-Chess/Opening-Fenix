@@ -61,6 +61,18 @@ from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_
 from opening_fenix.gui.scaling import scale
 
 
+def _fmt_int(value: int) -> str:
+    """Formats an integer with locale-appropriate thousands separators."""
+    s = f"{int(value):,}"
+    return s.replace(",", ".") if translator.current_lang == "de" else s
+
+
+def _fmt_float(value: float, decimals: int = 1) -> str:
+    """Formats a float with locale-appropriate decimal separator."""
+    s = f"{float(value):.{decimals}f}"
+    return s.replace(".", ",") if translator.current_lang == "de" else s
+
+
 # ─── Common Helper Widgets ──────────────────────────────────────────────────
 
 class NoWheelComboBox(QComboBox):
@@ -1961,6 +1973,7 @@ class UnifiedSettingsDialog(QDialog):
                 border: none;
                 padding: {scale(2)}px 0px;
                 outline: none;
+                selection-background-color: transparent;
             }}
             QTreeWidget#SidebarTree::item {{
                 height: {scale(34)}px;
@@ -1981,6 +1994,12 @@ class UnifiedSettingsDialog(QDialog):
                 color: #0f172a;
                 font-weight: 700;
                 border: 1px solid #cbd5e1;
+            }}
+            QTreeWidget#SidebarTree::branch:selected,
+            QTreeWidget#SidebarTree::branch:selected:!active,
+            QTreeWidget#SidebarTree::branch:hover {{
+                background-color: #f1f5f9;
+                border: none;
             }}
             QWidget#ContentContainer {{
                 background-color: #f8fafc;
@@ -3143,7 +3162,8 @@ class UnifiedSettingsDialog(QDialog):
         h_swatches.setSpacing(scale(8))
         swatch_px = max(12, scale(12))
         for t_key, t_colors in list(THEMES.items())[:5]:
-            btn_sw = QPushButton(tr_ui(f"themes.{t_key}", t_key).split(" ")[0])
+            swatch_label = tr_ui(f"themes.{t_key}", t_key).split(" ")[0]
+            btn_sw = QPushButton(f" {swatch_label}")
             btn_sw.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_sw.setFixedHeight(scale(26))
             if isinstance(t_colors, (tuple, list)) and len(t_colors) >= 2:
@@ -3813,11 +3833,9 @@ class UnifiedSettingsDialog(QDialog):
         self.tbl_cloud_inspector.setMaximumHeight(scale(300))
         hdr_insp = self.tbl_cloud_inspector.horizontalHeader()
         hdr_insp.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr_insp.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hdr_insp.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        hdr_insp.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        hdr_insp.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        hdr_insp.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        for col in range(1, 6):
+            hdr_insp.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        hdr_insp.setStyleSheet(f"QHeaderView::section {{ padding: {scale(8)}px {scale(14)}px; }}")
         v_insp.addWidget(self.tbl_cloud_inspector)
         layout.addWidget(g_insp)
 
@@ -3888,9 +3906,9 @@ class UnifiedSettingsDialog(QDialog):
 
         if size_bytes > 0:
             if size_bytes >= 1024 * 1024 * 1024:
-                sz_text = f"{size_bytes / (1024 * 1024 * 1024):.2f} GB"
+                sz_text = f"{_fmt_float(size_bytes / (1024 * 1024 * 1024), 2)} GB"
             elif size_bytes >= 1024 * 1024:
-                sz_text = f"{size_bytes / (1024 * 1024):.1f} MB"
+                sz_text = f"{_fmt_float(size_bytes / (1024 * 1024), 1)} MB"
             elif size_bytes >= 1024:
                 sz_text = f"{size_bytes / 1024:.0f} KB"
             else:
@@ -4054,7 +4072,7 @@ class UnifiedSettingsDialog(QDialog):
 
                 sz = item.get("size_bytes") or 0
                 if sz >= 1024 * 1024:
-                    sz_text = f"{sz / (1024 * 1024):.1f} MB"
+                    sz_text = f"{_fmt_float(sz / (1024 * 1024), 1)} MB"
                 elif sz >= 1024:
                     sz_text = f"{sz / 1024:.0f} KB"
                 elif sz > 0:
@@ -4062,15 +4080,25 @@ class UnifiedSettingsDialog(QDialog):
                 else:
                     sz_text = "—"
 
-                tbl.setItem(row_idx, 0, QTableWidgetItem(name))
-                tbl.setItem(row_idx, 1, QTableWidgetItem(kind_label))
+                it_name = QTableWidgetItem(name)
+                it_kind = QTableWidgetItem(kind_label)
+                it_kind.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
                 st_item = QTableWidgetItem(st_text)
                 st_item.setForeground(QBrush(QColor(st_color)))
-                tbl.setItem(row_idx, 2, st_item)
+                st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
-                tbl.setItem(row_idx, 3, QTableWidgetItem(upd_text))
-                tbl.setItem(row_idx, 4, QTableWidgetItem(sz_text))
+                it_upd = QTableWidgetItem(upd_text)
+                it_upd.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+                it_sz = QTableWidgetItem(sz_text)
+                it_sz.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+                tbl.setItem(row_idx, 0, it_name)
+                tbl.setItem(row_idx, 1, it_kind)
+                tbl.setItem(row_idx, 2, st_item)
+                tbl.setItem(row_idx, 3, it_upd)
+                tbl.setItem(row_idx, 4, it_sz)
 
                 # Action cell widget
                 act_w = QWidget()
@@ -4447,7 +4475,7 @@ class UnifiedSettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         c_w = QWidget(); c_lay = QVBoxLayout(c_w)
-        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setContentsMargins(0, 0, scale(14), 0)
         c_lay.setSpacing(scale(10))
         for q, a in get_faq_items():
             c_lay.addWidget(FAQItem(q, a))
@@ -5215,6 +5243,9 @@ class UnifiedSettingsDialog(QDialog):
             self.box_spinboxes[box_num] = spin_val
             self.box_unit_combos[box_num] = combo_unit
 
+            self._update_box_unit_labels(box_num)
+            spin_val.valueChanged.connect(lambda _v, bn=box_num: self._update_box_unit_labels(bn))
+
             grid_boxes.addWidget(lbl_box, row, col_offset)
             grid_boxes.addWidget(spin_val, row, col_offset + 1)
             grid_boxes.addWidget(combo_unit, row, col_offset + 2)
@@ -5412,6 +5443,32 @@ class UnifiedSettingsDialog(QDialog):
         self.spin_leadup_session_limit.setEnabled(mode == "session_count")
         self.chk_leadup_once_per_session.setEnabled(mode != "off")
 
+    def _update_box_unit_labels(self, box_num: int):
+        """Updates box interval unit combo texts to singular (value == 1) or plural."""
+        spin = self.box_spinboxes.get(box_num)
+        combo = self.box_unit_combos.get(box_num)
+        if not spin or not combo:
+            return
+        is_singular = (spin.value() == 1)
+        if is_singular:
+            labels = {
+                "minutes": tr_ui("common.unit_minute", "Minute"),
+                "hours": tr_ui("common.unit_hour", "Stunde"),
+                "days": tr_ui("common.unit_day", "Tag"),
+                "months": tr_ui("common.unit_month", "Monat"),
+            }
+        else:
+            labels = {
+                "minutes": tr_ui("common.unit_minutes", "Minuten"),
+                "hours": tr_ui("common.unit_hours", "Stunden"),
+                "days": tr_ui("common.unit_days", "Tage"),
+                "months": tr_ui("common.unit_months", "Monate"),
+            }
+        for i in range(combo.count()):
+            unit_key = combo.itemData(i)
+            if unit_key in labels:
+                combo.setItemText(i, labels[unit_key])
+
     def on_interval_preset_changed(self):
         from opening_fenix.core.services.training_service import DEFAULT_BOX_INTERVALS
         preset = self.combo_interval_preset.currentData()
@@ -5429,6 +5486,7 @@ class UnifiedSettingsDialog(QDialog):
                         u_idx = combo.findData(unit)
                         if u_idx >= 0: combo.setCurrentIndex(u_idx)
                         spin.blockSignals(False); combo.blockSignals(False)
+                        self._update_box_unit_labels(box_num)
         self.update_interval_inputs_state()
 
     def update_interval_inputs_state(self):
@@ -6859,7 +6917,7 @@ class UnifiedSettingsDialog(QDialog):
             is_last=False
         ))
 
-        btn_share = QPushButton(tr_widget("repo_settings.btn_prepare_share", "🚀 Gesamter Kurs für Teilen vorbereiten"))
+        btn_share = QPushButton(tr_widget("repo_settings.btn_prepare_share", "🚀 Gesamten Kurs zum Teilen vorbereiten"))
         btn_share.clicked.connect(self.prepare_course_share)
         v_exp.addWidget(self._make_hairline_row(
             tr_ui("repo_settings.lbl_share_row", "Kurs-Paket zum Teilen erstellen"),
@@ -7048,7 +7106,7 @@ class UnifiedSettingsDialog(QDialog):
 
         # 1. Comments
         if en_cnt > 0 or de_cnt > 0:
-            lines.append(f"💬 {en_cnt:,} EN | {de_cnt:,} DE")
+            lines.append(f"💬 {_fmt_int(en_cnt)} EN | {_fmt_int(de_cnt)} DE")
         else:
             lines.append(f"💬 {tr_ui('repo_settings.no_comments', 'Keine Kommentare')}")
 
@@ -7057,17 +7115,24 @@ class UnifiedSettingsDialog(QDialog):
             levels_word = tr_ui("repo_settings.levels_label", "Level")
             tot_word = tr_ui("repo_settings.total_moves_unit", "Züge gesamt")
             moves_word = tr_ui("repo_settings.moves_unit", "Züge")
-            lines.append(f"🎯 {len(levels)} {levels_word} [{total_moves:,} {tot_word}]:")
+            lines.append(f"🎯 {len(levels)} {levels_word} [{_fmt_int(total_moves)} {tot_word}]:")
             for item in levels:
-                lines.append(f"   • L{item['level']} ({item['name']}): {item['moves']:,} {moves_word}")
+                lines.append(f"   • L{item['level']} ({item['name']}): {_fmt_int(item['moves'])} {moves_word}")
         else:
             lines.append(f"🎯 {tr_ui('repo_settings.no_levels', 'Keine Level')}")
 
         # 3. PGNs (each PGN resource category on a new line)
         if pgns:
+            cat_map = {
+                "Haupt-PGN": tr_ui("repo_settings.main_pgn", "Haupt-PGN"),
+                "Typical Ideas": tr_ui("repo_settings.pgn_cat_typical_ideas", "Typische Ideen"),
+                "Typical Motives": tr_ui("repo_settings.pgn_cat_typical_motives", "Typische Motive"),
+                "Model Games": tr_ui("repo_settings.pgn_cat_model_games", "Musterpartien"),
+                "Tactics": tr_ui("repo_settings.pgn_cat_tactics", "Taktiken"),
+            }
             lines.append(f"📚 {tr_ui('repo_settings.pgn_resources_header', 'Extra-PGNs:')}")
             for cat, files_list in sorted(pgns.items()):
-                cat_display = tr_ui("repo_settings.main_pgn", "Haupt-PGN") if cat == "Haupt-PGN" else cat
+                cat_display = cat_map.get(cat, cat)
                 if isinstance(files_list, list):
                     file_names = ", ".join(files_list[:3])
                     if len(files_list) > 3:
@@ -7168,7 +7233,7 @@ class UnifiedSettingsDialog(QDialog):
             min_row_h = scale(85)
             for row, b in enumerate(backups):
                 dt_str = b["created_at"].strftime("%d.%m.%Y %H:%M:%S")
-                size_mb = f"{b['size_bytes'] / (1024 * 1024):.2f} MB"
+                size_mb = f"{_fmt_float(b['size_bytes'] / (1024 * 1024), 2)} MB"
                 summary_txt = self.format_backup_details_text(b)
 
                 it_date = QTableWidgetItem(dt_str)

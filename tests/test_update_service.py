@@ -128,3 +128,208 @@ def test_update_worker_403_rate_limit_fallback(tmp_path, monkeypatch):
     assert results["found"]["version"] == "v2.0.0"
     assert "OpeningFenix_Setup_v2.0.0_Public.exe" in results["found"]["download_url"]
     assert "error" not in results
+
+
+def _make_fake_worker_factory(created_workers):
+    from PyQt6.QtCore import QObject, pyqtSignal
+
+    class FakeUpdateWorker(QObject):
+        update_found = pyqtSignal(dict)
+        no_update_found = pyqtSignal()
+        check_error = pyqtSignal(str)
+        finished = pyqtSignal()
+
+        def __init__(self, manual=False, parent=None):
+            super().__init__(parent)
+            self.manual = manual
+            self.started_priorities = []
+            self._running = False
+            created_workers.append(self)
+
+        def isRunning(self):
+            return self._running
+
+        def start(self, priority=None):
+            self._running = True
+            self.started_priorities.append(priority)
+
+        def wait(self, _timeout=None):
+            self._running = False
+            return True
+
+        def emit_update(self, release_info):
+            self._running = False
+            self.update_found.emit(release_info)
+            self.finished.emit()
+
+    return FakeUpdateWorker
+
+
+def test_session_update_coordinator_shows_once_across_windows():
+    from unittest.mock import patch
+    from PyQt6.QtWidgets import QApplication, QWidget
+    import opening_fenix.core.services.update_service as us
+
+    app = QApplication.instance() or QApplication([])
+    us.reset_session_update_state()
+    created_workers = []
+    fake_worker_cls = _make_fake_worker_factory(created_workers)
+    shown_prompts = []
+
+    trainer = QWidget()
+    creator = QWidget()
+    try:
+        def on_trainer_update(info):
+            if us.consume_session_update_prompt():
+                shown_prompts.append(("trainer", info["version"]))
+
+        def on_creator_update(info):
+            if us.consume_session_update_prompt():
+                shown_prompts.append(("creator", info["version"]))
+
+        with patch.object(us, "should_check_for_updates", return_value=True), \
+             patch.object(us, "UpdateCheckWorker", fake_worker_cls):
+            us.start_session_update_check(trainer, on_trainer_update)
+            assert len(created_workers) == 1
+            assert len(created_workers[0].started_priorities) == 1
+
+            created_workers[0].emit_update({"version": "v2.0.0", "download_url": "https://example.com/a.exe", "notes": ""})
+            app.processEvents()
+
+            assert shown_prompts == [("trainer", "v2.0.0")]
+            assert us.has_session_update_prompt_been_shown() is True
+
+            # Opening Creator later in the same session must not re-check or prompt again.
+            us.start_session_update_check(creator, on_creator_update)
+            app.processEvents()
+
+            assert len(created_workers) == 1
+            assert shown_prompts == [("trainer", "v2.0.0")]
+    finally:
+        trainer.deleteLater()
+        creator.deleteLater()
+        app.processEvents()
+        us.reset_session_update_state()
+
+
+def test_session_update_coordinator_hands_off_when_login_busy():
+    from unittest.mock import patch
+    from PyQt6.QtWidgets import QApplication, QWidget
+    import opening_fenix.core.services.update_service as us
+
+    app = QApplication.instance() or QApplication([])
+    us.reset_session_update_state()
+    created_workers = []
+    fake_worker_cls = _make_fake_worker_factory(created_workers)
+    login_callbacks = []
+    trainer_prompts = []
+    creator_prompts = []
+
+    login_owner = QWidget()
+    trainer_owner = QWidget()
+    creator_owner = QWidget()
+    try:
+        def on_login_update(info):
+            # Simulate LoginDialog being busy transitioning and intentionally NOT consuming the prompt.
+            login_callbacks.append(info["version"])
+
+        def on_trainer_update(info):
+            if us.consume_session_update_prompt():
+                trainer_prompts.append(info["version"])
+
+        def on_creator_update(info):
+            if us.consume_session_update_prompt():
+                creator_prompts.append(info["version"])
+
+        with patch.object(us, "should_check_for_updates", return_value=True), \
+             patch.object(us, "UpdateCheckWorker", fake_worker_cls):
+            us.start_session_update_check(login_owner, on_login_update)
+            assert len(created_workers) == 1
+
+            created_workers[0].emit_update({"version": "v3.1.0", "download_url": "https://example.com/b.exe", "notes": ""})
+            app.processEvents()
+
+            assert login_callbacks == ["v3.1.0"]
+            assert us.has_session_update_prompt_been_shown() is False
+            assert us.get_session_update_coordinator().pending_release["version"] == "v3.1.0"
+
+            # MainWindow attaches later and receives the pending release once.
+            us.start_session_update_check(trainer_owner, on_trainer_update)
+            app.processEvents()
+            app.processEvents()
+
+            assert trainer_prompts == ["v3.1.0"]
+            assert us.has_session_update_prompt_been_shown() is True
+
+            # CreatorWindow attaches afterwards and receives no second prompt.
+            us.start_session_update_check(creator_owner, on_creator_update)
+            app.processEvents()
+
+            assert creator_prompts == []
+            assert len(created_workers) == 1
+    finally:
+        login_owner.deleteLater()
+        trainer_owner.deleteLater()
+        creator_owner.deleteLater()
+        app.processEvents()
+        us.reset_session_update_state()
+
+
+def test_login_dialog_skips_update_popup_while_loading(mock_user_dir, monkeypatch):
+    import os
+    from unittest.mock import patch
+    from PyQt6.QtWidgets import QApplication
+    import opening_fenix.core.services.update_service as us
+    from opening_fenix.gui.dialogs.login_dialog import LoginDialog
+
+    app = QApplication.instance() or QApplication([])
+    us.reset_session_update_state()
+    monkeypatch.setattr("opening_fenix.gui.dialogs.login_dialog.get_user_dir", lambda: mock_user_dir)
+
+    profile_path = os.path.join(mock_user_dir, "profiles", "TestUser.db")
+    with open(profile_path, "w", encoding="utf-8") as f:
+        f.write("")
+
+    fake_dialog_calls = []
+
+    class FakeUpdateDialog:
+        def __init__(self, release_info, parent=None):
+            fake_dialog_calls.append((release_info["version"], parent))
+
+        def exec(self):
+            return 0
+
+    login = LoginDialog()
+    try:
+        login.show()
+        app.processEvents()
+        release = {"version": "v4.0.0", "download_url": "https://example.com/c.exe", "notes": "notes"}
+
+        with patch("opening_fenix.gui.dialogs.update_dialog.UpdateDialog", FakeUpdateDialog):
+            # Busy logging in -> skip without consuming session prompt
+            login.login_in_progress = True
+            login._on_update_found(release)
+            assert fake_dialog_calls == []
+            assert us.has_session_update_prompt_been_shown() is False
+
+            # Busy launching Creator -> skip without consuming session prompt
+            login.login_in_progress = False
+            login.open_creator_requested = True
+            login._on_update_found(release)
+            assert fake_dialog_calls == []
+            assert us.has_session_update_prompt_been_shown() is False
+
+            # Idle visible LoginDialog -> shows once and marks session prompt shown
+            login.open_creator_requested = False
+            login._on_update_found(release)
+            assert fake_dialog_calls == [("v4.0.0", login)]
+            assert us.has_session_update_prompt_been_shown() is True
+
+            # Subsequent attempt in the same session -> no second popup
+            login._on_update_found(release)
+            assert fake_dialog_calls == [("v4.0.0", login)]
+    finally:
+        login.close()
+        login.deleteLater()
+        app.processEvents()
+        us.reset_session_update_state()

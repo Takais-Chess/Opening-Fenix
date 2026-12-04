@@ -7,8 +7,9 @@ import threading
 import urllib.request
 import urllib.error
 import datetime
-from typing import Optional, Dict, Any, Tuple, List
-from PyQt6.QtCore import QThread, pyqtSignal, QObject
+from typing import Optional, Dict, Any, Tuple, List, Callable
+from PyQt6.QtCore import QThread, pyqtSignal, QObject, QTimer, QCoreApplication
+from PyQt6 import sip
 
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.utils import get_user_dir, safe_urlopen, is_store_version
@@ -323,6 +324,164 @@ class UpdateCheckWorker(QThread):
         except Exception as e:
             logger.warning(f"Update check error: {e}")
             self.check_error.emit(str(e))
+
+
+class _SessionUpdateCoordinator(QObject):
+    """Coordinates a single automatic background update check and notification per app session."""
+
+    def __init__(self):
+        super().__init__()
+        self.check_started: bool = False
+        self.check_finished: bool = False
+        self.prompt_shown: bool = False
+        self.pending_release: Optional[Dict[str, Any]] = None
+        self.worker: Optional[UpdateCheckWorker] = None
+        self._listener_owner: Optional[Any] = None
+        self._listener_callback: Optional[Callable[[Dict[str, Any]], None]] = None
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._on_app_about_to_quit)
+
+    def start_or_attach(
+        self,
+        owner: Any,
+        on_update_found: Callable[[Dict[str, Any]], None],
+    ) -> None:
+        if self.prompt_shown:
+            return
+
+        self._listener_owner = owner
+        self._listener_callback = on_update_found
+
+        if self.pending_release is not None:
+            if QCoreApplication.instance() is not None:
+                QTimer.singleShot(0, self._deliver_pending)
+            else:
+                self._deliver_pending()
+            return
+
+        if self.check_finished:
+            return
+
+        if self.worker is not None and not sip.isdeleted(self.worker) and self.worker.isRunning():
+            return
+
+        if self.check_started:
+            return
+
+        self.check_started = True
+        if not should_check_for_updates(manual=False):
+            self.check_finished = True
+            return
+
+        worker = UpdateCheckWorker(manual=False, parent=self)
+        self.worker = worker
+        worker.update_found.connect(self._on_worker_update_found)
+        worker.no_update_found.connect(self._on_worker_no_update)
+        worker.check_error.connect(self._on_worker_error)
+        worker.finished.connect(self._on_worker_finished)
+        worker.start(QThread.Priority.LowPriority)
+
+    def _on_worker_update_found(self, release_info: Dict[str, Any]) -> None:
+        self.check_finished = True
+        if self.prompt_shown:
+            return
+        self.pending_release = copy.deepcopy(release_info)
+        self._deliver_pending()
+
+    def _on_worker_no_update(self) -> None:
+        self.check_finished = True
+
+    def _on_worker_error(self, _error_msg: str) -> None:
+        self.check_finished = True
+
+    def _on_worker_finished(self) -> None:
+        self.check_finished = True
+        if self.worker is not None and not sip.isdeleted(self.worker) and not self.worker.isRunning():
+            self.worker.deleteLater()
+            self.worker = None
+
+    def _on_app_about_to_quit(self) -> None:
+        if self.worker is not None and not sip.isdeleted(self.worker) and self.worker.isRunning():
+            self.worker.wait(1500)
+
+    def _deliver_pending(self) -> None:
+        if self.prompt_shown or self.pending_release is None:
+            return
+        owner = self._listener_owner
+        callback = self._listener_callback
+        if owner is None or callback is None:
+            return
+        if isinstance(owner, sip.simplewrapper) and sip.isdeleted(owner):
+            return
+        if callable(callback):
+            callback(copy.deepcopy(self.pending_release))
+
+    def consume_prompt(self) -> bool:
+        if self.prompt_shown:
+            return False
+        self.prompt_shown = True
+        self.pending_release = None
+        return True
+
+    def reset(self) -> None:
+        if self.worker is not None and not sip.isdeleted(self.worker):
+            try:
+                if self.worker.isRunning():
+                    self.worker.wait(1000)
+            except Exception:
+                pass
+            if not sip.isdeleted(self.worker) and not self.worker.isRunning():
+                self.worker.deleteLater()
+        self.check_started = False
+        self.check_finished = False
+        self.prompt_shown = False
+        self.pending_release = None
+        self.worker = None
+        self._listener_owner = None
+        self._listener_callback = None
+
+
+_session_coordinator: Optional[_SessionUpdateCoordinator] = None
+
+
+def get_session_update_coordinator() -> _SessionUpdateCoordinator:
+    global _session_coordinator
+    if _session_coordinator is None or sip.isdeleted(_session_coordinator):
+        _session_coordinator = _SessionUpdateCoordinator()
+    return _session_coordinator
+
+
+def start_session_update_check(
+    owner: Any,
+    on_update_found: Callable[[Dict[str, Any]], None],
+) -> None:
+    """Start or attach to the session-wide automatic update check."""
+    get_session_update_coordinator().start_or_attach(owner, on_update_found)
+
+
+def consume_session_update_prompt() -> bool:
+    """Claim the single update notification slot for this session.
+
+    Returns True for the caller that should display the update dialog,
+    and False if an update notification has already been shown this session.
+    """
+    return get_session_update_coordinator().consume_prompt()
+
+
+def has_session_update_prompt_been_shown() -> bool:
+    """Return whether an automatic update prompt has already been shown this session."""
+    return get_session_update_coordinator().prompt_shown
+
+
+def reset_session_update_state() -> None:
+    """Reset the in-memory session update state (intended for unit tests)."""
+    global _session_coordinator
+    if _session_coordinator is not None and not sip.isdeleted(_session_coordinator):
+        _session_coordinator.reset()
+        _session_coordinator.deleteLater()
+    _session_coordinator = None
+
 
 class DownloaderWorker(QThread):
     """

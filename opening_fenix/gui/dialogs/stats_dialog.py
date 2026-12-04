@@ -31,6 +31,17 @@ def _fmt_float(value: float, decimals: int = 1) -> str:
     return s.replace(".", ",") if translator.current_lang == "de" else s
 
 
+def _fmt_interval_short(interval_str: str) -> str:
+    """Localizes short Leitner box interval suffixes (e.g. '1d' -> '1T', '2mo' -> '2M') in German."""
+    if not interval_str or translator.current_lang != "de":
+        return interval_str
+    if interval_str.endswith("mo"):
+        return interval_str[:-2] + "M"
+    if interval_str.endswith("d"):
+        return interval_str[:-1] + "T"
+    return interval_str
+
+
 class BoxDistributionBar(QWidget):
     """
     A segmented horizontal bar showing proportions of moves across Boxes 1-7 and Unlearned.
@@ -66,10 +77,10 @@ class BoxDistributionBar(QWidget):
                 c = self.box_counts.get(b, 0)
                 if c > 0:
                     pct = (c / total) * 100.0
-                    parts.append(f"Box {b}: {c:,} ({pct:.1f}%)")
+                    parts.append(f"Box {b}: {_fmt_int(c)} ({_fmt_float(pct)}%)")
             if self.unlearned_count > 0:
                 pct = (self.unlearned_count / total) * 100.0
-                parts.append(f"{tr_ui('stats.stat_unlearned', 'Ungelernt:')} {self.unlearned_count:,} ({pct:.1f}%)")
+                parts.append(f"{tr_ui('stats.stat_unlearned', 'Ungelernt:')} {_fmt_int(self.unlearned_count)} ({_fmt_float(pct)}%)")
             self.setToolTip(" • ".join(parts))
         else:
             self.setToolTip(tr_ui("stats.no_training_data", "Noch keine Züge trainiert"))
@@ -519,7 +530,7 @@ class RepertoireStatisticsDialog(QDialog):
             "#22c55e",  # Box 6 (Green)
             "#10b981",  # Box 7 (Emerald)
         ]
-        default_intervals = ["5m", "1d", "3d", "9d", "21d", "63d", "180d"]
+        default_intervals = [_fmt_interval_short(x) for x in ["5m", "1d", "3d", "9d", "21d", "63d", "180d"]]
 
         for b in range(1, 8):
             tile, lbl_cnt, lbl_due, lbl_int = self._create_box_tile(
@@ -916,7 +927,7 @@ class RepertoireStatisticsDialog(QDialog):
                 due = box_due_counts.get(b, 0)
                 interval_str = box_intervals_short.get(b, "")
                 if interval_str:
-                    lbl_int.setText(interval_str)
+                    lbl_int.setText(_fmt_interval_short(interval_str))
                 lbl_cnt.setText(_fmt_int(cnt))
                 if due > 0:
                     lbl_due.setText(f"{_fmt_int(due)} {due_suffix}")

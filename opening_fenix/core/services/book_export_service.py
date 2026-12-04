@@ -2240,11 +2240,11 @@ def export_repertoire_book(
                         err = f"Chromium beendete die PDF-Erstellung ohne Fehlermeldung (Exit-Code: {res.returncode if res else 'None'}). Möglicherweise übersteigt der Umfang des gesamten Repertoires den Speicher des PDF-Druckers. Bitte exportieren Sie mit Level-Begrenzung (z. B. Level 1 oder 2) oder wählen Sie HTML als Ausgabeformat."
                     raise RuntimeError(f"PDF-Erstellung fehlgeschlagen: {err}")
 
-                # Inspect generated PDF for exact chapter and index page numbers using fitz
+                # Inspect generated PDF for exact chapter and index page numbers using pymupdf
                 page_map = {}
                 try:
-                    import fitz
-                    doc = fitz.open(abs_output_path)
+                    import pymupdf
+                    doc = pymupdf.open(abs_output_path)
                     for p_no in range(1, len(doc)):
                         txt = doc[p_no].get_text().upper()
                         for c_i in range(1, len(chapters) + 1):

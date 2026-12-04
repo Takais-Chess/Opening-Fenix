@@ -60,12 +60,14 @@ class FAQItem(QFrame):
         layout = QVBoxLayout(self)
         layout.setSpacing(scale(8))
         
-        lbl_q = QLabel(f"Q: {question}")
+        q_prefix = tr_ui("faq.q_prefix", "F:")
+        a_prefix = tr_ui("faq.a_prefix", "A:")
+        lbl_q = QLabel(f"{q_prefix} {question}")
         lbl_q.setStyleSheet(f"color: {COLORS['burnt_orange']}; font-weight: bold; font-size: {scale(16)}px;")
         lbl_q.setWordWrap(True)
         
         formatted_answer = self._format_answer(answer)
-        lbl_a = QLabel(f"A: {formatted_answer}")
+        lbl_a = QLabel(f"{a_prefix} {formatted_answer}")
         lbl_a.setStyleSheet(f"color: {COLORS['brown_text']}; font-size: {scale(14)}px; line-height: 1.4;")
         lbl_a.setWordWrap(True)
         lbl_a.setOpenExternalLinks(True)
@@ -130,6 +132,7 @@ class FAQDialog(QDialog):
         # Close Button
         btn_close = QPushButton(tr_ui("faq.btn_close", "VERSTANDEN"))
         btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setMinimumHeight(scale(42))
         btn_close.setStyleSheet(f"""
             QPushButton {{
                 background-color: {COLORS['burnt_orange']};
@@ -137,7 +140,8 @@ class FAQDialog(QDialog):
                 border: none;
                 border-radius: {scale(20)}px;
                 font-weight: bold;
-                padding: {scale(12)}px {scale(30)}px;
+                font-size: {scale(14)}px;
+                padding: {scale(10)}px {scale(32)}px;
             }}
             QPushButton:hover {{ background-color: #e67e22; }}
         """)

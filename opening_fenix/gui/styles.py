@@ -1045,6 +1045,36 @@ def get_export_dialog_style():
         padding: {scale(5)}px; 
     }}
 
+    QComboBox {{
+        background-color: rgba(255, 255, 255, 0.85);
+        border: 1px solid {COLORS['border']};
+        border-radius: {scale(8)}px;
+        padding: {scale(5)}px {scale(28)}px {scale(5)}px {scale(10)}px;
+        min-height: {scale(22)}px;
+        color: {COLORS['brown_text']};
+    }}
+    QComboBox:hover {{
+        background-color: #ffffff;
+        border-color: {COLORS['burnt_orange']};
+    }}
+    QComboBox:disabled {{
+        background-color: rgba(255, 255, 255, 0.45);
+        color: rgba(62, 39, 35, 0.45);
+        border: 1px solid rgba(215, 204, 200, 0.65);
+    }}
+    QComboBox::drop-down {{
+        subcontrol-origin: border;
+        subcontrol-position: center right;
+        width: {scale(24)}px;
+        border: none;
+        background: transparent;
+    }}
+    QComboBox::down-arrow {{
+        image: url("{get_chevron_icon_path()}");
+        width: {scale(10)}px;
+        height: {scale(10)}px;
+    }}
+
     QComboBox QAbstractItemView {{
         min-width: {scale(75)}px;
         background-color: {COLORS['beige']};
