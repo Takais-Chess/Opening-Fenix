@@ -225,6 +225,21 @@ class TestSettingsDialogDisplayPage:
         settings_dialog.volume_slider.setValue(65)
         assert 65 in called_with
 
+    def test_volume_slider_release_plays_preview_when_nonzero(self, settings_dialog, main_window, monkeypatch):
+        """Loslassen des Lautstärkereglers spielt eine Vorschau ab (nur > 0%)."""
+        played = []
+        monkeypatch.setattr(main_window, "play_sound", lambda name: played.append(name))
+
+        settings_dialog.volume_slider.setValue(40)
+        assert played == []
+
+        settings_dialog.volume_slider.sliderReleased.emit()
+        assert played == ["move"]
+
+        settings_dialog.volume_slider.setValue(0)
+        settings_dialog.volume_slider.sliderReleased.emit()
+        assert played == ["move"]
+
 
 # ─── Seite 2: Training & Verhalten ─────────────────────────────────────────────
 

@@ -38,7 +38,7 @@ from sqlalchemy.orm import joinedload
 from opening_fenix.core.models import DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel, Metadata, LichessData, MovePriority
 from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
 from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
-from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment
+from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain
 from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
 
 from opening_fenix.core.services.maintenance_service import list_all_repertoires
@@ -8096,7 +8096,7 @@ class CreatorWindow(QMainWindow):
 
     def init_sounds(self):
         vol = self.config.get("master_volume", 100)
-        vol_float = max(0.0, min(1.0, float(vol) / 100.0))
+        vol_float = volume_percent_to_gain(vol)
         _WinAsyncSoundEffect = None
         if sys.platform == "win32":
             try:
@@ -8117,6 +8117,12 @@ class CreatorWindow(QMainWindow):
 
     def play_sound(self, n):
         if n in self.sounds: self.sounds[n].play()
+
+    def set_master_volume(self, volume):
+        if hasattr(self, 'sounds'):
+            gain = volume_percent_to_gain(volume)
+            for sound in self.sounds.values():
+                sound.setVolume(gain)
 
     def init_engine(self):
         ep = self.config.get("engine_path", "")

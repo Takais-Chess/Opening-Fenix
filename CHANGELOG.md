@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.3] - 2026-12-05
+
+### Added & Improved
+- **Perceptual Audio Volume Scaling & Slider Preview**: Added quadratic perceptual volume mapping (`volume_percent_to_gain`, $(v/100)^2$) across `MainWindow`, `CreatorWindow` (including `CreatorWindow.set_master_volume`), and `UnifiedSettingsDialog`, switched `_WinAsyncSoundEffect` temp WAV caching to basis-point versioned files (`_v2_g*.wav`) for fine quiet-end precision (`1–10%`), and added a `"move"` preview sound when releasing the volume slider above `0%`.
+- **Unhandled Exception Logging**: Installed a safe `sys.excepthook` in `main.py` so unexpected exceptions log full tracebacks to `app.log` instead of silently aborting Qt.
+
+### Fixed
+- **Crash When Closing While Background Threads Run**: Extended worker waits, made `AutoBackupThread` interruptible between and around backups, detached still-running `QThread` workers (`setParent(None)`) into keepalive pools in `MainWindow.closeEvent`, `UnifiedSettingsDialog.stop_all_workers`, and `_SessionUpdateCoordinator._on_app_about_to_quit`, and drained detached pools during app teardown to prevent `QThread: Destroyed while thread is still running` (`0xc0000409`) crashes.
+- **Native Close Filter Exception Guard**: Wrapped `ModalTaskbarCloseFilter.nativeEventFilter` completely in `try/except BaseException` with `sip.isdeleted` guards so Windows native event callbacks cannot abort Qt.
+- **Frozen App Exit Crash (`MSVCP140.dll` / `greenlet`)**: Excluded unused `greenlet` from `Opening Fenix.spec` so installed Windows builds no longer bundle `_greenlet` against PyQt6's older `MSVCP140.dll`.
+
 ## [1.4.2] - 2026-12-04
 
 ### Added & Improved

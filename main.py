@@ -139,6 +139,23 @@ if __name__ == "__main__":
         QApplication.setStyle("Fusion")
         app = QApplication(sys.argv)
         setup_light_palette(app)
+
+        def _safe_excepthook(exc_type, exc_value, exc_tb):
+            if issubclass(exc_type, KeyboardInterrupt):
+                inst = QApplication.instance()
+                if inst is not None:
+                    inst.quit()
+                return
+            tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            logger.critical(f"Unhandled exception:\n{tb_text}")
+            try:
+                if sys.__stderr__ is not None:
+                    sys.__stderr__.write(tb_text)
+                    sys.__stderr__.flush()
+            except Exception:
+                pass
+
+        sys.excepthook = _safe_excepthook
         
         # Explicitly set application identity for Windows taskbar grouping
         app.setApplicationName("OpeningFenix")
@@ -298,6 +315,34 @@ if __name__ == "__main__":
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
             CloudSyncManager.instance().stop()
+        except Exception:
+            pass
+        try:
+            from PyQt6 import sip as _sip
+            _detached_pools = []
+            _mw_mod = sys.modules.get("opening_fenix.gui.main_window")
+            if _mw_mod is not None and hasattr(_mw_mod, "MainWindow"):
+                _detached_pools.append(getattr(_mw_mod.MainWindow, "_detached_threads", None))
+            _cw_mod = sys.modules.get("opening_fenix.creator.creator_window")
+            if _cw_mod is not None and hasattr(_cw_mod, "CreatorWindow"):
+                _detached_pools.append(getattr(_cw_mod.CreatorWindow, "_detached_threads", None))
+            _us_mod = sys.modules.get("opening_fenix.gui.dialogs.unified_settings_dialog")
+            if _us_mod is not None:
+                _detached_pools.append(getattr(_us_mod, "_detached_threads_keepalive", None))
+            for _pool in _detached_pools:
+                if not _pool:
+                    continue
+                for _th in list(_pool):
+                    try:
+                        if _th is not None and not (isinstance(_th, _sip.simplewrapper) and _sip.isdeleted(_th)) and _th.isRunning():
+                            if hasattr(_th, "stop"):
+                                _th.stop()
+                            if hasattr(_th, "cancel"):
+                                _th.cancel()
+                            _th.requestInterruption()
+                            _th.wait(3000)
+                    except Exception:
+                        pass
         except Exception:
             pass
         cleanup_temp_db_files()

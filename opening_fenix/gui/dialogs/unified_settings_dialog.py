@@ -32,7 +32,7 @@ from opening_fenix.core.data_tools import (
 from opening_fenix.core.utils import (
     get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
     get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile
+    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain
 )
 from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
 from opening_fenix.core.services.repertoire_core_service import (
@@ -3300,6 +3300,7 @@ class UnifiedSettingsDialog(QDialog):
         self.volume_slider.setFixedWidth(scale(200))
         self.volume_slider.setValue(int(self.get_setting("master_volume", 100)))
         self.volume_slider.valueChanged.connect(self.on_volume_changed)
+        self.volume_slider.sliderReleased.connect(self.on_volume_slider_released)
 
         self.lbl_volume = QLabel(f"{self.volume_slider.value()}%")
         self.lbl_volume.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -3422,7 +3423,18 @@ class UnifiedSettingsDialog(QDialog):
         if self.main_window and hasattr(self.main_window, 'set_master_volume'):
             self.main_window.set_master_volume(value)
         elif self.main_window and hasattr(self.main_window, 'sounds'):
-            for s in self.main_window.sounds.values(): s.setVolume(value / 100.0)
+            gain = volume_percent_to_gain(value)
+            for s in self.main_window.sounds.values():
+                s.setVolume(gain)
+
+    def on_volume_slider_released(self):
+        if not hasattr(self, 'volume_slider') or self.volume_slider.value() <= 0:
+            return
+        if self.main_window and hasattr(self.main_window, 'play_sound'):
+            try:
+                self.main_window.play_sound("move")
+            except Exception:
+                pass
 
     def on_notation_language_changed(self, *args):
         lang = self.combo_notation.currentData()
@@ -8663,16 +8675,23 @@ class UnifiedSettingsDialog(QDialog):
                    getattr(self, 'update_worker', None), getattr(self, '_book_export_thread', None),
                    getattr(self, '_global_token_worker', None)]
         for w in workers:
-            if w and w.isRunning():
+            if w and not (isinstance(w, sip.simplewrapper) and sip.isdeleted(w)) and w.isRunning():
                 try: w.disconnect()
                 except Exception: pass
                 if hasattr(w, 'cancel'): w.cancel()
                 if hasattr(w, 'stop'): w.stop()
                 w.requestInterruption()
                 if not w.wait(200):
+                    try:
+                        w.setParent(None)
+                    except Exception:
+                        pass
                     if w not in _detached_threads_keepalive:
                         _detached_threads_keepalive.append(w)
-                        w.finished.connect(lambda obj=w: _detached_threads_keepalive.remove(obj) if obj in _detached_threads_keepalive else None)
+                        try:
+                            w.finished.connect(lambda obj=w: _detached_threads_keepalive.remove(obj) if obj in _detached_threads_keepalive else None)
+                        except Exception:
+                            pass
                     
         if hasattr(self, "loading_timer") and self.loading_timer:
             try: self.loading_timer.stop()

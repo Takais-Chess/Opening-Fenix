@@ -947,11 +947,18 @@ class AutoBackupThread(QThread):
                 if self.isInterruptionRequested():
                     break
                 self.msleep(20)  # Yield GIL before CPU/DB hashing
+                if self.isInterruptionRequested():
+                    break
                 try:
                     create_repertoire_backup(repo_name, trigger_type="auto")
                 except Exception as e:
                     logger.warning(f"AutoBackupThread error for repertoire '{repo_name}': {e}")
-                self.msleep(100)  # Yield GIL to keep GUI animation butter-smooth
+                if self.isInterruptionRequested():
+                    break
+                for _ in range(5):
+                    if self.isInterruptionRequested():
+                        break
+                    self.msleep(20)  # Yield GIL to keep GUI animation butter-smooth
 
             if not self.isInterruptionRequested() and CloudSyncService.is_enabled():
                 try:

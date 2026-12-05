@@ -1,7 +1,12 @@
 import sys
 from typing import Optional, Callable
+from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QDialog
 from PyQt6.QtCore import QTimer, QCoreApplication
+
+def _is_deleted(obj) -> bool:
+    return isinstance(obj, sip.simplewrapper) and sip.isdeleted(obj)
+
 
 if sys.platform == 'win32':
     import ctypes
@@ -34,10 +39,12 @@ if sys.platform == 'win32':
             self._triggered = False
 
         def nativeEventFilter(self, eventType, message):
-            if self._triggered:
-                return False, 0
-            if eventType in ('windows_generic_MSG', 'windows_dispatcher_MSG'):
-                try:
+            try:
+                if self._triggered:
+                    return False, 0
+                if self.dialog is None or _is_deleted(self.dialog):
+                    return False, 0
+                if eventType in ('windows_generic_MSG', 'windows_dispatcher_MSG'):
                     ptr = int(message)
                     msg_id = _ctypes.c_uint.from_address(ptr + _MSG_FIELD_OFFSET).value
                     if msg_id != _WM_CLOSE and msg_id != _WM_SYSCOMMAND:
@@ -51,7 +58,8 @@ if sys.platform == 'win32':
                         target_hwnd = msg.hwnd
                         dialog_hwnd = None
                         try:
-                            dialog_hwnd = int(self.dialog.winId())
+                            if not _is_deleted(self.dialog):
+                                dialog_hwnd = int(self.dialog.winId())
                         except Exception:
                             pass
 
@@ -59,14 +67,21 @@ if sys.platform == 'win32':
                         target_widget = QWidget.find(target_hwnd) if target_hwnd else None
 
                         if (dialog_hwnd and target_hwnd == dialog_hwnd) or (
-                            target_widget and (target_widget == self.dialog or self.dialog.isAncestorOf(target_widget) or isinstance(target_widget, QDialog))
+                            target_widget
+                            and not _is_deleted(target_widget)
+                            and not _is_deleted(self.dialog)
+                            and (
+                                target_widget == self.dialog
+                                or self.dialog.isAncestorOf(target_widget)
+                                or isinstance(target_widget, QDialog)
+                            )
                         ):
                             # Normal dialog close/cancel. Let Qt handle it via closeEvent/reject.
                             return False, 0
 
                         self._triggered = True
                         for w in list(QApplication.topLevelWidgets()):
-                            if isinstance(w, QDialog) and w != self.dialog:
+                            if not _is_deleted(w) and isinstance(w, QDialog) and w != self.dialog:
                                 try:
                                     w.reject()
                                 except Exception:
@@ -77,7 +92,8 @@ if sys.platform == 'win32':
                             except Exception:
                                 pass
                         try:
-                            self.dialog.reject()
+                            if not _is_deleted(self.dialog):
+                                self.dialog.reject()
                         except Exception:
                             pass
 
@@ -86,15 +102,24 @@ if sys.platform == 'win32':
                             if app:
                                 for w in list(app.topLevelWidgets()):
                                     try:
-                                        w.close()
+                                        if not _is_deleted(w):
+                                            w.close()
                                     except Exception:
                                         pass
                                 app.quit()
 
                         QTimer.singleShot(10, _close_app)
                         return True, 0
+            except KeyboardInterrupt:
+                try:
+                    app = QApplication.instance()
+                    if app is not None:
+                        QTimer.singleShot(0, app.quit)
                 except Exception:
                     pass
+                return False, 0
+            except BaseException:
+                return False, 0
             return False, 0
 
 def install_taskbar_close_filter(dialog: QDialog, cleanup_fn: Optional[Callable[[], None]] = None):

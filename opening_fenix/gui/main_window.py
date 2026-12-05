@@ -29,7 +29,7 @@ from PyQt6.QtMultimedia import QSoundEffect
 
 from opening_fenix.core.repertoire import RepertoireManager
 from opening_fenix.core.training import TrainingManager
-from opening_fenix.core.utils import get_base_path, get_user_dir, localize_san, parse_comment, is_free_training_profile
+from opening_fenix.core.utils import get_base_path, get_user_dir, localize_san, parse_comment, is_free_training_profile, volume_percent_to_gain
 from opening_fenix.gui.widgets.board_widget import ChessBoardWidget
 from opening_fenix.gui.widgets.charts import PieChartWidget
 from opening_fenix.gui.widgets.common import ZoomableTextBrowser, AspectRatioFrame, FadingScrollArea
@@ -117,14 +117,14 @@ class _WinAsyncSoundEffect:
 
     def setVolume(self, vol: float) -> None:
         self._volume = max(0.0, min(1.0, float(vol)))
-        vol_pct = int(round(self._volume * 100))
-        if vol_pct <= 0:
+        gain_bp = int(round(self._volume * 10000))
+        if self._volume <= 0.0 or gain_bp <= 0:
             self._active_path = ""
             return
-        if vol_pct >= 99:
+        if gain_bp >= 9999:
             self._active_path = self.source_path
             return
-        key = (self.source_path, vol_pct)
+        key = (self.source_path, gain_bp)
         cached = self._scaled_file_cache.get(key)
         if cached and os.path.exists(cached):
             self._active_path = cached
@@ -132,7 +132,7 @@ class _WinAsyncSoundEffect:
         try:
             cache_dir = os.path.join(tempfile.gettempdir(), "opening_fenix_sounds")
             os.makedirs(cache_dir, exist_ok=True)
-            out_path = os.path.join(cache_dir, f"{self.name}_{vol_pct}.wav")
+            out_path = os.path.join(cache_dir, f"{self.name}_v2_g{gain_bp}.wav")
             if not os.path.exists(out_path):
                 with wave.open(self.source_path, "rb") as r:
                     params = r.getparams()
@@ -142,7 +142,8 @@ class _WinAsyncSoundEffect:
                     samples.frombytes(raw)
                     scale_f = self._volume
                     for i in range(len(samples)):
-                        samples[i] = int(samples[i] * scale_f)
+                        scaled = int(round(samples[i] * scale_f))
+                        samples[i] = -32768 if scaled < -32768 else (32767 if scaled > 32767 else scaled)
                     scaled_bytes = samples.tobytes()
                 else:
                     scaled_bytes = raw
@@ -1940,7 +1941,9 @@ class MainWindow(QMainWindow):
 
     def set_master_volume(self, volume):
         if hasattr(self, 'sounds'):
-            for sound in self.sounds.values(): sound.setVolume(volume / 100.0)
+            gain = volume_percent_to_gain(volume)
+            for sound in self.sounds.values():
+                sound.setVolume(gain)
 
     def toggle_learning_mode(self):
         self.training_mode = 'new' if self.btn_learn_new.isChecked() else 'due'
@@ -2006,7 +2009,7 @@ class MainWindow(QMainWindow):
         volume = self.training_manager.get_setting("master_volume")
         if volume is None:
             volume = 100
-        vol_float = max(0.0, min(1.0, float(volume) / 100.0))
+        vol_float = volume_percent_to_gain(volume)
         for s in ["move", "capture", "error"]:
             path = os.path.join(get_base_path(), "assets", "sounds", f"{s}.wav")
             if os.path.exists(path):
@@ -2309,25 +2312,57 @@ class MainWindow(QMainWindow):
                 self.creator_window.close()
             except: pass
 
-        if hasattr(self, '_bg_cloud_sync_worker') and self._bg_cloud_sync_worker and self._bg_cloud_sync_worker.isRunning():
+        if not hasattr(MainWindow, '_detached_threads'):
+            MainWindow._detached_threads = []
+
+        def _is_alive(obj):
+            return obj is not None and not (isinstance(obj, sip.simplewrapper) and sip.isdeleted(obj))
+
+        def _retain_if_still_running(t):
+            if _is_alive(t) and t.isRunning():
+                if t not in MainWindow._detached_threads:
+                    MainWindow._detached_threads.append(t)
+                    try:
+                        t.setParent(None)
+                    except Exception:
+                        pass
+                    try:
+                        t.finished.connect(
+                            lambda _t=t: MainWindow._detached_threads.remove(_t)
+                            if _t in MainWindow._detached_threads else None
+                        )
+                    except Exception:
+                        pass
+
+        bg_sync_w = getattr(self, '_bg_cloud_sync_worker', None)
+        if _is_alive(bg_sync_w) and bg_sync_w.isRunning():
             try:
-                self._bg_cloud_sync_worker.wait(500)
-            except Exception: pass
+                bg_sync_w.requestInterruption()
+                bg_sync_w.wait(1500)
+            except Exception:
+                pass
+            _retain_if_still_running(bg_sync_w)
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
             CloudSyncManager.instance().wait_for_active_sync(500)
         except Exception:
             pass
-        if hasattr(self, 'backup_worker') and self.backup_worker and self.backup_worker.isRunning():
+        backup_w = getattr(self, 'backup_worker', None)
+        if _is_alive(backup_w) and backup_w.isRunning():
             try:
-                self.backup_worker.requestInterruption()
-                self.backup_worker.wait(200)
-            except Exception: pass
-        if hasattr(self, 'update_checker') and self.update_checker and self.update_checker.isRunning():
+                backup_w.requestInterruption()
+                backup_w.wait(3000)
+            except Exception:
+                pass
+            _retain_if_still_running(backup_w)
+        update_w = getattr(self, 'update_checker', None)
+        if _is_alive(update_w) and update_w.isRunning():
             try:
-                self.update_checker.requestInterruption()
-                self.update_checker.wait(200)
-            except Exception: pass
+                update_w.requestInterruption()
+                update_w.wait(500)
+            except Exception:
+                pass
+            _retain_if_still_running(update_w)
 
         preload_t = getattr(self, '_challenge_preload_thread', None)
         if preload_t is not None and preload_t.is_alive():

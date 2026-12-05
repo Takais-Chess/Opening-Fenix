@@ -2211,3 +2211,24 @@ def safe_urlopen(req, timeout: int = 15, allow_unverified_fallback: bool = False
                 return urllib.request.urlopen(req, context=unverified_ctx, timeout=timeout)
         raise
 
+
+
+AUDIO_VOLUME_CURVE_EXPONENT = 2.0
+
+
+def volume_percent_to_gain(volume_pct: float) -> float:
+    """
+    Maps a UI volume slider percentage (0..100) to a perceptual linear audio
+    amplitude gain (0.0..1.0) using a quadratic curve (x^2):
+    50% -> 0.25 (-12 dB), 25% -> 0.0625 (-24 dB), 10% -> 0.01 (-40 dB), 5% -> 0.0025 (-52 dB).
+    """
+    try:
+        pct = float(volume_pct)
+    except (TypeError, ValueError):
+        pct = 100.0
+    normalized = max(0.0, min(1.0, pct / 100.0))
+    if normalized <= 0.0:
+        return 0.0
+    if normalized >= 1.0:
+        return 1.0
+    return normalized ** AUDIO_VOLUME_CURVE_EXPONENT

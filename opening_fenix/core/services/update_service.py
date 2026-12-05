@@ -402,8 +402,19 @@ class _SessionUpdateCoordinator(QObject):
             self.worker = None
 
     def _on_app_about_to_quit(self) -> None:
-        if self.worker is not None and not sip.isdeleted(self.worker) and self.worker.isRunning():
-            self.worker.wait(1500)
+        if (
+            self.worker is not None
+            and not (isinstance(self.worker, sip.simplewrapper) and sip.isdeleted(self.worker))
+            and self.worker.isRunning()
+        ):
+            try:
+                self.worker.requestInterruption()
+                if not self.worker.wait(1500) and not (
+                    isinstance(self.worker, sip.simplewrapper) and sip.isdeleted(self.worker)
+                ):
+                    self.worker.setParent(None)
+            except Exception:
+                pass
 
     def _deliver_pending(self) -> None:
         if self.prompt_shown or self.pending_release is None:
