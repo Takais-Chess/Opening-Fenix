@@ -3496,10 +3496,9 @@ class UnifiedSettingsDialog(QDialog):
         so the new instance never races against the closing instance.
         """
         from opening_fenix.core.utils import request_app_restart
+        from opening_fenix.gui.native_close_filter import close_all_windows_and_quit
         request_app_restart(True)
-        app = QApplication.instance()
-        if app:
-            app.quit()
+        close_all_windows_and_quit()
 
     def save_creator_tab_settings(self):
         active = []

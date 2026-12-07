@@ -36,6 +36,8 @@ _RE_MULTI_SPACE = re.compile(r" +")
 _FROZEN_DEFAULT_DIR_CACHE: Dict[str, str] = {}
 _CUSTOM_DATA_DIR_CACHE: Dict[str, Any] = {"key": None, "value": None, "configured_value": None}
 _APP_RESTART_REQUESTED: bool = False
+_APP_EXIT_REQUESTED: bool = False
+_PENDING_UPDATE_INSTALLER: Optional[str] = None
 _SSL_CONTEXT_LOCK = threading.Lock()
 _SSL_CONTEXT_CACHE: Dict[bool, Any] = {}
 
@@ -370,6 +372,24 @@ def request_app_restart(flag: bool = True) -> None:
 
 def is_app_restart_requested() -> bool:
     return bool(_APP_RESTART_REQUESTED)
+
+def request_app_exit(flag: bool = True) -> None:
+    """Flags the application to exit cleanly without returning to the login screen."""
+    global _APP_EXIT_REQUESTED
+    _APP_EXIT_REQUESTED = bool(flag)
+
+def is_app_exit_requested() -> bool:
+    return bool(_APP_EXIT_REQUESTED)
+
+def request_app_update_install(installer_path: Optional[str]) -> None:
+    """Flags main.py to launch the downloaded installer after DB cleanup & cloud sync complete."""
+    global _PENDING_UPDATE_INSTALLER, _APP_EXIT_REQUESTED
+    _PENDING_UPDATE_INSTALLER = installer_path if installer_path else None
+    if _PENDING_UPDATE_INSTALLER:
+        _APP_EXIT_REQUESTED = True
+
+def get_pending_update_installer() -> Optional[str]:
+    return _PENDING_UPDATE_INSTALLER
 
 def get_configured_custom_data_dir():
     """

@@ -333,3 +333,59 @@ def test_login_dialog_skips_update_popup_while_loading(mock_user_dir, monkeypatc
         login.deleteLater()
         app.processEvents()
         us.reset_session_update_state()
+
+
+def test_cleanup_old_installers(tmp_path, monkeypatch):
+    import os
+    from opening_fenix.core.services.update_service import cleanup_old_installers
+
+    filenames = [
+        "OpeningFenix_Setup_v0.9.11_Public.exe",
+        "OpeningFenix_Setup_v1.4.2_Public.exe",
+        "OpeningFenix_Setup_v1.4.3_Public.exe",
+        "OpeningFenix_Setup_v1.4.3_Private.exe",
+        "OpeningFenix_Setup_1.4.0.exe",
+        "OpeningFenix_Setup_v1.4.4_Public.exe",
+        "unrelated.exe",
+    ]
+    for name in filenames:
+        (tmp_path / name).write_bytes(b"installer")
+
+    removed = cleanup_old_installers(
+        temp_dir=str(tmp_path),
+        current_version="1.4.3",
+        keep_filename="OpeningFenix_Setup_v1.4.3_Private.exe",
+    )
+
+    assert removed == 4
+    assert not (tmp_path / "OpeningFenix_Setup_v0.9.11_Public.exe").exists()
+    assert not (tmp_path / "OpeningFenix_Setup_v1.4.2_Public.exe").exists()
+    assert not (tmp_path / "OpeningFenix_Setup_v1.4.3_Public.exe").exists()
+    assert not (tmp_path / "OpeningFenix_Setup_1.4.0.exe").exists()
+    assert (tmp_path / "OpeningFenix_Setup_v1.4.3_Private.exe").exists()
+    assert (tmp_path / "OpeningFenix_Setup_v1.4.4_Public.exe").exists()
+    assert (tmp_path / "unrelated.exe").exists()
+
+    # Locked / PermissionError resilience
+    locked_file = tmp_path / "OpeningFenix_Setup_v1.4.1_Public.exe"
+    deletable_file = tmp_path / "OpeningFenix_Setup_v1.4.2_Public.exe"
+    locked_file.write_bytes(b"locked")
+    deletable_file.write_bytes(b"deletable")
+
+    real_remove = os.remove
+
+    def _fake_remove(path):
+        if os.path.basename(path) == "OpeningFenix_Setup_v1.4.1_Public.exe":
+            raise PermissionError("file in use")
+        return real_remove(path)
+
+    monkeypatch.setattr(os, "remove", _fake_remove)
+
+    removed_retry = cleanup_old_installers(
+        temp_dir=str(tmp_path),
+        current_version="1.4.3",
+        keep_filename="OpeningFenix_Setup_v1.4.3_Private.exe",
+    )
+    assert removed_retry == 1
+    assert locked_file.exists()
+    assert not deletable_file.exists()

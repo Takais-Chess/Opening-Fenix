@@ -110,6 +110,9 @@ def bring_window_to_front(window):
 
 COLORS = {
     "burnt_orange": "#d35400",
+    "selection_soft_bg": "#fde8d3",
+    "selection_soft_hover_bg": "#fbdcc0",
+    "selection_soft_text": "#9a3412",
     "beige": "#fdf6e3",
     "dark_beige": "#efebe9",
     "white": "#ffffff",
@@ -472,11 +475,14 @@ def get_main_window_style():
         font-size: {scale(18)}px; 
         min-height: {scale(40)}px; 
     }}
-    QPushButton#ActionButton:hover {{ background-color: {COLORS['button_hover']}; }}
+    QPushButton#ActionButton:hover:!checked {{ background-color: {COLORS['button_hover']}; }}
     QPushButton#ActionButton:checked {{ 
-        background-color: {COLORS['burnt_orange']}; 
-        color: white; 
-        border-color: {COLORS['burnt_orange']}; 
+        background-color: {COLORS['selection_soft_bg']}; 
+        color: {COLORS['selection_soft_text']}; 
+        border: 2px solid {COLORS['burnt_orange']}; 
+    }}
+    QPushButton#ActionButton:checked:hover {{
+        background-color: {COLORS['selection_soft_hover_bg']};
     }}
     
     QPushButton#StartButton {{ 
@@ -589,6 +595,14 @@ def get_creator_window_style():
     *[class="GlassPill"]:hover {{
         background-color: rgba(255, 255, 255, 0.7);
     }}
+    QPushButton[class="GlassPill"]:checked {{
+        background-color: {COLORS['selection_soft_bg']};
+        color: {COLORS['selection_soft_text']};
+        border: 1.5px solid {COLORS['burnt_orange']};
+    }}
+    QPushButton[class="GlassPill"]:checked:hover {{
+        background-color: {COLORS['selection_soft_hover_bg']};
+    }}
     #KandidatenPill {{
         background-color: {COLORS['glass_bg']};
         border: 1px solid {COLORS['glass_border']};
@@ -639,13 +653,24 @@ def get_creator_window_style():
         border-bottom: 1px solid rgba(0, 0, 0, 0.05);
         padding: {scale(4)}px;
     }}
-    QTreeWidget::item:hover {{
-        background-color: rgba(211, 84, 0, 0.2);
+    QTreeWidget::item:hover:!selected {{
+        background-color: rgba(211, 84, 0, 0.08);
     }}
     QTreeWidget::item:selected, QTreeWidget::item:selected:!active {{
-        background-color: {COLORS['burnt_orange']};
-        color: white;
-        border-radius: {scale(4)}px;
+        background-color: {COLORS['selection_soft_bg']};
+        color: {COLORS['selection_soft_text']};
+        border-bottom: 1px solid transparent;
+    }}
+    QTreeWidget::item:selected:hover {{
+        background-color: {COLORS['selection_soft_hover_bg']};
+        color: {COLORS['selection_soft_text']};
+    }}
+    QTreeWidget#CandidateMovesTree::item:selected,
+    QTreeWidget#CandidateMovesTree::item:selected:!active,
+    QTreeWidget#CandidateMovesTree::item:selected:hover {{
+        background-color: transparent;
+        color: {COLORS['selection_soft_text']};
+        border-bottom: 1px solid transparent;
     }}
     
     QTableWidget {{
@@ -670,10 +695,10 @@ def get_creator_window_style():
     {get_indicator_style()}
     
     QTreeWidget::item:selected QTreeWidget::indicator:checked, QTableWidget::item:selected QTableWidget::indicator:checked {{
-        border: 1.5px solid rgba(255, 255, 255, 0.9);
+        border: 1.5px solid {COLORS['burnt_orange']};
     }}
     QTreeWidget::item:selected QTreeWidget::indicator:unchecked, QTableWidget::item:selected QTableWidget::indicator:unchecked {{
-        border: 1.5px solid rgba(255, 255, 255, 0.9);
+        border: 1.5px solid rgba(211, 84, 0, 0.55);
         background-color: #ffffff;
     }}
 
@@ -715,10 +740,6 @@ def get_creator_window_style():
         padding: {scale(5)}px;
         border: none;
         border-bottom: {scale(2)}px solid {COLORS['glass_border']};
-    }}
-    QTreeWidget::item:selected, QTreeWidget::item:selected:!active {{
-        background-color: {COLORS['burnt_orange']};
-        color: {COLORS['white']};
     }}
     
     QFrame {{ /* Affects self.tree_group and other inner container frames */
@@ -1590,13 +1611,18 @@ def get_login_dialog_style():
     }}
     
     #LangBtn_DE:checked, #LangBtn_EN:checked {{
-        background-color: {COLORS['burnt_orange']};
-        color: white;
-        border: 1px solid {COLORS['burnt_orange']};
+        background-color: {COLORS['selection_soft_bg']};
+        color: {COLORS['selection_soft_text']};
+        border: 1.5px solid {COLORS['burnt_orange']};
+    }}
+    
+    #LangBtn_DE:checked:hover, #LangBtn_EN:checked:hover {{
+        background-color: {COLORS['selection_soft_hover_bg']};
     }}
     
     #LangBtn_DE:hover:!checked, #LangBtn_EN:hover:!checked {{
-        background-color: rgba(255, 255, 255, 0.6);
+        background-color: rgba(255, 255, 255, 0.72);
+        border: 1px solid rgba(211, 84, 0, 0.45);
     }}
 
     QCheckBox#AutoLoginCheckbox {{

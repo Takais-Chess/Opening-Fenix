@@ -472,10 +472,7 @@ def test_drag_and_drop_mime_filter_and_course_import_zip(qapp, tmp_path):
     assert not os.path.exists(tmp_dir_created)
 
 
-def test_creator_back_menu_highlights_incoming_transposition_move(qapp, mock_user_dir, monkeypatch):
-    from opening_fenix.core.translation import translator
-
-    repo_name = "TransposMenuTest"
+def _build_transposition_menu_repo(repo_name: str):
     db_path = get_repertoire_db_path(repo_name, is_test=True)
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     dbm = DatabaseManager(db_path)
@@ -523,6 +520,15 @@ def test_creator_back_menu_highlights_incoming_transposition_move(qapp, mock_use
         sess.close()
         dbm.close()
 
+    return b_d5_nc3, b_end
+
+
+def test_creator_back_menu_highlights_incoming_transposition_move(qapp, mock_user_dir, monkeypatch):
+    from opening_fenix.core.translation import translator
+
+    repo_name = "TransposMenuTest"
+    b_d5_nc3, b_end = _build_transposition_menu_repo(repo_name)
+
     monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
     monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.check_for_updates", lambda self: None)
     monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.trigger_lichess_lockout_check", lambda self, manual=False: None)
@@ -567,5 +573,140 @@ def test_creator_back_menu_highlights_incoming_transposition_move(qapp, mock_use
         assert cur.isSelected() is True
     finally:
         translator.load_language(prev_lang)
+        win.close()
+        DatabaseManager.close_all_for_directory(mock_user_dir)
+
+
+def test_creator_back_button_reclick_while_dropdown_open(qapp, mock_user_dir, monkeypatch):
+    from PyQt6.QtCore import QPoint, QTimer
+    from opening_fenix.creator.creator_window import BackParentsMenu
+
+    repo_name = "TransposReclickTest"
+    b_d5_nc3, b_end = _build_transposition_menu_repo(repo_name)
+
+    monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.check_for_updates", lambda self: None)
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.trigger_lichess_lockout_check", lambda self, manual=False: None)
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.check_for_creator_onboarding", lambda self: None)
+
+    win = CreatorWindow(repertoire_name=repo_name, is_test=True)
+    win.show()
+    qapp.processEvents()
+
+    def _trigger_back_menu_event(gpos_fn, event_type=QEvent.Type.MouseButtonPress, button=Qt.MouseButton.LeftButton):
+        observed = {}
+        safety_timer = QTimer()
+        safety_timer.setSingleShot(True)
+        safety_timer.timeout.connect(
+            lambda: QApplication.activePopupWidget().close() if QApplication.activePopupWidget() else None
+        )
+        safety_timer.start(1500)
+
+        def _send_popup_event():
+            popup = QApplication.activePopupWidget()
+            observed["popup"] = popup
+            if popup is None:
+                return
+            observed["is_back_menu"] = isinstance(popup, BackParentsMenu)
+            observed["default_action"] = popup.defaultAction()
+            gpos = gpos_fn(popup)
+            lpos = popup.mapFromGlobal(gpos)
+            buttons = button if event_type != QEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton
+            ev = QMouseEvent(
+                event_type,
+                QPointF(lpos),
+                QPointF(gpos),
+                button,
+                buttons,
+                Qt.KeyboardModifier.NoModifier,
+            )
+            QApplication.sendEvent(popup, ev)
+            observed["reclicked_anchor"] = getattr(popup, "reclicked_anchor", None)
+            observed["no_mouse_replay"] = popup.testAttribute(Qt.WidgetAttribute.WA_NoMouseReplay)
+
+        QTimer.singleShot(20, _send_popup_event)
+        try:
+            win.on_back_button_clicked()
+        finally:
+            safety_timer.stop()
+        qapp.processEvents()
+        return observed
+
+    btn_center_global = lambda _popup: win.btn_back.mapToGlobal(win.btn_back.rect().center())
+
+    try:
+        # 1. Left-click on Back button while dropdown is open -> auto-selects incoming move (Nf6)
+        win.board_widget.board = b_end.copy(stack=True)
+        win.update_ui_from_fen()
+        obs = _trigger_back_menu_event(btn_center_global, QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+        assert obs.get("is_back_menu") is True
+        assert obs.get("reclicked_anchor") is True
+        assert obs.get("no_mouse_replay") is True
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_d5_nc3.fen())
+        cur = win.tree_widget.currentItem()
+        assert cur is not None
+        assert cur.data(0, Qt.ItemDataRole.UserRole) == "g8f6"
+        assert cur.isSelected() is True
+
+        # 2. Rapid double-click on Back button while dropdown is open -> auto-selects Nf6 (steps back once)
+        win.board_widget.board = b_end.copy(stack=True)
+        win.update_ui_from_fen()
+        obs_dbl = _trigger_back_menu_event(btn_center_global, QEvent.Type.MouseButtonDblClick, Qt.MouseButton.LeftButton)
+        assert obs_dbl.get("is_back_menu") is True
+        assert obs_dbl.get("reclicked_anchor") is True
+        assert obs_dbl.get("no_mouse_replay") is True
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_d5_nc3.fen())
+        cur_dbl = win.tree_widget.currentItem()
+        assert cur_dbl is not None
+        assert cur_dbl.data(0, Qt.ItemDataRole.UserRole) == "g8f6"
+
+        # 3a. Click elsewhere outside menu (and outside Back button) -> closes without moving board
+        win.board_widget.board = b_end.copy(stack=True)
+        win.update_ui_from_fen()
+
+        def _outside_pos(popup):
+            gpos = popup.mapToGlobal(popup.rect().topRight() + QPoint(30, 30))
+            assert not win.btn_back.rect().contains(win.btn_back.mapFromGlobal(gpos))
+            return gpos
+
+        obs_out = _trigger_back_menu_event(_outside_pos, QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+        assert obs_out.get("is_back_menu") is True
+        assert obs_out.get("reclicked_anchor") is False
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_end.fen())
+
+        # 3b. Right-click on Back button while dropdown is open -> closes without moving board
+        obs_right = _trigger_back_menu_event(btn_center_global, QEvent.Type.MouseButtonPress, Qt.MouseButton.RightButton)
+        assert obs_right.get("is_back_menu") is True
+        assert obs_right.get("reclicked_anchor") is False
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_end.fen())
+
+        # 4. Empty move_stack (direct FEN load, no known incoming move) -> closes without guessing parent
+        win.board_widget.board = chess.Board(_clean_fen(b_end.fen()) + " 0 1")
+        assert len(win.board_widget.board.move_stack) == 0
+        win.update_ui_from_fen()
+        obs_empty = _trigger_back_menu_event(btn_center_global, QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+        assert obs_empty.get("is_back_menu") is True
+        assert obs_empty.get("default_action") is None
+        assert obs_empty.get("reclicked_anchor") is True
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_end.fen())
+
+        # 5. Unsaved incoming move on move_stack transposing into a 2-parent DB position -> go_back() pops it
+        b_alt = chess.Board()
+        for san in ("d4", "d6", "Nc3", "Nf6", "Qd3", "Ng4", "Qd2", "Nf6", "Qd1"):
+            b_alt.push_san(san)
+        b_alt_expected_parent = b_alt.copy(stack=True)
+        b_alt.push_san("d5")
+        assert _clean_fen(b_alt.fen()) == _clean_fen(b_end.fen())
+        assert b_alt.peek().uci() == "d6d5"
+
+        win.board_widget.board = b_alt
+        win.update_ui_from_fen()
+        obs_unsaved = _trigger_back_menu_event(btn_center_global, QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton)
+        assert obs_unsaved.get("is_back_menu") is True
+        assert obs_unsaved.get("default_action") is None
+        assert obs_unsaved.get("reclicked_anchor") is True
+        assert len(win.board_widget.board.move_stack) == 9
+        assert _clean_fen(win.board_widget.board.fen()) == _clean_fen(b_alt_expected_parent.fen())
+    finally:
         win.close()
         DatabaseManager.close_all_for_directory(mock_user_dir)

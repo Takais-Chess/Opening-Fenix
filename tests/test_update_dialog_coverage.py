@@ -110,3 +110,69 @@ def test_update_dialog_translations_and_no_double_arrows(qtbot, sample_release_i
     # Reset to default
     translator.load_language("de")
 
+
+def test_launch_installer_closes_nested_modal_login_dialog(qtbot, sample_release_info, tmp_path):
+    from PyQt6.QtCore import QTimer
+    from PyQt6.QtWidgets import QApplication
+    from opening_fenix.core.utils import (
+        get_pending_update_installer,
+        is_app_exit_requested,
+        request_app_exit,
+        request_app_restart,
+        request_app_update_install,
+    )
+
+    dummy_installer = tmp_path / "OpeningFenix_Setup_v1.2.0_Public.exe"
+    dummy_installer.write_bytes(b"stub")
+
+    parent_dlg = QDialog()
+    child_results = []
+    btn_enabled_states = []
+    timed_out = [False]
+
+    def _on_timeout():
+        timed_out[0] = True
+        for w in list(QApplication.topLevelWidgets()):
+            if isinstance(w, QDialog):
+                w.reject()
+
+    watchdog = QTimer()
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(_on_timeout)
+    watchdog.start(2000)
+
+    def _open_update_dialog():
+        dlg = UpdateDialog(sample_release_info, parent_dlg)
+        dlg.downloaded_installer_path = str(dummy_installer)
+
+        def _trigger_install():
+            dlg.launch_installer_and_exit()
+            dlg.launch_installer_and_exit()
+            btn_enabled_states.append(dlg.btn_download.isEnabled())
+
+        QTimer.singleShot(30, _trigger_install)
+        child_results.append(dlg.exec())
+
+    try:
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+
+        QTimer.singleShot(30, _open_update_dialog)
+        parent_result = parent_dlg.exec()
+        watchdog.stop()
+
+        assert not timed_out[0], "Nested modal dialogs failed to close on launch_installer_and_exit()"
+        assert len(child_results) == 1
+        assert parent_result == QDialog.DialogCode.Rejected
+        assert get_pending_update_installer() == str(dummy_installer)
+        assert is_app_exit_requested() is True
+        assert btn_enabled_states == [False]
+    finally:
+        watchdog.stop()
+        parent_dlg.close()
+        parent_dlg.deleteLater()
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+

@@ -33,9 +33,16 @@ class WindowManager:
 
     def run_loop(self):
         """Main application state machine loop."""
+        from opening_fenix.core.utils import is_app_exit_requested, is_app_restart_requested
+
         while True:
+            if is_app_exit_requested() or is_app_restart_requested():
+                break
+
             if not self.current_profile:
                 if not self.show_login():
+                    if is_app_exit_requested() or is_app_restart_requested():
+                        break
                     if getattr(self, 'creator_returned_to_login', False):
                         self.creator_returned_to_login = False
                         continue
@@ -57,6 +64,9 @@ class WindowManager:
                     loop.exec()
 
                 self.show_main_window()
+
+                if is_app_exit_requested() or is_app_restart_requested():
+                    break
                 
                 # Check why main window closed
                 if self.main_window and getattr(self.main_window, 'switch_requested', False):
@@ -96,6 +106,8 @@ class WindowManager:
 
     def show_login(self):
         """Shows login dialog and returns True if a profile was selected."""
+        from opening_fenix.core.utils import is_app_exit_requested, is_app_restart_requested
+
         logger.info("Showing Login Dialog")
         self.login_dialog = LoginDialog()
         
@@ -103,9 +115,15 @@ class WindowManager:
         self.login_dialog.profile_selected.connect(self.on_profile_selected)
         
         result = self.login_dialog.exec()
+
+        if is_app_exit_requested() or is_app_restart_requested():
+            return False
         
         if getattr(self.login_dialog, 'open_creator_requested', False):
             self.show_creator()
+            if is_app_exit_requested() or is_app_restart_requested():
+                self.creator_returned_to_login = False
+                return False
             self.creator_returned_to_login = True
             return False 
             

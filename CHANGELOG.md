@@ -2,6 +2,18 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.4] - 2026-12-07
+
+### Added & Improved
+- **Engine Responsiveness & Windows Performance**: Opted UCI engine subprocesses (`EngineThread` and `InstantMultiPVThread`) out of Windows 11 EcoQoS / execution-speed power throttling (`disable_windows_power_throttling`), lowered live UI emit throttling (`40 ms`) with targeted info flags and bound-noise filtering, kept the engine warm across quick Stop/Start toggles (`120 s` idle grace, immediate release on lockout), added a `4096 MB` Hash option with persisted `engine_threads` and live Settings reload, and debounced SQLite evaluation writes (`_db_eval_flush_timer`).
+- **Soft-Tinted Selection & Active-State Styling**: Replaced solid orange selection fills with a warm soft-tinted palette (`selection_soft_bg`, `selection_soft_hover_bg`, `selection_soft_text`) and orange borders across Creator candidate moves (`CandidateMoveItemDelegate` unified row pill), NAG annotation buttons, `GlassPill` toggles, Trainer `ActionButton` toggles, revealed move highlights, and Login language buttons, along with updated selected-row checkbox indicators.
+- **Creator Keyboard & Back-Button Navigation**: Added focus-tracked `WindowArrowKeyFilter` (`common.py`) so arrow keys navigate moves and candidate lines consistently from any non-text widget in `CreatorWindow` (while respecting editable inputs, popups, and blocking overlays), enabled `ClickFocus` on `ChessBoardWidget`, disabled unintended arrow-key widget scrolling in `MainWindow`, and added `BackParentsMenu` so re-clicking `Back` while the transposition parent menu is open steps back via the default incoming move.
+- **Deferred Update Installation & Stale Installer Cleanup**: Deferred silent update installer launches (`request_app_update_install`, detached process) until after DB cleanup, Cloud Sync push, and lock release complete in `main.py`, added localized DE/EN `"Starting installation..."` status text, and added automatic cleanup of older `OpeningFenix_Setup*.exe` temp files (`cleanup_old_installers`) on startup and before downloads.
+
+### Fixed
+- **Clean Shutdown & Modal Dialog Exit Handling**: Added `request_app_exit()`, `close_all_windows_and_quit()`, and Windows `WM_ENDSESSION` handling in `native_close_filter.py` (rejecting nested modal dialogs deepest-first while respecting active blocking modals) and wired it into `UpdateDialog`, `UnifiedSettingsDialog.restart_application`, and `WindowManager` so closing via taskbar, Windows shutdown, restart, or update install exits cleanly without reopening the Login screen.
+- **Creator Engine Analysis Table Alignment & Sizing**: Fixed `table_engine` row heights (`Fixed` resize mode), cell padding, widget-aware `QFontMetrics` header measurement, consistent center alignment across status and analysis rows, and clearing stale `first_uci` item data.
+
 ## [1.4.3] - 2026-12-05
 
 ### Added & Improved

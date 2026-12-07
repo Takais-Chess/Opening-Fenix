@@ -184,3 +184,65 @@ def test_run_loop_creator_returns_to_login(window_manager):
 
     assert calls == ["creator", "login_cancel"]
 
+
+def test_run_loop_exits_instead_of_returning_to_login_when_exit_requested_from_creator(window_manager):
+    from opening_fenix.core.utils import (
+        request_app_exit,
+        request_app_restart,
+        request_app_update_install,
+    )
+
+    try:
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+
+        with patch("opening_fenix.gui.window_manager.LoginDialog") as mock_dialog_class, \
+             patch.object(window_manager, "show_creator") as mock_show_creator:
+            mock_dialog = MagicMock()
+            mock_dialog_class.return_value = mock_dialog
+            mock_dialog.exec.return_value = QDialog.DialogCode.Accepted
+            mock_dialog.open_creator_requested = True
+            mock_show_creator.side_effect = lambda: request_app_update_install("C:/temp/setup.exe")
+
+            window_manager.run_loop()
+
+            assert mock_dialog_class.call_count == 1
+            assert mock_show_creator.call_count == 1
+            assert window_manager.creator_returned_to_login is False
+    finally:
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+
+
+def test_run_loop_exits_when_restart_requested_from_creator(window_manager):
+    from opening_fenix.core.utils import (
+        request_app_exit,
+        request_app_restart,
+        request_app_update_install,
+    )
+
+    try:
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+
+        with patch("opening_fenix.gui.window_manager.LoginDialog") as mock_dialog_class, \
+             patch.object(window_manager, "show_creator") as mock_show_creator:
+            mock_dialog = MagicMock()
+            mock_dialog_class.return_value = mock_dialog
+            mock_dialog.exec.return_value = QDialog.DialogCode.Accepted
+            mock_dialog.open_creator_requested = True
+            mock_show_creator.side_effect = lambda: request_app_restart(True)
+
+            window_manager.run_loop()
+
+            assert mock_dialog_class.call_count == 1
+            assert mock_show_creator.call_count == 1
+            assert window_manager.creator_returned_to_login is False
+    finally:
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+

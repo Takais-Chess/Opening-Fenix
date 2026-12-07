@@ -1,6 +1,5 @@
 import os
 import sys
-import subprocess
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
     QTextBrowser, QProgressBar, QMenu, QWidget, QFrame, QApplication
@@ -10,7 +9,13 @@ from PyQt6.QtGui import QDesktopServices, QAction, QColor
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS, set_consistent_icon
+from opening_fenix.gui.native_close_filter import (
+    install_taskbar_close_filter,
+    uninstall_taskbar_close_filter,
+    close_all_windows_and_quit,
+)
 from opening_fenix.core.translation import tr_ui, tr_widget
+from opening_fenix.core.utils import request_app_update_install
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.markdown_renderer import markdown_to_github_html
 from opening_fenix.core.services.update_service import (
@@ -28,6 +33,8 @@ class UpdateDialog(QDialog):
         self.release_info = release_info
         self.downloader_worker = None
         self.downloaded_installer_path = None
+        self._install_triggered = False
+        self._taskbar_filter = install_taskbar_close_filter(self)
 
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.setWindowTitle(tr_ui("update.window_title", "Opening Fenix - Update verfügbar"))
@@ -287,20 +294,37 @@ class UpdateDialog(QDialog):
         self.release_info["download_url"] = None
 
     def launch_installer_and_exit(self):
+        if self._install_triggered:
+            return
         if self.downloaded_installer_path and os.path.exists(self.downloaded_installer_path):
-            try:
-                logger.info(f"Launching installer silently: {self.downloaded_installer_path}")
-                subprocess.Popen([self.downloaded_installer_path, "/SILENT", "/SUPPRESSMSGBOXES"])
-                QApplication.quit()
-            except Exception as e:
-                logger.error(f"Failed to launch installer: {e}")
-                QDesktopServices.openUrl(QUrl.fromLocalFile(self.downloaded_installer_path))
-                self.accept()
+            self._install_triggered = True
+            self.btn_download.setEnabled(False)
+            self.btn_snooze.setEnabled(False)
+            self.progress_container.show()
+            self.lbl_progress_status.setText(
+                tr_ui("update.launching_installer", "Installation wird gestartet...")
+            )
+            logger.info(f"Scheduling silent installer launch on exit: {self.downloaded_installer_path}")
+            request_app_update_install(self.downloaded_installer_path)
+            close_all_windows_and_quit()
         else:
             self.accept()
 
-    def closeEvent(self, event):
+    def _cleanup_before_close(self):
+        uninstall_taskbar_close_filter(self._taskbar_filter)
+        self._taskbar_filter = None
         if self.downloader_worker and self.downloader_worker.isRunning():
             self.downloader_worker.cancel()
             self.downloader_worker.wait()
+
+    def accept(self):
+        self._cleanup_before_close()
+        super().accept()
+
+    def reject(self):
+        self._cleanup_before_close()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._cleanup_before_close()
         super().closeEvent(event)

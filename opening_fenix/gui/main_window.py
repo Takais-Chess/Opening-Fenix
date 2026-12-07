@@ -32,7 +32,12 @@ from opening_fenix.core.training import TrainingManager
 from opening_fenix.core.utils import get_base_path, get_user_dir, localize_san, parse_comment, is_free_training_profile, volume_percent_to_gain
 from opening_fenix.gui.widgets.board_widget import ChessBoardWidget
 from opening_fenix.gui.widgets.charts import PieChartWidget
-from opening_fenix.gui.widgets.common import ZoomableTextBrowser, AspectRatioFrame, FadingScrollArea
+from opening_fenix.gui.widgets.common import (
+    ZoomableTextBrowser,
+    AspectRatioFrame,
+    FadingScrollArea,
+    WindowArrowKeyFilter,
+)
 from opening_fenix.gui.widgets.tour_overlay import GuidedTourOverlay
 
 # Lazy-loaded dialog/window classes (CreatorWindow kept at module level for test monkeypatching)
@@ -237,6 +242,9 @@ class MainWindow(QMainWindow):
         self._pending_stats_task = None
 
         self.init_ui()
+        self._arrow_key_filter = WindowArrowKeyFilter(
+            self, self._handle_arrow_key, watch_window=True
+        )
         # Lazy load sounds to ensure audio system is initialized within the event loop
         QTimer.singleShot(200, self.init_sounds)
         self.init_animation()
@@ -1812,8 +1820,14 @@ class MainWindow(QMainWindow):
             elif idx_for_calc % 2 == 0:
                 html += f"<b>{move_num}.</b> "
                 
-            style = f"text-decoration:none; color:{COLORS['brown_text']}; font-weight:bold;"
-            if is_last and reveal_move: style += f" background-color: {COLORS['burnt_orange']}; color: white; border-radius: 3px; padding: 0 2px;"
+            if is_last and reveal_move:
+                style = (
+                    f"text-decoration:none; background-color: {COLORS['selection_soft_hover_bg']}; "
+                    f"color: {COLORS['selection_soft_text']}; font-weight:bold; "
+                    f"border-radius: 3px; padding: 0 2px;"
+                )
+            else:
+                style = f"text-decoration:none; color:{COLORS['brown_text']}; font-weight:bold;"
             nag_map = {1: "!", 2: "?", 3: "!!", 4: "??", 5: "!?", 6: "?!"}
             nag_text = nag_map.get(item.get('nag'), "")
             san = localize_san(item['san'], notation_lang)
@@ -2290,8 +2304,18 @@ class MainWindow(QMainWindow):
                 self.board_widget.update_animation_metrics()
             self._fit_board_splitter()
 
+    def _handle_arrow_key(self, obj, event) -> bool:
+        """Disable arrow-key widget navigation/scrolling inside the Trainer window."""
+        return True
+
     def closeEvent(self, event):
         """Clean up resources before closing."""
+        arrow_flt = getattr(self, '_arrow_key_filter', None)
+        if arrow_flt is not None:
+            try:
+                arrow_flt.detach()
+            except Exception:
+                pass
         self._cancel_auto_continue()
         self._repo_preload_gen += 1
         self._challenge_preload_gen += 1

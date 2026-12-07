@@ -151,3 +151,141 @@ def test_native_close_filter_never_raises_on_invalid_input_or_deleted_dialog():
 
     sip.delete(dlg)
     assert flt.nativeEventFilter("windows_generic_MSG", 12345) == (False, 0)
+
+
+def test_native_close_filter_handles_endsession_and_modal_blocked_wm_close():
+    if sys.platform != "win32":
+        pytest.skip("Windows-only native event filter")
+
+    app = QApplication.instance() or QApplication([])
+    if app.platformName() != "windows":
+        pytest.skip(f"Requires Windows QPA platform, got {app.platformName()}")
+
+    import ctypes
+    from PyQt6.QtCore import QEventLoop, QTimer
+    from opening_fenix.core.utils import (
+        is_app_exit_requested,
+        request_app_exit,
+        request_app_restart,
+        request_app_update_install,
+    )
+    from opening_fenix.gui.native_close_filter import (
+        install_taskbar_close_filter,
+        uninstall_taskbar_close_filter,
+    )
+
+    WM_CLOSE = 0x0010
+    WM_ENDSESSION = 0x0016
+    ENDSESSION_CLOSEAPP = 0x00000001
+    user32 = ctypes.windll.user32
+
+    def _reset_flags():
+        request_app_update_install(None)
+        request_app_exit(False)
+        request_app_restart(False)
+
+    def _drain_pending_timers(ms=30):
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    def _run_with_watchdog(fn):
+        timed_out = [False]
+
+        def _timeout():
+            timed_out[0] = True
+            for w in list(QApplication.topLevelWidgets()):
+                if isinstance(w, QDialog):
+                    w.reject()
+
+        watchdog = QTimer()
+        watchdog.setSingleShot(True)
+        watchdog.timeout.connect(_timeout)
+        watchdog.start(2500)
+        try:
+            fn()
+        finally:
+            watchdog.stop()
+        assert not timed_out[0], "Dialog failed to close before watchdog expired"
+
+    try:
+        # (a) WM_ENDSESSION closes a standalone QDialog.exec() loop cleanly
+        _reset_flags()
+        dlg_a = QDialog()
+        flt_a = install_taskbar_close_filter(dlg_a)
+        try:
+            def _send_endsession():
+                hwnd = int(dlg_a.winId())
+                user32.SendMessageW(hwnd, WM_ENDSESSION, 1, ENDSESSION_CLOSEAPP)
+
+            QTimer.singleShot(50, _send_endsession)
+            _run_with_watchdog(dlg_a.exec)
+            assert is_app_exit_requested() is True
+        finally:
+            uninstall_taskbar_close_filter(flt_a)
+            dlg_a.close()
+            dlg_a.deleteLater()
+            _drain_pending_timers()
+
+        # (b) WM_CLOSE sent to parent while child modal QDialog is open closes BOTH dialogs
+        _reset_flags()
+        parent_b = QDialog()
+        flt_parent_b = install_taskbar_close_filter(parent_b)
+        child_b = QDialog(parent_b)
+        flt_child_b = install_taskbar_close_filter(child_b)
+        child_b_results = []
+        try:
+            def _open_child_b():
+                def _send_parent_close():
+                    user32.PostMessageW(int(parent_b.winId()), WM_CLOSE, 0, 0)
+
+                QTimer.singleShot(50, _send_parent_close)
+                child_b_results.append(child_b.exec())
+
+            QTimer.singleShot(50, _open_child_b)
+            _run_with_watchdog(parent_b.exec)
+            assert len(child_b_results) == 1
+            assert is_app_exit_requested() is True
+        finally:
+            uninstall_taskbar_close_filter(flt_child_b)
+            uninstall_taskbar_close_filter(flt_parent_b)
+            child_b.close()
+            parent_b.close()
+            child_b.deleteLater()
+            parent_b.deleteLater()
+            _drain_pending_timers()
+
+        # (c) WM_CLOSE sent directly to active child QDialog only closes child, keeping parent open
+        _reset_flags()
+        parent_c = QDialog()
+        flt_parent_c = install_taskbar_close_filter(parent_c)
+        child_c = QDialog(parent_c)
+        flt_child_c = install_taskbar_close_filter(child_c)
+        parent_remained_open = []
+        try:
+            def _open_child_c():
+                def _send_child_close():
+                    user32.PostMessageW(int(child_c.winId()), WM_CLOSE, 0, 0)
+
+                QTimer.singleShot(50, _send_child_close)
+                child_c.exec()
+
+                def _check_parent():
+                    parent_remained_open.append(parent_c.isVisible() and not is_app_exit_requested())
+                    parent_c.reject()
+
+                QTimer.singleShot(150, _check_parent)
+
+            QTimer.singleShot(50, _open_child_c)
+            _run_with_watchdog(parent_c.exec)
+            assert parent_remained_open == [True]
+        finally:
+            uninstall_taskbar_close_filter(flt_child_c)
+            uninstall_taskbar_close_filter(flt_parent_c)
+            child_c.close()
+            parent_c.close()
+            child_c.deleteLater()
+            parent_c.deleteLater()
+            app.processEvents()
+    finally:
+        _reset_flags()

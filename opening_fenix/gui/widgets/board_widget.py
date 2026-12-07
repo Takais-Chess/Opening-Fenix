@@ -407,6 +407,7 @@ class ChessBoardWidget(QWidget):
         self._highlight_brush = QBrush(self.highlight_color)
         self.setMinimumSize(scale(400), scale(400))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
         self.dragging_piece = None
         self.drag_start_square = None
@@ -767,6 +768,8 @@ class ChessBoardWidget(QWidget):
         return serialize_chessbase_annotations(self.user_arrows, self.user_highlights)
 
     def mousePressEvent(self, event):
+        if not self.hasFocus():
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
         was_animating = bool(self.is_animating)
         if self.is_animating:
             self.skip_all_animations_requested.emit()

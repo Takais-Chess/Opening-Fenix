@@ -286,3 +286,130 @@ class FadingScrollArea(QScrollArea):
             self._fade_overlay.raise_()
             self._fade_overlay.update()
 
+
+from PyQt6 import sip
+from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+
+def _is_qt_alive(obj) -> bool:
+    """Return True if a Qt object reference is non-null and not C++-deleted."""
+    return obj is not None and not (isinstance(obj, sip.simplewrapper) and sip.isdeleted(obj))
+
+
+def is_editable_text_widget(widget) -> bool:
+    """Return True when `widget` is an editable text input (excluding read-only views)."""
+    if not _is_qt_alive(widget):
+        return False
+    if isinstance(widget, (QLineEdit, QPlainTextEdit, QTextEdit)):
+        try:
+            return not widget.isReadOnly()
+        except RuntimeError:
+            return False
+    return False
+
+
+class WindowArrowKeyFilter(QObject):
+    """Focus-tracked arrow-key interceptor scoped to a single top-level window.
+
+    Tracks `QApplication.focusChanged` so whichever non-text child widget inside
+    `target_window` currently holds focus has its arrow keys intercepted without
+    installing a global application event filter or altering `Tab`/`Space` focus.
+    """
+
+    ARROW_KEYS = frozenset((Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down))
+
+    def __init__(self, target_window: QWidget, on_arrow_key, watch_window: bool = True):
+        super().__init__(target_window)
+        self._window = target_window
+        self._on_arrow_key = on_arrow_key
+        self._watch_window = watch_window
+        self._watched_widget = None
+        self._active = True
+        self._dispatching = False
+
+        if watch_window:
+            target_window.installEventFilter(self)
+        target_window.destroyed.connect(self.detach)
+
+        app = QApplication.instance()
+        if app is not None:
+            app.focusChanged.connect(self._on_focus_changed)
+            self._sync_watched_widget(app.focusWidget())
+
+    def _on_focus_changed(self, _old, new):
+        if self._active:
+            self._sync_watched_widget(new)
+
+    def _sync_watched_widget(self, widget):
+        prev = self._watched_widget
+        self._watched_widget = None
+        if _is_qt_alive(prev):
+            try:
+                prev.removeEventFilter(self)
+            except RuntimeError:
+                pass
+
+        if not self._active or not _is_qt_alive(self._window) or not _is_qt_alive(widget):
+            return
+        if widget is self._window:
+            return
+
+        try:
+            same_window = widget.window() is self._window
+        except RuntimeError:
+            same_window = False
+
+        if same_window:
+            widget.installEventFilter(self)
+            self._watched_widget = widget
+
+    def handle_key_event(self, obj, event) -> bool:
+        if not self._active or self._dispatching or not _is_qt_alive(self._window):
+            return False
+        if event.type() != QEvent.Type.KeyPress or event.key() not in self.ARROW_KEYS:
+            return False
+
+        app = QApplication.instance()
+        if app is not None and app.activePopupWidget() is not None:
+            return False
+
+        focus_w = self._window.focusWidget()
+        target_w = focus_w if focus_w is not None else obj
+        if is_editable_text_widget(target_w):
+            return False
+
+        return bool(self._on_arrow_key(obj, event))
+
+    def eventFilter(self, obj, event):
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        return self.handle_key_event(obj, event)
+
+    def detach(self, *_args):
+        if not self._active:
+            return
+        self._active = False
+
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.focusChanged.disconnect(self._on_focus_changed)
+            except Exception:
+                pass
+
+        prev = self._watched_widget
+        self._watched_widget = None
+        if _is_qt_alive(prev):
+            try:
+                prev.removeEventFilter(self)
+            except RuntimeError:
+                pass
+
+        if self._watch_window and _is_qt_alive(self._window):
+            try:
+                self._window.removeEventFilter(self)
+            except RuntimeError:
+                pass
+
+

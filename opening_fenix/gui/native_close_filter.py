@@ -8,6 +8,72 @@ def _is_deleted(obj) -> bool:
     return isinstance(obj, sip.simplewrapper) and sip.isdeleted(obj)
 
 
+def _widget_depth(widget) -> int:
+    depth = 0
+    cur = widget
+    while cur is not None and not _is_deleted(cur):
+        try:
+            cur = cur.parentWidget()
+        except Exception:
+            break
+        if cur is not None:
+            depth += 1
+    return depth
+
+
+def _reject_dialogs_deepest_first(exclude=None) -> None:
+    app = QApplication.instance()
+    if app is None:
+        return
+    dialogs = [
+        w for w in list(app.topLevelWidgets())
+        if w is not None and not _is_deleted(w) and isinstance(w, QDialog) and w != exclude
+    ]
+    dialogs.sort(key=_widget_depth, reverse=True)
+    for dlg in dialogs:
+        if not _is_deleted(dlg):
+            try:
+                dlg.reject()
+            except Exception:
+                pass
+
+
+def close_all_windows_and_quit() -> None:
+    """Close/reject all modal dialogs deepest-first, close main windows, and quit QApplication."""
+    from opening_fenix.core.utils import request_app_exit
+
+    request_app_exit(True)
+    app = QApplication.instance()
+    if app is None:
+        return
+
+    widgets = [w for w in list(app.topLevelWidgets()) if w is not None and not _is_deleted(w)]
+    dialogs = [w for w in widgets if isinstance(w, QDialog)]
+    others = [w for w in widgets if not isinstance(w, QDialog)]
+    dialogs.sort(key=_widget_depth, reverse=True)
+
+    for dlg in dialogs:
+        if not _is_deleted(dlg):
+            try:
+                dlg.close()
+            except Exception:
+                pass
+        if not _is_deleted(dlg):
+            try:
+                dlg.reject()
+            except Exception:
+                pass
+
+    for win in others:
+        if not _is_deleted(win):
+            try:
+                win.close()
+            except Exception:
+                pass
+
+    app.quit()
+
+
 if sys.platform == 'win32':
     import ctypes
     from ctypes import wintypes
@@ -15,6 +81,7 @@ if sys.platform == 'win32':
 
     _WM_CLOSE = 0x0010
     _WM_SYSCOMMAND = 0x0112
+    _WM_ENDSESSION = 0x0016
     _SC_CLOSE = 0xF060
     import ctypes as _ctypes
 
@@ -38,6 +105,27 @@ if sys.platform == 'win32':
             self.cleanup_fn = cleanup_fn
             self._triggered = False
 
+        def _trigger_shutdown(self, delay_ms: int) -> None:
+            from opening_fenix.core.utils import is_app_exit_requested, request_app_exit
+
+            self._triggered = True
+            request_app_exit(True)
+            _reject_dialogs_deepest_first(exclude=self.dialog)
+            if self.cleanup_fn:
+                try:
+                    self.cleanup_fn()
+                except Exception:
+                    pass
+            try:
+                if self.dialog is not None and not _is_deleted(self.dialog):
+                    self.dialog.reject()
+            except Exception:
+                pass
+            QTimer.singleShot(
+                delay_ms,
+                lambda: close_all_windows_and_quit() if is_app_exit_requested() else None,
+            )
+
         def nativeEventFilter(self, eventType, message):
             try:
                 if self._triggered:
@@ -47,9 +135,16 @@ if sys.platform == 'win32':
                 if eventType in ('windows_generic_MSG', 'windows_dispatcher_MSG'):
                     ptr = int(message)
                     msg_id = _ctypes.c_uint.from_address(ptr + _MSG_FIELD_OFFSET).value
-                    if msg_id != _WM_CLOSE and msg_id != _WM_SYSCOMMAND:
+                    if msg_id not in (_WM_CLOSE, _WM_SYSCOMMAND, _WM_ENDSESSION):
                         return False, 0
                     msg = _WindowsMSG.from_address(ptr)
+
+                    if msg.message == _WM_ENDSESSION:
+                        if msg.wParam == 0:
+                            return False, 0
+                        self._trigger_shutdown(delay_ms=0)
+                        return True, 0
+
                     is_close = (msg.message == _WM_CLOSE) or (
                         msg.message == _WM_SYSCOMMAND and (msg.wParam & 0xFFF0) == _SC_CLOSE
                     )
@@ -66,49 +161,31 @@ if sys.platform == 'win32':
                         from PyQt6.QtWidgets import QWidget
                         target_widget = QWidget.find(target_hwnd) if target_hwnd else None
 
-                        if (dialog_hwnd and target_hwnd == dialog_hwnd) or (
-                            target_widget
-                            and not _is_deleted(target_widget)
-                            and not _is_deleted(self.dialog)
-                            and (
-                                target_widget == self.dialog
-                                or self.dialog.isAncestorOf(target_widget)
-                                or isinstance(target_widget, QDialog)
+                        active_modal = QApplication.activeModalWidget()
+                        target_blocked_by_other_modal = (
+                            active_modal is not None
+                            and not _is_deleted(active_modal)
+                            and active_modal != target_widget
+                            and (target_widget is None or not active_modal.isAncestorOf(target_widget))
+                        )
+
+                        if not target_blocked_by_other_modal and (
+                            (dialog_hwnd and target_hwnd == dialog_hwnd)
+                            or (
+                                target_widget
+                                and not _is_deleted(target_widget)
+                                and not _is_deleted(self.dialog)
+                                and (
+                                    target_widget == self.dialog
+                                    or self.dialog.isAncestorOf(target_widget)
+                                    or isinstance(target_widget, QDialog)
+                                )
                             )
                         ):
                             # Normal dialog close/cancel. Let Qt handle it via closeEvent/reject.
                             return False, 0
 
-                        self._triggered = True
-                        for w in list(QApplication.topLevelWidgets()):
-                            if not _is_deleted(w) and isinstance(w, QDialog) and w != self.dialog:
-                                try:
-                                    w.reject()
-                                except Exception:
-                                    pass
-                        if self.cleanup_fn:
-                            try:
-                                self.cleanup_fn()
-                            except Exception:
-                                pass
-                        try:
-                            if not _is_deleted(self.dialog):
-                                self.dialog.reject()
-                        except Exception:
-                            pass
-
-                        def _close_app():
-                            app = QApplication.instance()
-                            if app:
-                                for w in list(app.topLevelWidgets()):
-                                    try:
-                                        if not _is_deleted(w):
-                                            w.close()
-                                    except Exception:
-                                        pass
-                                app.quit()
-
-                        QTimer.singleShot(10, _close_app)
+                        self._trigger_shutdown(delay_ms=10)
                         return True, 0
             except KeyboardInterrupt:
                 try:

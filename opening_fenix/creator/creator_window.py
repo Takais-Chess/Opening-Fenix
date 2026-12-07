@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
     QScrollArea, QSlider, QSpinBox, QDoubleSpinBox, QRadioButton, QButtonGroup,
     QTabWidget, QProgressBar, QProgressDialog, QListWidget,
     QTableWidget, QTableWidgetItem, QApplication, QToolBar, QToolTip, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
-    QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy
+    QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QUrl, QRectF, QSize, QEvent, QThread
 from PyQt6.QtGui import QIcon, QAction, QColor, QPainter, QBrush, QPen, QPolygonF, QPalette, QFontMetrics, QFont, QPainterPath, QPixmap, QImage
@@ -45,7 +45,7 @@ from opening_fenix.core.services.maintenance_service import list_all_repertoires
 from opening_fenix.core.engine import EngineThread
 from opening_fenix.gui.widgets.board_widget import ChessBoardWidget, THEMES
 from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.widgets.common import AspectRatioFrame
+from opening_fenix.gui.widgets.common import AspectRatioFrame, WindowArrowKeyFilter
 from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog, DiagnosticDialog
 from opening_fenix.gui.dialogs.hole_recommendation_dialog import HoleRecommendationSettingsDialog
 from opening_fenix.gui.widgets.lichess_lockout_overlay import LichessLockoutOverlay
@@ -3541,6 +3541,54 @@ class SortableTreeWidgetItem(QTreeWidgetItem):
         return natural_sort_key(self.text(col)) < natural_sort_key(other.text(col))
 
 
+class CandidateMoveItemDelegate(QStyledItemDelegate):
+    """Paints a unified soft-tinted rounded pill across all columns of a selected move row."""
+
+    def paint(self, painter, option, index):
+        if option.state & QStyle.StateFlag.State_Selected:
+            opt = QStyleOptionViewItem(option)
+            self.initStyleOption(opt, index)
+            widget = opt.widget
+            header = widget.header() if hasattr(widget, "header") else None
+            if header is not None and header.length() > 0:
+                offset = header.offset()
+                row_left = -offset
+                row_right = header.length() - offset
+            else:
+                row_left = opt.rect.left()
+                row_right = opt.rect.right() + 1
+
+            is_hovered = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+            fill_color = QColor(
+                COLORS["selection_soft_hover_bg"] if is_hovered else COLORS["selection_soft_bg"]
+            )
+            border_color = QColor(COLORS["burnt_orange"])
+
+            painter.save()
+            painter.setClipRect(opt.rect)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            border_w = 1.5
+            # Inset keeps the outer stroke inside each cell's clip rect without row-edge clipping.
+            inset = border_w / 2.0 + 0.25
+            radius = float(max(4, scale(6)))
+            row_rect = QRectF(
+                row_left + inset,
+                opt.rect.top() + inset,
+                max(2.0, (row_right - row_left) - 2.0 * inset),
+                max(2.0, opt.rect.height() - 2.0 * inset),
+            )
+            path = QPainterPath()
+            path.addRoundedRect(row_rect, radius, radius)
+            painter.fillPath(path, fill_color)
+            pen = QPen(border_color, border_w)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.drawPath(path)
+            painter.restore()
+
+        super().paint(painter, option, index)
+
+
 from .repo_selection_dialog import NewRepertoireDialog, get_repertoire_cover_path
 
 def get_rounded_pixmap(pixmap: QPixmap, size: QSize, radius: int) -> QPixmap:
@@ -3834,6 +3882,47 @@ class AutoShrinkPillButton(QPushButton):
 
 
 
+class BackParentsMenu(QMenu):
+    """Transposition Back menu that detects re-clicks on the Back button to auto-select the incoming move."""
+
+    def __init__(self, parent=None, anchor_button=None):
+        super().__init__(parent)
+        self._anchor_button = anchor_button
+        self.reclicked_anchor = False
+
+    def _try_handle_anchor_reclick(self, event) -> bool:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return False
+        if self.rect().contains(event.position().toPoint()):
+            return False
+        anchor = self._anchor_button
+        if anchor is None:
+            return False
+        try:
+            if (isinstance(anchor, sip.simplewrapper) and sip.isdeleted(anchor)) or anchor.isHidden():
+                return False
+            local_pos = anchor.mapFromGlobal(event.globalPosition().toPoint())
+            if not anchor.rect().contains(local_pos):
+                return False
+        except RuntimeError:
+            return False
+        self.reclicked_anchor = True
+        self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, True)
+        self.close()
+        event.accept()
+        return True
+
+    def mousePressEvent(self, event):
+        if self._try_handle_anchor_reclick(event):
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if self._try_handle_anchor_reclick(event):
+            return
+        super().mouseDoubleClickEvent(event)
+
+
 class CommentTranslationThread(QThread):
     finished_signal = pyqtSignal(str, bool)
 
@@ -3960,6 +4049,13 @@ class CreatorWindow(QMainWindow):
         self.save_timer.timeout.connect(self.save_current_details_now)
         self.details_changed = False
 
+        # Debounced engine eval DB persistence (avoid SQLite commit on every live UI tick)
+        self._pending_db_eval = None
+        self._db_eval_flush_timer = QTimer(self)
+        self._db_eval_flush_timer.setSingleShot(True)
+        self._db_eval_flush_timer.setInterval(1000)
+        self._db_eval_flush_timer.timeout.connect(self._flush_pending_db_eval)
+
         # Overhaul Session State
         self.overhaul_active = False
         self.overhaul_paused = True
@@ -4003,18 +4099,11 @@ class CreatorWindow(QMainWindow):
         slm = self.get_setting("show_legal_moves")
         self.board_widget.set_show_legal_moves(True if slm is None else bool(slm))
 
-        # Install eventFilter selectively on Creator widgets instead of global QApplication
+        # Install eventFilter on CreatorWindow and track focused child arrow keys
         self.installEventFilter(self)
-        for _w in (
-            getattr(self, 'board_widget', None),
-            getattr(self, 'tree_widget', None),
-            getattr(self, 'table_engine', None),
-            getattr(self, 'tabs', None),
-            getattr(self, 'table_holes', None),
-            getattr(self, 'table_transpositions', None),
-        ):
-            if _w is not None:
-                _w.installEventFilter(self)
+        self._arrow_key_filter = WindowArrowKeyFilter(
+            self, self._handle_arrow_key, watch_window=False
+        )
 
         rtl = repertoire_name or self.config.get("last_active_repertoire")
         self.is_test = is_test
@@ -4382,6 +4471,8 @@ class CreatorWindow(QMainWindow):
         t_layout.addLayout(h_header)
 
         self.tree_widget = QTreeWidget()
+        self.tree_widget.setObjectName("CandidateMovesTree")
+        self.tree_widget.setItemDelegate(CandidateMoveItemDelegate(self.tree_widget))
         self.tree_widget.setRootIsDecorated(False)
         self.tree_widget.setIndentation(0)
         self.tree_widget.setHeaderLabels([
@@ -4705,7 +4796,11 @@ class CreatorWindow(QMainWindow):
         self.combo_threads.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
         max_threads = multiprocessing.cpu_count()
         self.combo_threads.addItems([str(i) for i in range(1, max_threads + 1)])
-        self.combo_threads.setCurrentText(str(max(1, min(4, max_threads))))
+        saved_threads = str(self.config.get("engine_threads", ""))
+        if self.combo_threads.findText(saved_threads) != -1:
+            self.combo_threads.setCurrentText(saved_threads)
+        else:
+            self.combo_threads.setCurrentText(str(max(1, min(4, max_threads))))
         self.combo_threads.view().setMinimumWidth(scale(75))
         self.combo_threads.setProperty("class", "SmallCombo")
         self.repolish(self.combo_threads)
@@ -4718,8 +4813,12 @@ class CreatorWindow(QMainWindow):
         self.combo_hash.lineEdit().setReadOnly(True)
         self.combo_hash.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.combo_hash.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.combo_hash.addItems(["16", "64", "128", "256", "512", "1024", "2048"])
-        self.combo_hash.setCurrentText(self.config.get("engine_hash", "256"))
+        self.combo_hash.addItems(["16", "64", "128", "256", "512", "1024", "2048", "4096"])
+        saved_hash = str(self.config.get("engine_hash", "256"))
+        if self.combo_hash.findText(saved_hash) != -1:
+            self.combo_hash.setCurrentText(saved_hash)
+        else:
+            self.combo_hash.setCurrentText("256")
         self.combo_hash.view().setMinimumWidth(scale(75))
         self.combo_hash.setProperty("class", "SmallCombo")
         self.repolish(self.combo_hash)
@@ -4789,6 +4888,8 @@ class CreatorWindow(QMainWindow):
                 else:
                     _hi.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table_engine.verticalHeader().setVisible(False)
+        self.table_engine.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.table_engine.verticalHeader().setDefaultSectionSize(scale(30))
         self.table_engine.setAlternatingRowColors(True)
         self.table_engine.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_engine.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -4816,8 +4917,8 @@ class CreatorWindow(QMainWindow):
             QHeaderView::section {{
                 background-color: transparent;
                 color: {COLORS['brown_text']};
-                padding-left: 2px;
-                padding-right: 2px;
+                padding-left: {scale(6)}px;
+                padding-right: {scale(6)}px;
                 padding-top: {scale(4)}px;
                 padding-bottom: {scale(4)}px;
                 font-weight: bold;
@@ -4825,8 +4926,8 @@ class CreatorWindow(QMainWindow):
                 border-bottom: {scale(2)}px solid {COLORS['glass_border']};
             }}
             QTableWidget::item {{
-                padding-left: 2px;
-                padding-right: 2px;
+                padding-left: {scale(6)}px;
+                padding-right: {scale(6)}px;
                 padding-top: {scale(4)}px;
                 padding-bottom: {scale(4)}px;
                 border-bottom: 1px solid rgba(62, 39, 35, 0.08);
@@ -5957,12 +6058,16 @@ class CreatorWindow(QMainWindow):
             header_font.setPointSizeF(float(fs))
             header.setFont(header_font)
 
-        # Measure actual bold header text and representative cell values so no language clips
-        bold_header_font = QFont(header_font)
+        # Measure actual resolved fonts (reflecting CSS pixelSize) so no language clips
+        actual_cell_font = self.table_engine.font()
+        bold_header_font = QFont(header.font())
         bold_header_font.setBold(True)
-        fm_hdr = QFontMetrics(bold_header_font)
-        fm_cell = QFontMetrics(font)
-        col_pad = max(16, scale(22))
+        fm_hdr = QFontMetrics(bold_header_font, header)
+        fm_cell = QFontMetrics(actual_cell_font, self.table_engine)
+        col_pad = max(scale(20), scale(6) * 2 + scale(8))
+
+        self.table_engine.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
+        self.table_engine.verticalHeader().setDefaultSectionSize(max(scale(28), fm_cell.height() + scale(10)))
 
         full_w_eval = max(fm_hdr.horizontalAdvance(lbl_score), fm_cell.horizontalAdvance("+12.34")) + col_pad
         full_w_depth = max(fm_hdr.horizontalAdvance(lbl_depth), fm_cell.horizontalAdvance("99")) + col_pad
@@ -5987,13 +6092,16 @@ class CreatorWindow(QMainWindow):
         ]
         if current_labels != labels:
             self.table_engine.setHorizontalHeaderLabels(labels)
-            for _c in range(3):
-                _hi = self.table_engine.horizontalHeaderItem(_c)
-                if _hi:
-                    if _c == 2:
-                        _hi.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                    else:
-                        _hi.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        for _c in range(3):
+            _hi = self.table_engine.horizontalHeaderItem(_c)
+            if _hi:
+                if _c == 2:
+                    _hi.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                else:
+                    _hi.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        w_eval = max(w_eval, header.sectionSizeHint(0) + scale(6))
+        w_depth = max(w_depth, header.sectionSizeHint(1) + scale(6))
 
         header.blockSignals(True)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
@@ -6235,7 +6343,7 @@ class CreatorWindow(QMainWindow):
         ordered_parents = sorted(parents, key=lambda p: 0 if _is_current_parent(p) else 1)
         notation_lang = self.get_notation_lang() if hasattr(self, "get_notation_lang") else "en"
 
-        menu = QMenu(self)
+        menu = BackParentsMenu(self, anchor_button=getattr(self, "btn_back", None))
         menu.setStyleSheet(self.styleSheet())
         for parent in ordered_parents:
             p_fen = parent['parent_fen']
@@ -6275,7 +6383,17 @@ class CreatorWindow(QMainWindow):
             self.set_board_to_fen(parent['parent_fen'])
         else:
             menu = self._build_back_parents_menu(parents)
-            menu.exec(self.btn_back.mapToGlobal(QPoint(0, self.btn_back.height())))
+            chosen = menu.exec(self.btn_back.mapToGlobal(QPoint(0, self.btn_back.height())))
+            if chosen is None and getattr(menu, "reclicked_anchor", False):
+                default_action = menu.defaultAction()
+                if default_action is not None:
+                    default_action.trigger()
+                elif (
+                    getattr(self, "board_widget", None)
+                    and getattr(self.board_widget, "board", None)
+                    and self.board_widget.board.move_stack
+                ):
+                    self.go_back()
 
     def _on_back_action_triggered(self, parent_fen, move_san, move_uci=None):
         self._pending_back_select_uci = move_uci
@@ -6777,16 +6895,16 @@ class CreatorWindow(QMainWindow):
             if active_symbol and s == active_symbol:
                 btn.setStyleSheet(f"""
                     QPushButton {{
-                        background-color: {COLORS['burnt_orange']};
-                        color: white;
-                        border: 2px solid #e67e22;
+                        background-color: {COLORS['selection_soft_bg']};
+                        color: {COLORS['selection_soft_text']};
+                        border: 1.5px solid {COLORS['burnt_orange']};
                         border-radius: {scale(4)}px;
                         font-weight: bold;
                         font-size: {scale(16)}px;
                         padding: 0px;
                     }}
                     QPushButton:hover {{
-                        background-color: #d35400;
+                        background-color: {COLORS['selection_soft_hover_bg']};
                     }}
                 """)
             elif prev_sym is _UNSET_SENTINEL or s == prev_sym:
@@ -7206,6 +7324,8 @@ class CreatorWindow(QMainWindow):
             # Stop local engine if it was running
             if self.btn_engine_toggle.isChecked():
                 self.btn_engine_toggle.setChecked(False)
+            if self.engine_thread:
+                self.engine_thread.release_engine()
         else:
             self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse Starten"))
             self.btn_engine_toggle.setToolTip("")
@@ -7230,7 +7350,9 @@ class CreatorWindow(QMainWindow):
             lines = int(self.combo_lines.currentText())
             depth = int(self.combo_depth.currentText())
             threads = int(self.combo_threads.currentText())
-            hash_val = self.combo_hash.currentText()
+            if self.sender() == self.combo_hash:
+                self.config["engine_hash"] = str(self.combo_hash.currentText())
+            hash_val = int(self.config.get("engine_hash", self.combo_hash.currentText() or 256))
         except (ValueError, TypeError):
             return
 
@@ -7246,7 +7368,7 @@ class CreatorWindow(QMainWindow):
                 depth=depth,
                 use_depth_limit=True,
                 multipv=lines,
-                hash_size=int(hash_val)
+                hash_size=hash_val
             )
 
     def toggle_engine(self, active):
@@ -7296,10 +7418,14 @@ class CreatorWindow(QMainWindow):
             self.table_engine.setUpdatesEnabled(False)
             try:
                 self.table_engine.setRowCount(1)
+                it0 = QTableWidgetItem("")
+                it0.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                it1 = QTableWidgetItem("")
+                it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 status_item = QTableWidgetItem(d[0])
                 status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_engine.setItem(0, 0, QTableWidgetItem(""))
-                self.table_engine.setItem(0, 1, QTableWidgetItem(""))
+                self.table_engine.setItem(0, 0, it0)
+                self.table_engine.setItem(0, 1, it1)
                 self.table_engine.setItem(0, 2, status_item)
             finally:
                 self.table_engine.setUpdatesEnabled(True)
@@ -7316,16 +7442,16 @@ class CreatorWindow(QMainWindow):
                 it0 = self.table_engine.item(r, 0)
                 if not it0:
                     it0 = QTableWidgetItem()
-                    it0.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     self.table_engine.setItem(r, 0, it0)
+                it0.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 it0.setText(l.get('score', '...'))
 
                 # Column 1: Depth
                 it1 = self.table_engine.item(r, 1)
                 if not it1:
                     it1 = QTableWidgetItem()
-                    it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     self.table_engine.setItem(r, 1, it1)
+                it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 it1.setText(str(l.get('depth', '')))
 
                 # Column 2: Move / PV
@@ -7337,17 +7463,40 @@ class CreatorWindow(QMainWindow):
                 pv_text = l.get('pv', '')
                 it2.setText(pv_text)
                 it2.setToolTip(pv_text)
-                if 'first_uci' in l and l['first_uci']:
-                    it2.setData(Qt.ItemDataRole.UserRole, l['first_uci'])
+                it2.setData(Qt.ItemDataRole.UserRole, l.get('first_uci') or None)
         finally:
             self.table_engine.setUpdatesEnabled(True)
 
     def on_db_update(self, f, d, e):
-        self.backend.update_position_analysis(f, d, e)
+        if getattr(self, '_pending_db_eval', None) is not None and self._pending_db_eval[0] != f:
+            self._flush_pending_db_eval()
+        self._pending_db_eval = (f, d, e)
+        if hasattr(self, '_db_eval_flush_timer') and self._db_eval_flush_timer:
+            if not self._db_eval_flush_timer.isActive():
+                self._db_eval_flush_timer.start()
+
+    def _flush_pending_db_eval(self):
+        if hasattr(self, '_db_eval_flush_timer') and self._db_eval_flush_timer:
+            try:
+                self._db_eval_flush_timer.stop()
+            except Exception:
+                pass
+        pending = getattr(self, '_pending_db_eval', None)
+        self._pending_db_eval = None
+        if pending and self.backend and getattr(self.backend, 'session', None):
+            f, d, e = pending
+            try:
+                self.backend.update_position_analysis(f, d, e)
+            except Exception as err:
+                logger.debug(f"Deferred DB eval flush failed: {err}")
 
     def on_engine_analysis_finished(self, fen, depth, lines):
         if not self.backend:
             return
+        if getattr(self, '_pending_db_eval', None) and self._pending_db_eval[0] == fen:
+            self._pending_db_eval = None
+            if hasattr(self, '_db_eval_flush_timer') and self._db_eval_flush_timer:
+                self._db_eval_flush_timer.stop()
         is_exhaustive = self.backend.handle_engine_analysis_finished(fen, depth, lines)
         if is_exhaustive and hasattr(self, 'update_ui_from_fen'):
             self.update_ui_from_fen()
@@ -7439,6 +7588,66 @@ class CreatorWindow(QMainWindow):
 
         # Update the load button cover image in case cover was added or removed
         self.refresh_active_repo_cover()
+
+        # Reload engine settings from config.json and apply changes to live engine/combos
+        old_ep = self.config.get("engine_path", "")
+        old_hash = str(self.config.get("engine_hash", "256"))
+        old_threads = str(self.config.get("engine_threads", ""))
+
+        cp = os.path.join(get_user_dir(), "config.json")
+        if os.path.exists(cp):
+            try:
+                with open(cp, "r", encoding="utf-8") as f:
+                    disk_cfg = json.load(f)
+                if isinstance(disk_cfg, dict):
+                    for k in ("engine_path", "engine_hash", "engine_threads"):
+                        if k in disk_cfg:
+                            self.config[k] = disk_cfg[k]
+            except Exception:
+                pass
+
+        new_ep = self.config.get("engine_path", "")
+        new_hash = str(self.config.get("engine_hash", "256"))
+        new_threads = str(self.config.get("engine_threads", ""))
+
+        if hasattr(self, "combo_hash") and self.combo_hash:
+            if self.combo_hash.findText(new_hash) != -1 and self.combo_hash.currentText() != new_hash:
+                self.combo_hash.blockSignals(True)
+                self.combo_hash.setCurrentText(new_hash)
+                self.combo_hash.blockSignals(False)
+
+        if hasattr(self, "combo_threads") and self.combo_threads and new_threads:
+            if self.combo_threads.findText(new_threads) != -1 and self.combo_threads.currentText() != new_threads:
+                self.combo_threads.blockSignals(True)
+                self.combo_threads.setCurrentText(new_threads)
+                self.combo_threads.blockSignals(False)
+
+        if self.engine_thread and self.engine_thread.isRunning():
+            if new_ep != old_ep:
+                was_active = bool(hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked())
+                try:
+                    self.engine_thread.stop_engine()
+                    self.engine_thread.wait(1000)
+                except Exception:
+                    pass
+                self.engine_thread = None
+                if was_active:
+                    self.toggle_engine(True)
+            elif new_hash != old_hash or new_threads != old_threads:
+                try:
+                    t_val = int(self.combo_threads.currentText()) if hasattr(self, "combo_threads") else int(new_threads or 4)
+                    d_val = int(self.combo_depth.currentText()) if hasattr(self, "combo_depth") else 20
+                    l_val = int(self.combo_lines.currentText()) if hasattr(self, "combo_lines") else 3
+                    h_val = int(new_hash)
+                    self.engine_thread.update_config(
+                        threads=t_val,
+                        depth=d_val,
+                        use_depth_limit=True,
+                        multipv=l_val,
+                        hash_size=h_val,
+                    )
+                except Exception:
+                    pass
 
         # Re-check lockout status after closing settings in case settings were changed
         QTimer.singleShot(500, self.trigger_lichess_lockout_check)
@@ -8128,10 +8337,11 @@ class CreatorWindow(QMainWindow):
         ep = self.config.get("engine_path", "")
         if ep and os.path.exists(ep):
             threads = int(self.combo_threads.currentText())
+            depth = int(self.combo_depth.currentText())
             hash_size = int(self.config.get("engine_hash", "256"))
             multipv = int(self.combo_lines.currentText())
             
-            self.engine_thread = EngineThread(ep, threads=threads, hash_size=hash_size, multipv=multipv)
+            self.engine_thread = EngineThread(ep, threads=threads, depth=depth, hash_size=hash_size, multipv=multipv)
             self.engine_thread.info_signal.connect(self.update_engine_output)
             self.engine_thread.db_update_signal.connect(self.on_db_update)
             self.engine_thread.analysis_finished_signal.connect(self.on_engine_analysis_finished)
@@ -8202,6 +8412,61 @@ class CreatorWindow(QMainWindow):
         if hasattr(self, 'board_widget') and self.board_widget:
             self.board_widget.update()
 
+    def _has_blocking_overlay(self) -> bool:
+        for attr in ("lockout_overlay", "creator_tour"):
+            ov = getattr(self, attr, None)
+            if ov is not None and not sip.isdeleted(ov) and ov.isVisible():
+                return True
+        return False
+
+    def _handle_arrow_key(self, obj, event) -> bool:
+        if self._has_blocking_overlay():
+            return True
+
+        key = event.key()
+        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if key == Qt.Key.Key_Down:
+                count = self.tree_widget.topLevelItemCount()
+                has_selection = (
+                    self.tree_widget.currentItem() is not None
+                    and bool(self.tree_widget.selectedItems())
+                )
+                if count >= 2 and not has_selection:
+                    target = self.tree_widget.topLevelItem(1)
+                    if target is not None:
+                        if self.focusWidget() != self.tree_widget:
+                            self.tree_widget.setFocus()
+                        self.tree_widget.setCurrentItem(target)
+                        target.setSelected(True)
+                        self.tree_widget.scrollToItem(target)
+                        return True
+
+            if obj == self.tree_widget:
+                return False
+            if self.focusWidget() == self.tree_widget:
+                return True
+
+            self.tree_widget.setFocus()
+            self._processing_event = True
+            arrow_flt = getattr(self, '_arrow_key_filter', None)
+            if arrow_flt is not None:
+                arrow_flt._dispatching = True
+            try:
+                QApplication.sendEvent(self.tree_widget, event)
+            finally:
+                if arrow_flt is not None:
+                    arrow_flt._dispatching = False
+                self._processing_event = False
+            return True
+
+        if key == Qt.Key.Key_Left:
+            self.go_back()
+            return True
+        if key == Qt.Key.Key_Right:
+            self.go_forward()
+            return True
+        return False
+
     def eventFilter(self, obj, event):
         etype = event.type()
         if etype not in (
@@ -8235,33 +8500,8 @@ class CreatorWindow(QMainWindow):
             return False
             
         if etype == QEvent.Type.KeyPress:
-            if event.key() in [Qt.Key.Key_Up, Qt.Key.Key_Down]:
-                focus_w = self.focusWidget()
-                if focus_w not in [self.i_v1, self.i_v2, self.i_v3, self.txt_c]:
-                    combos = [self.combo_depth, self.combo_threads, self.combo_lines, self.combo_hash]
-                    if hasattr(self, 'combo_transpos_depth'):
-                        combos.append(self.combo_transpos_depth)
-                    if isinstance(focus_w, QLineEdit) and focus_w.parent() in combos:
-                        return False
-                    
-                    if obj != self.tree_widget:
-                        if focus_w != self.tree_widget:
-                            self.tree_widget.setFocus()
-                        
-                        self._processing_event = True
-                        try:
-                            QApplication.sendEvent(self.tree_widget, event)
-                        finally:
-                            self._processing_event = False
-                        return True
-                    
-            if self.focusWidget() in [self.i_v1, self.i_v2, self.i_v3, self.txt_c]:
-                return super().eventFilter(obj, event)
-            if event.key() == Qt.Key.Key_Left:
-                self.go_back()
-                return True
-            if event.key() == Qt.Key.Key_Right:
-                self.go_forward()
+            arrow_flt = getattr(self, '_arrow_key_filter', None)
+            if arrow_flt is not None and arrow_flt.handle_key_event(obj, event):
                 return True
         if event.type() == QEvent.Type.MouseButtonRelease:
             # Check if click is on one of our settings boxes (now through the internal lineEdit)
@@ -12896,6 +13136,12 @@ class CreatorWindow(QMainWindow):
     def closeEvent(self, event):
         """Clean up background resources before closing."""
         self._is_closing = True
+        arrow_flt = getattr(self, '_arrow_key_filter', None)
+        if arrow_flt is not None:
+            try:
+                arrow_flt.detach()
+            except Exception:
+                pass
         from PyQt6.QtWidgets import QDialog, QApplication
         try:
             app = QApplication.instance()
@@ -12918,6 +13164,8 @@ class CreatorWindow(QMainWindow):
                     self.save_current_details_now()
             except Exception:
                 pass
+
+        self._flush_pending_db_eval()
 
         for timer_attr in ('hole_anim_timer', '_transpos_badge_timer'):
             tmr = getattr(self, timer_attr, None)

@@ -43,9 +43,23 @@ def test_engine_table_alignment_consistency(qapp):
     win.update_engine_output(lines)
     qapp.processEvents()
 
-    # 4. Verify all rows are consistently left-aligned
+    # 4. Verify all rows and columns are consistently aligned and uniformly sized
     for r in range(3):
-        item = win.table_engine.item(r, 2)
-        assert item is not None
-        align = item.textAlignment()
-        assert bool(align & int(Qt.AlignmentFlag.AlignLeft)), f"Row {r} should be left-aligned, got {align}"
+        it0 = win.table_engine.item(r, 0)
+        it1 = win.table_engine.item(r, 1)
+        it2 = win.table_engine.item(r, 2)
+        assert it0 is not None
+        assert it1 is not None
+        assert it2 is not None
+        assert bool(it0.textAlignment() & int(Qt.AlignmentFlag.AlignHCenter)), (
+            f"Row {r} col 0 should be center-aligned, got {it0.textAlignment()}"
+        )
+        assert bool(it1.textAlignment() & int(Qt.AlignmentFlag.AlignHCenter)), (
+            f"Row {r} col 1 should be center-aligned, got {it1.textAlignment()}"
+        )
+        assert bool(it2.textAlignment() & int(Qt.AlignmentFlag.AlignLeft)), (
+            f"Row {r} col 2 should be left-aligned, got {it2.textAlignment()}"
+        )
+
+    assert win.table_engine.rowHeight(0) == win.table_engine.rowHeight(1) == win.table_engine.rowHeight(2)
+    win.close()

@@ -301,6 +301,15 @@ if __name__ == "__main__":
         from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
         CloudSyncManager.instance().start_heartbeat()
 
+        try:
+            import threading
+            from opening_fenix.core.services.update_service import cleanup_old_installers
+            _cleanup_timer = threading.Timer(5.0, cleanup_old_installers)
+            _cleanup_timer.daemon = True
+            _cleanup_timer.start()
+        except Exception as e:
+            logger.debug(f"Could not schedule old installer cleanup: {e}")
+
         # Start the WindowManager to handle app lifecycle
         manager = WindowManager()
         manager.start_application(initial_profile)
@@ -367,10 +376,30 @@ if __name__ == "__main__":
         except Exception as e:
             logger.error(f"Shutdown CloudSync error: {e}")
 
-        # Deferred clean restart: launch new instance ONLY after DB cleanup, cloud push, and lock release complete
+        # Deferred installer launch or clean restart: execute ONLY after DB cleanup, cloud push, and lock release complete
         try:
-            from opening_fenix.core.utils import is_app_restart_requested
-            if is_app_restart_requested():
+            from opening_fenix.core.utils import get_pending_update_installer, is_app_restart_requested
+            pending_installer = get_pending_update_installer()
+            if pending_installer and os.path.exists(pending_installer):
+                import subprocess
+                logger.info(f"Launching installer silently: {pending_installer}")
+                installer_dir = os.path.dirname(os.path.abspath(pending_installer)) or None
+                popen_kwargs = {"cwd": installer_dir}
+                if sys.platform == "win32":
+                    popen_kwargs["creationflags"] = (
+                        getattr(subprocess, "DETACHED_PROCESS", 0)
+                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                    )
+                try:
+                    subprocess.Popen(
+                        [pending_installer, "/SILENT", "/SUPPRESSMSGBOXES"],
+                        **popen_kwargs,
+                    )
+                except Exception as launch_err:
+                    logger.error(f"Failed to launch installer silently: {launch_err}")
+                    if sys.platform == "win32" and hasattr(os, "startfile"):
+                        os.startfile(pending_installer)
+            elif is_app_restart_requested():
                 import subprocess
                 if getattr(sys, 'frozen', False):
                     args = [sys.executable] + sys.argv[1:]
@@ -378,5 +407,5 @@ if __name__ == "__main__":
                     args = [sys.executable] + sys.argv
                 subprocess.Popen(args)
         except Exception as e:
-            logger.error(f"Failed to relaunch application on restart: {e}")
+            logger.error(f"Failed to relaunch application or launch installer on exit: {e}")
         sys.exit()

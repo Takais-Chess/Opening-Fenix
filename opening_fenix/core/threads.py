@@ -669,9 +669,15 @@ class InstantMultiPVThread(QThread):
             if sys.platform == "win32":
                 creationflags = subprocess.CREATE_NO_WINDOW
 
+            from opening_fenix.core.engine import disable_windows_power_throttling
+
             engine = chess.engine.SimpleEngine.popen_uci(
                 self.engine_path, creationflags=creationflags
             )
+            transport = getattr(engine, "transport", None)
+            pid = transport.get_pid() if transport is not None and hasattr(transport, "get_pid") else None
+            if isinstance(pid, int) and pid > 0:
+                disable_windows_power_throttling(pid)
             eng_cfg = {}
             if "Threads" in engine.options:
                 eng_cfg["Threads"] = self.threads_count

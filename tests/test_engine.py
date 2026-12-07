@@ -247,3 +247,124 @@ def test_set_position_interrupts_active_analysis(mock_engine_thread):
     mock_engine_thread.set_position("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1")
 
     mock_analysis.stop.assert_called_once()
+
+
+def test_disable_windows_power_throttling_guards_and_calls():
+    import sys
+    from opening_fenix.core.engine import disable_windows_power_throttling
+
+    # Invalid PIDs must return False safely without crashing
+    assert disable_windows_power_throttling(None) is False
+    assert disable_windows_power_throttling(0) is False
+    assert disable_windows_power_throttling(-42) is False
+    assert disable_windows_power_throttling("123") is False
+
+    if sys.platform == "win32":
+        mock_kernel32 = MagicMock()
+        mock_kernel32.OpenProcess.return_value = 999
+        mock_kernel32.SetProcessInformation.return_value = 1
+        with patch("ctypes.windll", create=True) as mock_windll:
+            mock_windll.kernel32 = mock_kernel32
+            assert disable_windows_power_throttling(12345) is True
+        mock_kernel32.OpenProcess.assert_called_once_with(0x0200, False, 12345)
+        assert mock_kernel32.SetProcessInformation.call_count == 1
+        assert mock_kernel32.SetProcessInformation.call_args[0][0] == 999
+        assert mock_kernel32.SetProcessInformation.call_args[0][1] == 4
+        mock_kernel32.CloseHandle.assert_called_once_with(999)
+
+
+def test_start_engine_disables_power_throttling_for_int_pid(mock_engine_thread):
+    with patch('chess.engine.SimpleEngine.popen_uci') as mock_popen, \
+         patch('opening_fenix.core.engine.disable_windows_power_throttling') as mock_eco:
+        mock_engine = MagicMock()
+        mock_engine.options = {"Threads": True, "Hash": True}
+        mock_engine.transport.get_pid.return_value = 4242
+        mock_popen.return_value = mock_engine
+
+        mock_engine_thread.start_engine()
+
+        mock_eco.assert_called_once_with(4242)
+
+
+def test_process_info_no_stale_emit_or_depth_suppression(mock_engine_thread):
+    mock_engine_thread._emit_interval = 40
+    mock_engine_thread._throttle_timer = MagicMock()
+    mock_engine_thread._last_emit_time = MagicMock()
+    board = chess.Board()
+
+    with patch.object(mock_engine_thread, '_emit_current_cache') as mock_emit:
+        # Depth 24 completes and emits (even with throttle timer not expired, depth >= 18 emits)
+        mock_engine_thread._throttle_timer.hasExpired.return_value = False
+        d24_1 = {"multipv": 1, "depth": 24, "score": chess.engine.PovScore(chess.engine.Cp(25), chess.WHITE), "pv": [chess.Move.from_uci("e2e4")]}
+        d24_2 = {"multipv": 2, "depth": 24, "score": chess.engine.PovScore(chess.engine.Cp(20), chess.WHITE), "pv": [chess.Move.from_uci("d2d4")]}
+        mock_engine_thread.process_info(d24_1, board, actual_multipv=2)
+        mock_engine_thread.process_info(d24_2, board, actual_multipv=2)
+        assert mock_emit.call_count == 1
+        assert mock_engine_thread._last_emitted_depth == 24
+
+        # Long pause before depth 25 multipv=1 arrives (>40ms and >1000ms):
+        # Must NOT re-emit stale depth 24 and must NOT reset throttle timer.
+        mock_engine_thread._throttle_timer.reset_mock()
+        mock_engine_thread._throttle_timer.hasExpired.return_value = True
+        mock_engine_thread._last_emit_time.hasExpired.return_value = True
+        d25_1 = {"multipv": 1, "depth": 25, "score": chess.engine.PovScore(chess.engine.Cp(30), chess.WHITE), "pv": [chess.Move.from_uci("e2e4")]}
+        mock_engine_thread.process_info(d25_1, board, actual_multipv=2)
+        assert mock_emit.call_count == 1
+        mock_engine_thread._throttle_timer.restart.assert_not_called()
+
+        # Depth 25 multipv=2 arrives immediately after (even if throttle timer hasn't expired):
+        # Depth >= 18 must emit immediately!
+        mock_engine_thread._throttle_timer.hasExpired.return_value = False
+        d25_2 = {"multipv": 2, "depth": 25, "score": chess.engine.PovScore(chess.engine.Cp(18), chess.WHITE), "pv": [chess.Move.from_uci("d2d4")]}
+        mock_engine_thread.process_info(d25_2, board, actual_multipv=2)
+        assert mock_emit.call_count == 2
+        assert mock_engine_thread._last_emitted_depth == 25
+
+
+def test_process_info_ignores_bound_packets_after_completed_lines(mock_engine_thread):
+    mock_engine_thread._throttle_timer = MagicMock()
+    mock_engine_thread._throttle_timer.hasExpired.return_value = True
+    board = chess.Board()
+
+    with patch.object(mock_engine_thread, '_emit_current_cache'):
+        d20_1 = {"multipv": 1, "depth": 20, "score": chess.engine.PovScore(chess.engine.Cp(20), chess.WHITE), "pv": [chess.Move.from_uci("e2e4")]}
+        d20_2 = {"multipv": 2, "depth": 20, "score": chess.engine.PovScore(chess.engine.Cp(10), chess.WHITE), "pv": [chess.Move.from_uci("d2d4")]}
+        mock_engine_thread.process_info(d20_1, board, actual_multipv=2)
+        mock_engine_thread.process_info(d20_2, board, actual_multipv=2)
+
+        # Bound packet for depth 21 must be ignored
+        bound_pkt = {"multipv": 1, "depth": 21, "upperbound": True, "score": chess.engine.PovScore(chess.engine.Cp(-50), chess.WHITE), "pv": [chess.Move.from_uci("c2c4")]}
+        mock_engine_thread.process_info(bound_pkt, board, actual_multipv=2)
+        assert mock_engine_thread.current_iter_depth == 20
+        assert mock_engine_thread.lines_cache[1]["depth"] == 20
+
+
+def test_update_config_during_active_analysis_defers_configure(mock_engine_thread):
+    mock_engine = MagicMock()
+    mock_engine.options = {"Threads": True, "Hash": True}
+    mock_analysis = MagicMock()
+    mock_engine_thread.engine = mock_engine
+    mock_engine_thread._active_analysis = mock_analysis
+
+    mock_engine_thread.update_config(threads=8, depth=24, use_depth_limit=True, multipv=2, hash_size=1024)
+
+    assert mock_engine_thread._config_dirty is True
+    assert mock_engine_thread.threads == 8
+    assert mock_engine_thread.hash_size == 1024
+    mock_analysis.stop.assert_called_once()
+    mock_engine.configure.assert_not_called()
+
+
+def test_release_engine_interrupts_and_closes(mock_engine_thread):
+    mock_engine = MagicMock()
+    mock_analysis = MagicMock()
+    mock_engine_thread.engine = mock_engine
+    mock_engine_thread.is_active = True
+    mock_engine_thread._active_analysis = mock_analysis
+
+    mock_engine_thread.release_engine()
+
+    assert mock_engine_thread.is_active is False
+    assert mock_engine_thread.engine is None
+    mock_analysis.stop.assert_called_once()
+    mock_engine.quit.assert_called_once()

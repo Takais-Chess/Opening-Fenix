@@ -1740,6 +1740,7 @@
     "progress_fmt": "Wird heruntergeladen... {mb_down:.1f} MB / {mb_tot:.1f} MB ({pct}%)",
     "progress_unknown": "Wird heruntergeladen... {mb_down:.1f} MB",
     "download_success": "Download erfolgreich abgeschlossen!",
+    "launching_installer": "Installation wird gestartet...",
     "btn_install_now": "🚀 Jetzt installieren & neu starten",
     "download_failed": "Download fehlgeschlagen: {err}",
     "btn_retry_browser": "🌐 Im Browser herunterladen"

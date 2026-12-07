@@ -39,6 +39,65 @@ def is_newer_version(remote_tag: str, current_version: str = APP_VERSION) -> boo
     current_parsed = parse_version(current_version)
     return remote_parsed > current_parsed
 
+
+_INSTALLER_FILENAME_RE = re.compile(
+    r"^OpeningFenix_Setup_(?:v)?(\d+(?:\.\d+){1,2})(?:_[A-Za-z0-9-]+)?\.exe$",
+    re.IGNORECASE,
+)
+
+
+def cleanup_old_installers(
+    temp_dir: Optional[str] = None,
+    current_version: str = APP_VERSION,
+    keep_filename: Optional[str] = None,
+    remove_all_older_or_equal: bool = True,
+) -> int:
+    """
+    Deletes stale OpeningFenix_Setup*.exe installer files from temp_dir whose version
+    is <= current_version (or < current_version when remove_all_older_or_equal=False).
+    Skips keep_filename and silently ignores locked/in-use files.
+    Returns the number of files deleted.
+    """
+    import tempfile
+
+    target_dir = temp_dir or tempfile.gettempdir()
+    if not target_dir or not os.path.isdir(target_dir):
+        return 0
+
+    current_parsed = parse_version(current_version)
+    keep_norm = os.path.normcase(keep_filename) if keep_filename else None
+    removed = 0
+
+    try:
+        entries = os.listdir(target_dir)
+    except OSError:
+        return 0
+
+    for entry in entries:
+        if keep_norm and os.path.normcase(entry) == keep_norm:
+            continue
+        match = _INSTALLER_FILENAME_RE.match(entry)
+        if not match:
+            continue
+        file_version = parse_version(match.group(1))
+        should_remove = (
+            file_version <= current_parsed if remove_all_older_or_equal else file_version < current_parsed
+        )
+        if not should_remove:
+            continue
+        full_path = os.path.join(target_dir, entry)
+        if not os.path.isfile(full_path):
+            continue
+        try:
+            os.remove(full_path)
+            removed += 1
+        except OSError:
+            pass
+
+    if removed > 0:
+        logger.info(f"Cleaned up {removed} old installer file(s) from {target_dir}")
+    return removed
+
 _CONFIG_CACHE_LOCK = threading.Lock()
 _CONFIG_CACHE: Dict[str, Any] = {"key": None, "data": None}
 
@@ -527,6 +586,8 @@ class DownloaderWorker(QThread):
                 raise ValueError(f"Invalid update filename: {self.file_name!r}")
 
             temp_dir = tempfile.gettempdir()
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                cleanup_old_installers(temp_dir=temp_dir, keep_filename=safe_name)
             dest_path = os.path.join(temp_dir, safe_name)
 
             req = urllib.request.Request(
