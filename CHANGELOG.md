@@ -2,6 +2,15 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.5] - 2026-12-07
+
+### Added & Improved
+- **Miller-Columns `Variantenbaum` Popover with Live Mini-Board**: Replaced the flat `Variantenbaum` dropdown in `CreatorWindow` and the variation filter menu in Training Mode (`MainWindow`) with a fixed-geometry Miller-columns popover (`VariationTreePopover` backed by `build_variation_tree_data`), featuring pinned root selection (`Start Position` / `Alle {repo}`), adaptive 1–3 columns, diagonal hover-intent tolerance, keyboard navigation, and a live `MiniChessBoardWidget` preview with `Prio` percentage and cumulative active repertoire move counts per level.
+- **Smooth Alpha-Mask Edge Fade for Repertoire Tabs**: Replaced the solid-color edge overlay in `FadingScrollArea` (`common.py`) with a true `CompositionMode_DestinationIn` smootherstep alpha-mask effect (`_HorizontalEdgeFadeEffect`) and tuned `GlassPill` scroll-area padding (`styles.py`, `repertoire_tabs.py`).
+
+### Fixed
+- **Clean Anchor Selection & Windows Popup Shadow**: Anchored top-level variation nodes to their exact entry positions instead of deeper transpositions, enabled `variation_3` filtering via the Training Mode popover, and suppressed Windows' native `CS_DROPSHADOW` frame artifact on `VariationTreePopover` (`NoDropShadowWindowHint`).
+
 ## [1.4.4] - 2026-12-07
 
 ### Added & Improved

@@ -427,6 +427,9 @@ def get_main_window_style():
     *[class="GlassPill"]:hover {{
         background-color: rgba(255, 255, 255, 0.7);
     }}
+    QScrollArea[class="GlassPill"] {{
+        padding: {scale(5)}px {scale(8)}px;
+    }}
     #KandidatenPill {{
         background-color: {COLORS['glass_bg']};
         border: 1px solid {COLORS['glass_border']};

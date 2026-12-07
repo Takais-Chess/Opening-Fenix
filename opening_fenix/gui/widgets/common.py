@@ -199,92 +199,135 @@ def clear_table_safely(table, widget_cols=None) -> None:
     table.clearContents()
     table.setRowCount(0)
 
-from PyQt6.QtWidgets import QScrollArea, QWidget
-from PyQt6.QtGui import QColor, QLinearGradient
+import math
+
+from PyQt6.QtWidgets import QScrollArea, QWidget, QGraphicsEffect
+from PyQt6.QtGui import QColor, QLinearGradient, QImage, QTransform
+from PyQt6.QtCore import QRectF
 
 
-class _HorizontalEdgeFadeOverlay(QWidget):
-    """Lightweight mouse-transparent edge fade painted only when horizontal overflow exists."""
+def _smootherstep(s: float) -> float:
+    """C2-continuous Ken Perlin smootherstep clamped to [0.0, 1.0]."""
+    s = max(0.0, min(1.0, float(s)))
+    return s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
 
-    def __init__(self, scroll_area: QScrollArea, fade_color: QColor, fade_width: int):
-        super().__init__(scroll_area.viewport())
+
+def _build_edge_fade_gradient(start_x: float, end_x: float, reverse: bool) -> QLinearGradient:
+    """Build a 16-stop smootherstep alpha mask gradient with an 8% transparent outer buffer."""
+    grad = QLinearGradient(start_x, 0.0, end_x, 0.0)
+    steps = 16
+    edge_pad = 0.08
+    span = 1.0 - edge_pad
+    for i in range(steps + 1):
+        u = i / float(steps)
+        s = max(0.0, ((span - u) if reverse else (u - edge_pad)) / span)
+        alpha = _smootherstep(s)
+        grad.setColorAt(u, QColor(0, 0, 0, int(round(255 * alpha))))
+    return grad
+
+
+class _HorizontalEdgeFadeEffect(QGraphicsEffect):
+    """True alpha-mask edge fade applied to a QScrollArea viewport when horizontal overflow exists."""
+
+    def __init__(self, scroll_area: QScrollArea, fade_width: int, parent=None):
+        super().__init__(parent)
         self._scroll_area = scroll_area
-        self._fade_color = QColor(fade_color)
-        self._fade_width = fade_width
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self._fade_width = max(0, int(fade_width))
 
-    def paintEvent(self, event):
+    def draw(self, painter: QPainter):
+        if not _is_qt_alive(self._scroll_area):
+            self.drawSource(painter)
+            return
         sb = self._scroll_area.horizontalScrollBar()
-        if sb is None or sb.maximum() <= 0:
+        if sb is None or sb.maximum() <= 0 or self._fade_width <= 0:
+            self.drawSource(painter)
             return
-        w = self.width()
-        h = self.height()
-        if w <= 0 or h <= 0:
+        vp = self._scroll_area.viewport()
+        if vp is None or vp.width() <= 0 or vp.height() <= 0:
+            self.drawSource(painter)
             return
 
+        w, h = vp.width(), vp.height()
         fw = min(self._fade_width, w // 3)
         if fw <= 0:
+            self.drawSource(painter)
             return
 
-        show_left = sb.value() > 0
-        show_right = sb.value() < sb.maximum()
-        if not show_left and not show_right:
+        val = sb.value()
+        mx = sb.maximum()
+        left_t = math.sqrt(min(1.0, max(0.0, val / float(fw)))) if val > 0 else 0.0
+        right_t = math.sqrt(min(1.0, max(0.0, (mx - val) / float(fw)))) if val < mx else 0.0
+        if left_t <= 0.0 and right_t <= 0.0:
+            self.drawSource(painter)
             return
 
-        painter = QPainter(self)
-        c_opaque = QColor(self._fade_color.red(), self._fade_color.green(), self._fade_color.blue(), 255)
-        c_mid = QColor(self._fade_color.red(), self._fade_color.green(), self._fade_color.blue(), 190)
-        c_trans = QColor(self._fade_color.red(), self._fade_color.green(), self._fade_color.blue(), 0)
+        pixmap, offset = self.sourcePixmap(
+            Qt.CoordinateSystem.DeviceCoordinates,
+            QGraphicsEffect.PixmapPadMode.NoPad,
+        )
+        if pixmap.isNull() or pixmap.width() <= 0 or pixmap.height() <= 0:
+            return
 
-        if show_left:
-            grad_l = QLinearGradient(0, 0, fw, 0)
-            grad_l.setColorAt(0.0, c_opaque)
-            grad_l.setColorAt(0.45, c_mid)
-            grad_l.setColorAt(1.0, c_trans)
-            painter.fillRect(0, 0, fw, h, grad_l)
+        dpr = pixmap.devicePixelRatio() or 1.0
+        img = pixmap.toImage().convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+        iw, ih = img.width(), img.height()
+        img.setDevicePixelRatio(1.0)
 
-        if show_right:
-            grad_r = QLinearGradient(w - fw, 0, w, 0)
-            grad_r.setColorAt(0.0, c_trans)
-            grad_r.setColorAt(0.55, c_mid)
-            grad_r.setColorAt(1.0, c_opaque)
-            painter.fillRect(w - fw, 0, fw, h, grad_r)
+        p = QPainter(img)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        scale_x = iw / float(w)
 
-        painter.end()
+        if left_t > 0.0:
+            lfw = fw * left_t * scale_x
+            grad_l = _build_edge_fade_gradient(0.0, lfw, reverse=False)
+            p.fillRect(QRectF(0.0, 0.0, lfw, float(ih)), grad_l)
+
+        if right_t > 0.0:
+            rfw = fw * right_t * scale_x
+            x0 = float(iw) - rfw
+            grad_r = _build_edge_fade_gradient(x0, float(iw), reverse=True)
+            p.fillRect(QRectF(x0, 0.0, rfw, float(ih)), grad_r)
+
+        p.end()
+        img.setDevicePixelRatio(dpr)
+
+        painter.save()
+        painter.setWorldTransform(QTransform())
+        painter.drawImage(offset, img)
+        painter.restore()
 
 
 class FadingScrollArea(QScrollArea):
-    """QScrollArea with soft left/right gradient fade whenever horizontal tabs overflow."""
+    """QScrollArea with soft left/right alpha-mask fade whenever horizontal tabs overflow."""
 
     def __init__(self, parent=None, fade_color: QColor = None, fade_width: int = None):
         super().__init__(parent)
-        color = fade_color if fade_color is not None else QColor(249, 245, 237, 255)
-        fw = fade_width if fade_width is not None else scale(44)
-        self._fade_overlay = _HorizontalEdgeFadeOverlay(self, color, fw)
+        # fade_color is accepted for backward compatibility; true alpha masking needs no color.
+        _ = fade_color
+        fw = fade_width if fade_width is not None else scale(64)
+        vp = self.viewport()
+        vp.setAutoFillBackground(False)
+        self._fade_effect = _HorizontalEdgeFadeEffect(self, fw, vp)
+        vp.setGraphicsEffect(self._fade_effect)
         sb = self.horizontalScrollBar()
-        sb.valueChanged.connect(self._fade_overlay.update)
-        sb.rangeChanged.connect(self._fade_overlay.update)
+        sb.valueChanged.connect(self._update_fade_effect)
+        sb.rangeChanged.connect(self._update_fade_effect)
 
     def setWidget(self, widget):
         super().setWidget(widget)
-        self._sync_fade_overlay()
+        self._update_fade_effect()
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._sync_fade_overlay()
+        self._update_fade_effect()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._sync_fade_overlay()
+        self._update_fade_effect()
 
-    def _sync_fade_overlay(self):
-        vp = self.viewport()
-        if vp is not None and self._fade_overlay is not None:
-            self._fade_overlay.setGeometry(vp.rect())
-            self._fade_overlay.raise_()
-            self._fade_overlay.update()
+    def _update_fade_effect(self):
+        if _is_qt_alive(self._fade_effect):
+            self._fade_effect.update()
 
 
 from PyQt6 import sip

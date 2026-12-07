@@ -250,22 +250,38 @@ def test_creator_arrow_lock_on_non_text_controls_and_text_fields(creator_window,
     send_key(Qt.Key.Key_Left)
     assert len(back_calls) == 2
 
-    # 2. Focused regular QComboBox (closed): Up/Down/Left/Right navigate candidates/board
-    win.combo_structure.addItem("Alt Structure")
-    win.combo_structure.setCurrentIndex(0)
-    win.combo_structure.setFocus()
+    # 2a. Focused Variantenbaum QPushButton (closed): Down navigates candidates without opening popover
+    win.btn_structure.setFocus()
     qapp.processEvents()
-    assert win.focusWidget() is win.combo_structure
+    assert win.focusWidget() is win.btn_structure
 
     send_key(Qt.Key.Key_Down)
-    assert win.combo_structure.currentIndex() == 0
     assert win.focusWidget() is win.tree_widget
+    assert getattr(win, "_structure_popover", None) is None or not win._structure_popover.isVisible()
 
-    win.combo_structure.setFocus()
-    qapp.processEvents()
-    send_key(Qt.Key.Key_Right)
-    assert len(forward_calls) == 2
-    assert win.combo_structure.currentIndex() == 0
+    # 2b. Focused regular QComboBox (closed): Up/Down/Left/Right navigate candidates/board
+    from PyQt6.QtWidgets import QComboBox
+    reg_combo = QComboBox(win)
+    reg_combo.addItems(["Default Structure", "Alt Structure"])
+    reg_combo.setCurrentIndex(0)
+    reg_combo.show()
+    try:
+        reg_combo.setFocus()
+        qapp.processEvents()
+        assert win.focusWidget() is reg_combo
+
+        send_key(Qt.Key.Key_Down)
+        assert reg_combo.currentIndex() == 0
+        assert win.focusWidget() is win.tree_widget
+
+        reg_combo.setFocus()
+        qapp.processEvents()
+        send_key(Qt.Key.Key_Right)
+        assert len(forward_calls) == 2
+        assert reg_combo.currentIndex() == 0
+    finally:
+        reg_combo.close()
+        reg_combo.deleteLater()
 
     # 3. Focused read-only QComboBox lineEdit (closed) on Analysis tab: arrows still navigate candidates/board
     win.tabs.setCurrentWidget(win.tab_analysis)

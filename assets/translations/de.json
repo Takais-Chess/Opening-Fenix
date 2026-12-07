@@ -1346,6 +1346,7 @@
     "filter_label": "Filter ▾",
     "filter_label_short": "{var}.. ▾",
     "filter_label_named": "{var} ▾",
+    "filter_all_repo": "Alle {repo}",
     "resources_btn": "📁 Ressourcen",
     "resources_tooltip": "Öffne den Repertoire-Ordner für weitere Ressourcen (Model Games, Tactics, etc.)",
     "notation_label": "NOTATION",
@@ -1914,5 +1915,10 @@
     "export_success_msg": "Diagnose-Paket wurde erfolgreich gespeichert:\n{path}",
     "export_error_title": "Fehler beim Export",
     "export_error_msg": "Das Diagnose-Paket konnte nicht erstellt werden:\n{error}"
+  },
+  "variation_popover": {
+    "start_position": "Start Position",
+    "prio_label": "Prio",
+    "moves_label": "Züge"
   }
 }

@@ -55,7 +55,7 @@ class RepertoireTabsWidget(QWidget):
         self.repo_tabs_widget = QWidget()
         self.repo_tabs_widget.setStyleSheet("background: transparent;")
         self.repo_tabs_layout = QHBoxLayout(self.repo_tabs_widget)
-        self.repo_tabs_layout.setContentsMargins(0, 0, 0, 0)
+        self.repo_tabs_layout.setContentsMargins(scale(12), 0, scale(12), 0)
         self.repo_tabs_layout.setSpacing(15)
         
         self.repo_button_group = QButtonGroup(self)

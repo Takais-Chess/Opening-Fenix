@@ -120,6 +120,12 @@ class RepertoireManager:
         if not self.nav: return {}
         return self.nav.get_variation_structure(lang=lang)
 
+    def get_variation_tree_data(self, lang: Optional[str] = None) -> Dict[str, Any]:
+        if not self.nav:
+            from opening_fenix.core.services.variation_tree_builder import build_variation_tree_data
+            return build_variation_tree_data(None, lang=lang)
+        return self.nav.get_variation_tree_data(lang=lang)
+
     def _prepare_variation_filter(self, variation_name):
         """Internal helper for training_manager and tests."""
         if not self.nav: return {"roots": set(), "lead_up": set()}

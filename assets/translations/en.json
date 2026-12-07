@@ -1346,6 +1346,7 @@
     "filter_label": "Filter ▾",
     "filter_label_short": "{var}.. ▾",
     "filter_label_named": "{var} ▾",
+    "filter_all_repo": "All {repo}",
     "resources_btn": "📁 Resources",
     "resources_tooltip": "Open the repertoire folder for additional resources (Model Games, Tactics, etc.)",
     "notation_label": "NOTATION",
@@ -1914,5 +1915,10 @@
     "export_success_msg": "Diagnostics bundle saved successfully:\n{path}",
     "export_error_title": "Export Error",
     "export_error_msg": "Could not create the diagnostics bundle:\n{error}"
+  },
+  "variation_popover": {
+    "start_position": "Start Position",
+    "prio_label": "Prio",
+    "moves_label": "Moves"
   }
 }

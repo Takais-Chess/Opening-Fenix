@@ -11,8 +11,20 @@ class TreeNavigationService:
         self.repo_session = session
         self._move_parent_cache = None 
         self._variation_structure_cache: Dict[str, Dict[str, List[str]]] = {}
+        self._variation_tree_data_cache: Dict[str, Dict[str, Any]] = {}
         self._variation_filter_cache: Dict[str, Any] = {}
         self._variation_entry_fen_cache: Dict[str, Optional[str]] = {}
+        if session is not None:
+            try:
+                from sqlalchemy import event as _sa_event
+                @_sa_event.listens_for(session, "after_commit")
+                def _clear_nav_caches(_sess):
+                    self._variation_structure_cache.clear()
+                    self._variation_tree_data_cache.clear()
+                    self._variation_filter_cache.clear()
+                    self._variation_entry_fen_cache.clear()
+            except Exception:
+                pass
 
     def get_history_for_move_recursive(self, move_id: int, variation_name: Optional[str] = None) -> List[Dict[str, Any]]:
         """
@@ -121,9 +133,21 @@ class TreeNavigationService:
         v_like = f'%"{variation_name}"%'
         roots = self.repo_session.query(Position.id).filter(
             (Position.variation_1 == variation_name) | (Position.variation_1.like(v_like)) |
-            (Position.variation_2 == variation_name) | (Position.variation_2.like(v_like))
+            (Position.variation_2 == variation_name) | (Position.variation_2.like(v_like)) |
+            (Position.variation_3 == variation_name) | (Position.variation_3.like(v_like))
         ).all()
         return {r.id for r in roots}
+
+    def get_variation_tree_data(self, lang: Optional[str] = None) -> Dict[str, Any]:
+        """Returns cached 3-level variation tree data for the Miller-columns popover."""
+        from opening_fenix.core.services.variation_tree_builder import build_variation_tree_data
+        lang_key = (lang or "").lower()
+        if self.repo_session and lang_key in self._variation_tree_data_cache:
+            return self._variation_tree_data_cache[lang_key]
+        data = build_variation_tree_data(self.repo_session, lang=lang)
+        if self.repo_session:
+            self._variation_tree_data_cache[lang_key] = data
+        return data
 
     def get_variation_structure(self, lang: Optional[str] = None) -> Dict[str, List[str]]:
         """

@@ -509,7 +509,7 @@ class MainWindow(QMainWindow):
         self.repo_tabs_widget.setStyleSheet("background: transparent;")
         self.repo_tabs_widget.setFixedHeight(scale(40))
         self.repo_tabs_layout = QHBoxLayout(self.repo_tabs_widget)
-        self.repo_tabs_layout.setContentsMargins(0, 0, 0, 0)
+        self.repo_tabs_layout.setContentsMargins(scale(12), 0, scale(12), 0)
         self.repo_tabs_layout.setSpacing(15)
         self.repo_button_group = QButtonGroup(self)
         self.repo_button_group.buttonClicked.connect(self.on_repertoire_button_clicked)
@@ -801,6 +801,8 @@ class MainWindow(QMainWindow):
         self.change_repertoire(button.property("repo_name"), refresh_buttons=False)
 
     def change_repertoire(self, repo_name, reset_filter=True, refresh_buttons=True, clear_persistent_stats=False):
+        if getattr(self, "_filter_popover", None) is not None and self._filter_popover.isVisible():
+            self._filter_popover.hide()
         self._cancel_auto_continue()
         self._flush_pending_stats()
         # Cancel any ongoing animations before switching
@@ -935,22 +937,34 @@ class MainWindow(QMainWindow):
         if is_free_training_profile(self.profile_name):
             self.open_free_training_setup()
             return
-        if not self.repertoire_manager.active_repertoire_name: return
-        menu = QMenu(self)
-        action_all = QAction(f"Alle {self.repertoire_manager.active_repertoire_name}", self)
-        action_all.triggered.connect(lambda: self.set_variation_filter(None))
-        menu.addAction(action_all); menu.addSeparator()
+        active_repo = self.repertoire_manager.active_repertoire_name
+        if not active_repo:
+            return
+        from opening_fenix.gui.widgets.variation_tree_popover import VariationTreePopover
+        if getattr(self, "_filter_popover", None) is None:
+            self._filter_popover = VariationTreePopover(self)
+            self._filter_popover.item_selected.connect(self._on_filter_popover_selected)
         eff_lang = self.get_effective_comment_language()
-        structure = self.repertoire_manager.get_variation_structure(lang=eff_lang)
-        for v1, v2_list in structure.items():
-            if v2_list:
-                v1_menu = menu.addMenu(v1)
-                v1_all = QAction(f"Alle {v1}", self); v1_all.triggered.connect(lambda checked, n=v1: self.set_variation_filter(n)); v1_menu.addAction(v1_all); v1_menu.addSeparator()
-                for v2 in v2_list:
-                    act = QAction(v2, self); act.triggered.connect(lambda checked, n=v2: self.set_variation_filter(n)); v1_menu.addAction(act)
-            else:
-                act = QAction(v1, self); act.triggered.connect(lambda checked, n=v1: self.set_variation_filter(n)); menu.addAction(act)
-        menu.exec(self.btn_filter.mapToGlobal(QPoint(0, self.btn_filter.height())))
+        tree_data = self.repertoire_manager.get_variation_tree_data(lang=eff_lang)
+        theme_name = (
+            self.training_manager.get_setting("theme")
+            or get_config_dict().get("theme")
+            or "Braun (Klassisch)"
+        )
+        self._filter_popover.set_board_appearance(theme_name, bool(self.board_widget.flipped))
+        root_label = tr_ui("main_window.filter_all_repo", "Alle {repo}", repo=active_repo)
+        self._filter_popover.set_data(
+            tree_data,
+            root_label=root_label,
+            active_filter_name=self.active_variation_filter,
+        )
+        self._filter_popover.toggle_below(self.btn_filter, align_right=True)
+
+    def _on_filter_popover_selected(self, payload: dict):
+        if payload.get("is_root"):
+            self.set_variation_filter(None)
+        else:
+            self.set_variation_filter(payload.get("filter_name") or payload.get("name"))
 
     def set_variation_filter(self, var_name):
         self._cancel_auto_continue()

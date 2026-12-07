@@ -98,6 +98,7 @@ class CreatorBackend:
         self._export_graph_cache = None
         self._outgoing_transpositions_cache = {}
         self._min_reachable_level_cache = None
+        self._structure_tree_cache = {}
         
         # DEBUG TRACE
         self._last_cascade_trace = []
@@ -135,6 +136,7 @@ class CreatorBackend:
             self._ui_cache.clear()
             self._pos_id_cache.clear()
             self._export_graph_cache = None
+            self._structure_tree_cache.clear()
         self._seed_default_levels()
         try:
             castling_flag = self.session.query(Metadata).filter_by(key="castling_uci_repaired_v1").first()
@@ -174,6 +176,7 @@ class CreatorBackend:
             self._outgoing_transpositions_cache = {}
             self._min_reachable_level_cache = None
             self._reachable_ids_cache = {}
+            self._structure_tree_cache = {}
             if hasattr(self, "window") and self.window:
                 if hasattr(self.window, "clear_transposition_caches"):
                     try:
@@ -1830,84 +1833,23 @@ class CreatorBackend:
             with open(path, "r", encoding="utf-8") as f: return self.import_pgn_text(f.read(), level)
         except Exception as e: return False, str(e)
 
+    def get_repertoire_structure_tree(self, lang=None):
+        """Returns cached 3-level variation tree data with anchor FENs, priority, and cumulative level move counts."""
+        from opening_fenix.core.services.variation_tree_builder import build_variation_tree_data
+        lang_key = (lang or "").lower()
+        if not hasattr(self, "_structure_tree_cache"):
+            self._structure_tree_cache = {}
+        if self.session and lang_key in self._structure_tree_cache:
+            return self._structure_tree_cache[lang_key]
+        data = build_variation_tree_data(self.session, lang=lang)
+        if self.session:
+            self._structure_tree_cache[lang_key] = data
+        return data
+
     def get_repertoire_structure(self, lang=None):
-        if not self.session: return []
-        results = self.session.query(
-            Position,
-            func.max(Move.priority_score).label('max_prio')
-        ).outerjoin(
-            Move, Move.to_position_id == Position.id
-        ).filter(
-            or_(
-                (Position.variation_1 != None) & (Position.variation_1 != ""),
-                (Position.variation_2 != None) & (Position.variation_2 != ""),
-                (Position.variation_3 != None) & (Position.variation_3 != "")
-            )
-        ).group_by(Position.id).all()
-
-        struct = {}
-        for p, prio in results:
-            v1, v2, v3 = p.variation_1, p.variation_2, p.variation_3
-            priority = prio if prio is not None else 0.0
-            if not v1: v1 = p.cached_v1 or "Sonstiges"
-            if not v2 and v3: v2 = p.cached_v2 or "Sonstiges"
-            if lang and v1 and v1 != "Sonstiges":
-                from opening_fenix.core.utils import parse_variation_name
-                v1 = parse_variation_name(v1, lang=lang)
-            if lang and v2 and v2 != "Sonstiges":
-                from opening_fenix.core.utils import parse_variation_name
-                v2 = parse_variation_name(v2, lang=lang)
-            if lang and v3 and v3 != "Sonstiges":
-                from opening_fenix.core.utils import parse_variation_name
-                v3 = parse_variation_name(v3, lang=lang)
-            if v1:
-                if v1 not in struct:
-                    struct[v1] = {"name": v1, "fen": p.fen, "priority": priority, "children": {}}
-                elif priority > struct[v1]["priority"]:
-                    struct[v1]["priority"] = priority
-                    struct[v1]["fen"] = p.fen
-
-                if v2:
-                    if v2 not in struct[v1]["children"]:
-                        struct[v1]["children"][v2] = {"name": v2, "fen": p.fen, "priority": priority, "children": {}}
-                    elif priority > struct[v1]["children"][v2]["priority"]:
-                        struct[v1]["children"][v2]["priority"] = priority
-                        struct[v1]["children"][v2]["fen"] = p.fen
-
-                    if v3:
-                        if v3 not in struct[v1]["children"][v2]["children"]:
-                            struct[v1]["children"][v2]["children"][v3] = {"name": v3, "fen": p.fen, "priority": priority}
-                        elif priority > struct[v1]["children"][v2]["children"][v3]["priority"]:
-                            struct[v1]["children"][v2]["children"][v3]["priority"] = priority
-                            struct[v1]["children"][v2]["children"][v3]["fen"] = p.fen
-        
-        res = []
-        
-        def sort_key_with_misc(node_dict):
-            # Sort by priority, but "Sonstiges" always gets a very low value to be at the bottom
-            if node_dict["name"] == "Sonstiges": return -1.0
-            return node_dict["priority"]
-
-        # Sort top-level by priority descending
-        sorted_keys1 = sorted(struct.keys(), key=lambda k: sort_key_with_misc(struct[k]), reverse=True)
-        for k1 in sorted_keys1:
-            v1_node = struct[k1]
-            v1_children = []
-            # Sort v2 by priority descending
-            sorted_keys2 = sorted(v1_node["children"].keys(), key=lambda k: sort_key_with_misc(v1_node["children"][k]), reverse=True)
-            for k2 in sorted_keys2:
-                v2_node = v1_node["children"][k2]
-                v2_children = []
-                # Sort v3 by priority descending
-                sorted_keys3 = sorted(v2_node["children"].keys(), key=lambda k: sort_key_with_misc(v2_node["children"][k]), reverse=True)
-                for k3 in sorted_keys3:
-                    v3_node = v2_node["children"][k3]
-                    v2_children.append(v3_node)
-                v2_node["children"] = v2_children
-                v1_children.append(v2_node)
-            v1_node["children"] = v1_children
-            res.append(v1_node)
-        return res
+        if not self.session:
+            return []
+        return self.get_repertoire_structure_tree(lang=lang).get("nodes", [])
 
     def _get_pos_prio(self, pid):
         if not self.session or not pid: return 0.0
@@ -4340,18 +4282,20 @@ class CreatorWindow(QMainWindow):
         btn_repo.clicked.connect(self.open_repo_settings)
         self.toolbar.addWidget(btn_repo)
 
-        self.combo_structure = QComboBox()
-        self.combo_structure.setMinimumWidth(scale(240))
-        self.combo_structure.setFixedHeight(scale(40))
+        self.btn_structure = QPushButton(f"{tr_ui('creator.toolbar_structure', 'Variantenbaum')}  ▾")
+        self.btn_structure.setMinimumWidth(scale(200))
+        self.btn_structure.setFixedHeight(scale(40))
         tree_icon_path = os.path.join(get_base_path(), "assets", "Icons", "decision_tree.svg")
         if os.path.exists(tree_icon_path):
-            self.combo_structure.addItem(QIcon(tree_icon_path), tr_ui("creator.toolbar_structure", "Variantenbaum"))
+            self._tree_structure_icon = QIcon(tree_icon_path)
+            self.btn_structure.setIcon(self._tree_structure_icon)
+            self.btn_structure.setIconSize(QSize(scale(18), scale(18)))
         else:
-            self.combo_structure.addItem(tr_ui("creator.toolbar_structure", "Variantenbaum"))
-        self.combo_structure.setProperty("class", "GlassPill")
-        self.repolish(self.combo_structure)
-        self.combo_structure.currentIndexChanged.connect(self.on_structure_combo_changed)
-        self.toolbar.addWidget(self.combo_structure)
+            self._tree_structure_icon = QIcon()
+        self.btn_structure.setProperty("class", "GlassPill")
+        self.repolish(self.btn_structure)
+        self.btn_structure.clicked.connect(self.open_structure_popover)
+        self.toolbar.addWidget(self.btn_structure)
 
         # Lichess Button (NEW)
         self.btn_lichess = QPushButton()
@@ -8092,42 +8036,73 @@ class CreatorWindow(QMainWindow):
             QMessageBox.warning(self, tr_ui("creator.dlg_import_error_title", "Import Fehler"), message)
 
     def update_structure_tree(self):
-        self.combo_structure.setUpdatesEnabled(False)
-        self.combo_structure.blockSignals(True)
-        try:
-            self.combo_structure.clear()
-            if not hasattr(self, "_tree_structure_icon"):
-                tree_icon_path = os.path.join(get_base_path(), "assets", "Icons", "decision_tree.svg")
-                self._tree_structure_icon = QIcon(tree_icon_path) if os.path.exists(tree_icon_path) else QIcon()
-            if not self._tree_structure_icon.isNull():
-                self.combo_structure.addItem(self._tree_structure_icon, tr_ui("creator.toolbar_structure", "Variantenbaum"), userData=None)
-            else:
-                self.combo_structure.addItem(tr_ui("creator.toolbar_structure", "Variantenbaum"), userData=None)
+        if hasattr(self, "backend") and self.backend:
+            self.backend._structure_tree_cache = {}
+        pop = getattr(self, "_structure_popover", None)
+        if pop is not None and pop.isVisible():
             if not self.backend.active_repo_name:
-                return
-            structure = self.backend.get_repertoire_structure(lang=getattr(self, 'active_comment_lang', 'de'))
-            self.combo_structure.addItem("Start Position", userData=chess.STARTING_FEN)
-            for v1 in structure:
-                self.combo_structure.addItem(f"📂 {v1['name']}", userData=v1['fen'])
-                for v2 in v1['children']:
-                    self.combo_structure.addItem(f"   ↳ {v2['name']}", userData=v2['fen'])
-                    for v3 in v2['children']:
-                        self.combo_structure.addItem(f"      ↳ {v3['name']}", userData=v3['fen'])
-        finally:
-            self.combo_structure.blockSignals(False)
-            self.combo_structure.setUpdatesEnabled(True)
+                pop.hide()
+            else:
+                lang = getattr(self, "active_comment_lang", "de")
+                tree_data = self.backend.get_repertoire_structure_tree(lang=lang)
+                pop.set_board_appearance(
+                    self.get_setting("theme", "Braun (Klassisch)"),
+                    bool(self.board_widget.flipped),
+                )
+                pop.set_data(
+                    tree_data,
+                    root_label=tr_ui("variation_popover.start_position", "Start Position"),
+                    active_path=self._get_current_variation_path(lang),
+                )
+
+    def _get_current_variation_path(self, lang: str):
+        d = self.backend.get_position_data(self.board_widget.board.fen()) if self.backend else None
+        if not isinstance(d, dict):
+            return (None, None, None)
+        from opening_fenix.core.utils import parse_variation_name
+
+        def _loc(val):
+            if not val:
+                return None
+            if val == "Sonstiges":
+                return "Sonstiges"
+            return parse_variation_name(val, lang=lang) if lang else val
+
+        return (
+            _loc(d.get("variation_1")),
+            _loc(d.get("variation_2")),
+            _loc(d.get("variation_3")),
+        )
+
+    def open_structure_popover(self):
+        if not self.backend.active_repo_name:
+            return
+        from opening_fenix.gui.widgets.variation_tree_popover import VariationTreePopover
+        if getattr(self, "_structure_popover", None) is None:
+            self._structure_popover = VariationTreePopover(self)
+            self._structure_popover.item_selected.connect(self.on_structure_item_selected)
+        lang = getattr(self, "active_comment_lang", "de")
+        tree_data = self.backend.get_repertoire_structure_tree(lang=lang)
+        self._structure_popover.set_board_appearance(
+            self.get_setting("theme", "Braun (Klassisch)"),
+            bool(self.board_widget.flipped),
+        )
+        self._structure_popover.set_data(
+            tree_data,
+            root_label=tr_ui("variation_popover.start_position", "Start Position"),
+            active_path=self._get_current_variation_path(lang),
+        )
+        self._structure_popover.toggle_below(self.btn_structure, align_right=False)
 
     def open_lichess_analysis(self):
         if not self.backend.active_repo_name: return
         url = f"https://lichess.org/analysis/{self.board_widget.board.fen().replace(' ', '_')}"
         webbrowser.open(url)
 
-    def on_structure_combo_changed(self, index):
-        fen = self.combo_structure.currentData()
-        if fen: self.set_board_to_fen(fen)
-        self.combo_structure.blockSignals(True)
-        self.combo_structure.setCurrentIndex(0)
-        self.combo_structure.blockSignals(False)
+    def on_structure_item_selected(self, payload: dict):
+        fen = payload.get("fen")
+        if fen:
+            self.set_board_to_fen(fen)
 
     def load_repertoire_dialog(self):
         from .repo_selection_dialog import RepoSelectionDialog
@@ -8159,6 +8134,8 @@ class CreatorWindow(QMainWindow):
 
     def load_repertoire(self, repo_name, training_manager=None, is_test=False):
         """Switches the active repertoire and refreshes all UI components."""
+        if hasattr(self, '_structure_popover') and self._structure_popover and self._structure_popover.isVisible():
+            self._structure_popover.hide()
         if hasattr(self, 'repo_settings_dialog') and self.repo_settings_dialog:
             self.repo_settings_dialog.close()
         
