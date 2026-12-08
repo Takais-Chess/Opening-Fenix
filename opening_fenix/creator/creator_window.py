@@ -1199,6 +1199,8 @@ class CreatorBackend:
         self._last_cascade_trace = []
         # Start propagation from the target position of this move with the NEW level
         self._update_level_recursive(move.to_position_id, set(), level_order)
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
 
@@ -1263,6 +1265,8 @@ class CreatorBackend:
         
         # Recursive force update
         self._update_level_strong_recursive(move.to_position_id, set(), level_order)
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
 
@@ -1285,7 +1289,9 @@ class CreatorBackend:
     def move_all_to_level(self, level: int) -> int:
         if not self.session: return 0
         from opening_fenix.core.models import RepertoireMove
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
         updated_count = self.session.query(RepertoireMove).update({"level": level})
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
         return updated_count
@@ -1634,6 +1640,8 @@ class CreatorBackend:
                     chunk = dp_list[i:i+900]
                     self.session.query(Position).filter(Position.id.in_(chunk)).delete(synchronize_session=False)
             
+            from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+            clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
             self.session.commit()
 
             # After deletion, update local priority scores for the affected subtree
@@ -2637,6 +2645,8 @@ class CreatorBackend:
             # 3. Add new level
             new_lvl = RepertoireLevel(name=name, order=idx, target_elo=target_elo)
             self.session.add(new_lvl)
+            from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+            clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
             self.session.commit()
             self.clear_cache()
 
@@ -2691,6 +2701,8 @@ class CreatorBackend:
             # Ensure branch consistency
             self._update_level_recursive(rm.move.to_position_id, set(), target_level)
             
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
         return modified
@@ -2901,6 +2913,8 @@ class CreatorBackend:
             self.session.flush()
             self._update_level_recursive(move.to_position_id, set(), target_level)
 
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
 
@@ -3013,6 +3027,8 @@ class CreatorBackend:
         rm.level = target_level
         self.session.flush()
         self._update_level_recursive(move.to_position_id, set(), target_level)
+        from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+        clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
         self.clear_cache()
 
@@ -3128,6 +3144,8 @@ class CreatorBackend:
             )
             self.session.flush()
 
+            from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
+            clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
             self.session.commit()
 
             if delete_moves:

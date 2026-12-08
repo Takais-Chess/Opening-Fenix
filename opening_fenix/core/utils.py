@@ -1136,22 +1136,124 @@ def parse_comment(raw_comment: str, lang: str = "de", default_lang: Optional[str
     return ""
 
 
+AUTO_COMMENT_LANG_MIN_COVERAGE = 0.5
+
+
+def get_comment_lang_counts_for_level(
+    comment_stats: Optional[dict],
+    active_level: Optional[int] = None,
+) -> tuple[int, dict[str, int]]:
+    """
+    Extracts (total_commented_positions, {lang: count}) for the requested active_level
+    (cumulative <= active_level) or falls back to overall stats.
+    """
+    if not isinstance(comment_stats, dict):
+        return 0, {}
+
+    def _extract_bucket(bucket: Any) -> tuple[int, dict[str, int]]:
+        if not isinstance(bucket, dict):
+            return 0, {}
+        try:
+            total = int(bucket.get("total") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        raw_langs = bucket.get("langs") or {}
+        langs: dict[str, int] = {}
+        if isinstance(raw_langs, dict):
+            for k, v in raw_langs.items():
+                if not k:
+                    continue
+                code = str(k).lower()
+                if code in ("auto", "all"):
+                    continue
+                try:
+                    cnt = int(v)
+                except (TypeError, ValueError):
+                    continue
+                if cnt > 0:
+                    langs[code] = cnt
+        if total > 0 and langs:
+            return total, langs
+        return 0, {}
+
+    if active_level is not None:
+        try:
+            lvl_int = int(active_level)
+        except (TypeError, ValueError):
+            lvl_int = None
+        if lvl_int is not None and lvl_int < 999:
+            by_level = comment_stats.get("by_level")
+            if isinstance(by_level, dict) and by_level:
+                matching_keys: list[int] = []
+                for raw_k in by_level.keys():
+                    try:
+                        k_int = int(raw_k)
+                    except (TypeError, ValueError):
+                        continue
+                    if k_int <= lvl_int:
+                        matching_keys.append(k_int)
+                if matching_keys:
+                    best_k = max(matching_keys)
+                    bucket = by_level.get(str(best_k))
+                    if bucket is None:
+                        bucket = by_level.get(best_k)
+                    total, langs = _extract_bucket(bucket)
+                    if total > 0 and langs:
+                        return total, langs
+
+    return _extract_bucket(comment_stats.get("overall"))
+
+
 def resolve_auto_comment_language(
     app_lang: Optional[str],
     available_langs: Optional[List[str]] = None,
     repo_meta_lang: Optional[str] = None,
     fallback_lang: Optional[str] = None,
+    comment_stats: Optional[dict] = None,
+    active_level: Optional[int] = None,
+    min_coverage: float = AUTO_COMMENT_LANG_MIN_COVERAGE,
 ) -> str:
     """
     Resolves 'auto' comment language for a repertoire.
-    Prefers the app language if present in available_langs; otherwise falls back to
-    repo_meta_lang (if available), 'en' (if available), the first available language,
-    or finally app_lang / repo_meta_lang / fallback_lang / 'de'.
+    When comment_stats are provided, requires at least min_coverage (default 50%)
+    of commented positions in the active level (or overall) to pick app_lang or
+    repo_meta_lang; otherwise picks the dominant language for that scope.
+    Falls back to available_langs presence checks when stats are unavailable.
     """
-    available = [l.lower() for l in (available_langs or []) if l]
+    available = [
+        l.lower()
+        for l in (available_langs or [])
+        if l and str(l).lower() not in ("auto", "all")
+    ]
     app_l = app_lang.lower() if app_lang and app_lang != "auto" else None
     meta_l = repo_meta_lang.lower() if repo_meta_lang and repo_meta_lang != "auto" else None
     fb_l = fallback_lang.lower() if fallback_lang and fallback_lang != "auto" else "de"
+
+    if comment_stats:
+        total, lang_counts = get_comment_lang_counts_for_level(comment_stats, active_level)
+        if total > 0 and lang_counts:
+            def _meets_threshold(code: Optional[str]) -> bool:
+                return bool(
+                    code
+                    and code in lang_counts
+                    and lang_counts[code] > 0
+                    and lang_counts[code] >= total * min_coverage - 1e-9
+                )
+
+            if _meets_threshold(app_l):
+                return app_l  # type: ignore[return-value]
+            if _meets_threshold(meta_l):
+                return meta_l  # type: ignore[return-value]
+            return min(
+                lang_counts.keys(),
+                key=lambda code: (
+                    -lang_counts[code],
+                    0 if code == app_l else 1,
+                    0 if code == meta_l else 1,
+                    0 if code == "en" else 1,
+                    code,
+                ),
+            )
 
     if available:
         if app_l and app_l in available:

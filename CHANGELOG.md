@@ -2,6 +2,13 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.6] - 2026-12-08
+
+### Added & Improved
+- **Level-Aware Automatic Comment Language Selection (50% Coverage Threshold)**: Updated `resolve_auto_comment_language` (`utils.py`) and `MainWindow.get_effective_comment_language` so `Auto` mode only selects the app language when it covers at least 50% of commented positions in the currently active training level (or overall for All Levels), otherwise falling back to the dominant language for that scope instead of picking a language with only a handful of stray comments.
+- **Cached Per-Level Comment Language Stats**: Persisted compact cumulative per-level comment counts in repertoire `metadata` (`available_comment_language_stats`, cache version `3`) alongside zero-I/O file-signature-validated in-memory caches in `repertoire_core_service.py`, with a single-language fast path that skips move/level joins and automatic cache invalidation on Creator move/level edits.
+- **Live Level-Aware Card Labels & Low-Coverage Tooltips**: Updated `RepertoireConfigCard` (`unified_settings_dialog.py`) and `OpenTrainingDialog` to refresh `Auto (DE/EN)` labels and variation languages immediately when switching levels, and added localized DE/EN low-coverage tooltips (`card_comment_lang_tooltip_low_coverage`) explaining why another language was selected.
+
 ## [1.4.5] - 2026-12-07
 
 ### Added & Improved

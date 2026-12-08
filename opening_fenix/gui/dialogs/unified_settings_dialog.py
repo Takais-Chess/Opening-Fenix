@@ -844,31 +844,83 @@ class RepertoireConfigCard(QFrame):
         if level is not None and self.main_window and hasattr(self.main_window, 'training_manager'):
             self.main_window.training_manager.set_active_level(level, self.repo_name)
             self.lbl_elo.setText(f"🎓 {self.get_selected_level_elo()} Elo")
+            self.populate_comment_languages()
+            if hasattr(self.main_window, 'repertoire_manager') and getattr(self.main_window.repertoire_manager, 'active_repertoire_name', None) == self.repo_name:
+                if hasattr(self.main_window, 'update_notation_display'):
+                    self.main_window.update_notation_display()
 
-    def populate_comment_languages(self, prefetched_langs=None):
-        from opening_fenix.core.services.repertoire_core_service import get_repertoire_comment_languages_fast
+    def populate_comment_languages(self, prefetched_langs=None, prefetched_stats=None):
+        from opening_fenix.core.services.repertoire_core_service import (
+            get_repertoire_comment_languages_fast,
+            get_repertoire_comment_language_stats_fast,
+            get_cached_repertoire_comment_language_stats,
+        )
         from opening_fenix.core.translation import tr_ui, translator
-        from opening_fenix.core.utils import resolve_auto_comment_language
+        from opening_fenix.core.utils import (
+            resolve_auto_comment_language,
+            get_comment_lang_counts_for_level,
+        )
 
-        available = prefetched_langs if prefetched_langs is not None else get_repertoire_comment_languages_fast(self.repo_name)
+        if prefetched_langs is None:
+            available = get_repertoire_comment_languages_fast(self.repo_name)
+            comment_stats = (
+                prefetched_stats
+                if prefetched_stats is not None
+                else get_repertoire_comment_language_stats_fast(self.repo_name)
+            )
+        else:
+            available = prefetched_langs
+            if prefetched_stats is not None:
+                comment_stats = prefetched_stats
+            else:
+                cached_stats = get_cached_repertoire_comment_language_stats(self.repo_name)
+                if isinstance(cached_stats, dict):
+                    overall_langs = (cached_stats.get("overall") or {}).get("langs") or {}
+                    if {str(k).lower() for k in overall_langs.keys()} == {str(l).lower() for l in available}:
+                        comment_stats = cached_stats
+                    else:
+                        comment_stats = None
+                else:
+                    comment_stats = None
+
         curr_lang = "auto"
         tm = getattr(self.main_window, 'training_manager', None)
         if tm and hasattr(tm, 'get_comment_language'):
             curr_lang = tm.get_comment_language(self.repo_name) or "auto"
+
+        selected_level = self.combo_level.currentData() if hasattr(self, 'combo_level') else None
+        if selected_level is None and tm and hasattr(tm, 'get_active_level'):
+            try:
+                selected_level = tm.get_active_level(self.repo_name)
+            except Exception:
+                selected_level = None
 
         raw_app_lang = (getattr(translator, "current_lang", None) or "de").lower()
         app_lang_upper = raw_app_lang.upper()
         resolved_lang = resolve_auto_comment_language(
             app_lang=raw_app_lang,
             available_langs=available,
+            comment_stats=comment_stats,
+            active_level=selected_level,
         ).upper()
         if available and resolved_lang != app_lang_upper:
-            self.combo_lang.setToolTip(
-                tr_ui(
-                    "open_training.card_comment_lang_tooltip_fallback",
-                    "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache ({app_lang}), nutzt aber {resolved_lang}, da keine {app_lang}-Kommentare vorhanden sind.",
-                ).format(app_lang=app_lang_upper, resolved_lang=resolved_lang)
-            )
+            total_in_scope, counts_in_scope = get_comment_lang_counts_for_level(comment_stats, selected_level)
+            app_count = counts_in_scope.get(raw_app_lang, 0)
+            if total_in_scope > 0 and app_count > 0:
+                pct = int(round((app_count / total_in_scope) * 100))
+                self.combo_lang.setToolTip(
+                    tr_ui(
+                        "open_training.card_comment_lang_tooltip_low_coverage",
+                        "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache ({app_lang}), nutzt aber {resolved_lang}, da in diesem Level nur {pct}% der Kommentare auf {app_lang} vorliegen.",
+                    ).format(app_lang=app_lang_upper, resolved_lang=resolved_lang, pct=pct)
+                )
+            else:
+                self.combo_lang.setToolTip(
+                    tr_ui(
+                        "open_training.card_comment_lang_tooltip_fallback",
+                        "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache ({app_lang}), nutzt aber {resolved_lang}, da keine {app_lang}-Kommentare vorhanden sind.",
+                    ).format(app_lang=app_lang_upper, resolved_lang=resolved_lang)
+                )
         else:
             self.combo_lang.setToolTip(
                 tr_ui(
@@ -6096,7 +6148,7 @@ class UnifiedSettingsDialog(QDialog):
             name, pos, target_elo, take_moves = dlg.get_data()
             if name:
                 backend.add_repertoire_level(name, idx=pos, target_elo=target_elo, take_moves=take_moves)
-                invalidate_repertoire_levels_cache(backend.active_repo_name)
+                invalidate_repertoire_levels_cache(backend.active_repo_name, clear_comment_languages=True)
                 self.selected_creator_level_order = None
                 self.refresh_creator_info()
 
@@ -6148,7 +6200,7 @@ class UnifiedSettingsDialog(QDialog):
             del_ord, target_ord, delete_moves = dlg.get_selection()
             if del_ord:
                 backend.delete_repertoire_level(del_ord, target_level_order=target_ord, delete_moves=delete_moves)
-                invalidate_repertoire_levels_cache(backend.active_repo_name)
+                invalidate_repertoire_levels_cache(backend.active_repo_name, clear_comment_languages=True)
                 self.selected_creator_level_order = None
                 self.refresh_creator_info()
 

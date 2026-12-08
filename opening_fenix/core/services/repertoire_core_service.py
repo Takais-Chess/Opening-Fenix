@@ -111,23 +111,32 @@ def create_empty_repertoire(repo_name: str, color: str = "w") -> str:
     return clean_name
 
 _comment_languages_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], List[str]]] = {}
-_COMMENT_LANGS_CACHE_VER = "2"
+_comment_language_stats_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Dict[str, Any]]] = {}
+_COMMENT_LANGS_CACHE_VER = "3"
+
+def _empty_comment_lang_stats() -> Dict[str, Any]:
+    return {"overall": {"total": 0, "langs": {}}, "by_level": {}}
 
 def invalidate_repertoire_comment_languages_cache(repo_name: Optional[str] = None) -> None:
-    """Clears cached comment languages for a specific repertoire or all repertoires."""
-    if repo_name:
-        for k in [k for k in _comment_languages_cache if (k[0] == repo_name if isinstance(k, tuple) else k == repo_name)]:
-            _comment_languages_cache.pop(k, None)
-    else:
-        _comment_languages_cache.clear()
+    """Clears cached comment languages and stats for a specific repertoire or all repertoires."""
+    for cache_dict in (_comment_languages_cache, _comment_language_stats_cache):
+        if repo_name:
+            for k in [k for k in cache_dict if (k[0] == repo_name if isinstance(k, tuple) else k == repo_name)]:
+                cache_dict.pop(k, None)
+        else:
+            cache_dict.clear()
 
 def clear_repertoire_comment_languages_meta(session: Optional[Session], repo_name: Optional[str] = None) -> None:
-    """Clears persisted and in-memory cached comment languages for a repertoire."""
+    """Clears persisted and in-memory cached comment languages and stats for a repertoire."""
     if session is not None:
         try:
             from opening_fenix.core.db.models import Metadata
             session.query(Metadata).filter(
-                Metadata.key.in_(["available_comment_languages", "available_comment_languages_ver"])
+                Metadata.key.in_([
+                    "available_comment_languages",
+                    "available_comment_language_stats",
+                    "available_comment_languages_ver",
+                ])
             ).delete(synchronize_session=False)
         except Exception as e:
             logger.warning(f"Failed clearing available_comment_languages metadata: {e}")
@@ -153,77 +162,158 @@ def invalidate_repertoire_levels_cache(repo_name: Optional[str] = None, clear_co
     if clear_comment_languages:
         invalidate_repertoire_comment_languages_cache(repo_name)
 
-def get_repertoire_comment_languages_fast(repo_name: str) -> List[str]:
-    """
-    Fast, lightweight fetch of available comment languages in a repertoire (e.g. ['de', 'en']).
-    Uses an in-memory cache, falls back to repertoire metadata 'available_comment_languages',
-    and if missing, performs a lightweight SQLite scan once and caches the result into metadata.
-    """
+def _parse_cached_comment_lang_meta(meta_map: Dict[str, str]) -> Optional[Tuple[List[str], Dict[str, Any]]]:
+    if meta_map.get("available_comment_languages_ver") != _COMMENT_LANGS_CACHE_VER:
+        return None
+    raw_langs = meta_map.get("available_comment_languages")
+    raw_stats = meta_map.get("available_comment_language_stats")
+    if not raw_langs or not raw_stats:
+        return None
+    try:
+        langs = json.loads(raw_langs)
+        stats = json.loads(raw_stats)
+        if isinstance(langs, list) and isinstance(stats, dict) and isinstance(stats.get("overall"), dict):
+            return sorted(set(str(l).lower() for l in langs if l)), stats
+    except Exception:
+        pass
+    return None
+
+
+def _compute_comment_language_data(conn) -> Tuple[List[str], Dict[str, Any]]:
+    from opening_fenix.core.utils import get_multilingual_comment_dict, has_meaningful_comment
+
+    c = conn.cursor()
+    c.execute(
+        "SELECT key, value FROM metadata WHERE key IN "
+        "('available_comment_languages', 'available_comment_language_stats', 'available_comment_languages_ver')"
+    )
+    meta_map = dict(c.fetchall())
+    cached_meta = _parse_cached_comment_lang_meta(meta_map)
+    if cached_meta is not None:
+        return cached_meta
+
+    c.execute("SELECT value FROM metadata WHERE key = 'comment_language'")
+    meta_row = c.fetchone()
+    repo_def_lang = meta_row[0].lower() if meta_row and meta_row[0] and meta_row[0] != "auto" else "de"
+
+    c.execute("SELECT id, comment FROM positions WHERE comment IS NOT NULL AND comment != ''")
+    comments = c.fetchall()
+
+    parsed_positions: List[Tuple[int, Tuple[str, ...]]] = []
+    overall_counts: Dict[str, int] = {}
+    overall_total = 0
+
+    for pos_id, raw_c in comments:
+        if not raw_c or not raw_c.strip():
+            continue
+        c_dict = get_multilingual_comment_dict(raw_c, default_lang=repo_def_lang)
+        pos_langs = tuple(sorted({lang.lower() for lang, val in c_dict.items() if lang and has_meaningful_comment(val)}))
+        if not pos_langs:
+            continue
+        overall_total += 1
+        for lang in pos_langs:
+            overall_counts[lang] = overall_counts.get(lang, 0) + 1
+        parsed_positions.append((pos_id, pos_langs))
+
+    sorted_langs = sorted(overall_counts.keys())
+    real_langs = [l for l in sorted_langs if l not in ("auto", "all")]
+
+    by_level: Dict[str, Dict[str, Any]] = {}
+    if len(real_langs) > 1:
+        level_orders: Set[int] = set()
+        try:
+            c.execute('SELECT "order" FROM repertoire_levels ORDER BY "order"')
+            for (l_ord,) in c.fetchall():
+                if l_ord is not None:
+                    level_orders.add(int(l_ord))
+        except Exception:
+            pass
+
+        pos_min_level: Dict[int, int] = {}
+        try:
+            c.execute(
+                "SELECT m.from_position_id, m.to_position_id, rm.level "
+                "FROM repertoire_moves rm "
+                "JOIN moves m ON m.id = rm.move_id "
+                "WHERE rm.is_active = 1"
+            )
+            for f_id, t_id, lvl in c.fetchall():
+                if lvl is None:
+                    continue
+                lvl_int = int(lvl)
+                level_orders.add(lvl_int)
+                for pid in (t_id, f_id):
+                    if pid is None:
+                        continue
+                    prev = pos_min_level.get(pid)
+                    if prev is None or lvl_int < prev:
+                        pos_min_level[pid] = lvl_int
+        except Exception:
+            pass
+
+        if level_orders and pos_min_level:
+            per_lvl_total: Dict[int, int] = {}
+            per_lvl_langs: Dict[int, Dict[str, int]] = {}
+            for pos_id, pos_langs in parsed_positions:
+                lvl_int = pos_min_level.get(pos_id)
+                if lvl_int is None:
+                    continue
+                per_lvl_total[lvl_int] = per_lvl_total.get(lvl_int, 0) + 1
+                lang_bucket = per_lvl_langs.setdefault(lvl_int, {})
+                for lang in pos_langs:
+                    lang_bucket[lang] = lang_bucket.get(lang, 0) + 1
+
+            cum_total = 0
+            cum_langs: Dict[str, int] = {}
+            for l_ord in sorted(level_orders):
+                cum_total += per_lvl_total.get(l_ord, 0)
+                for lang, cnt in per_lvl_langs.get(l_ord, {}).items():
+                    cum_langs[lang] = cum_langs.get(lang, 0) + cnt
+                by_level[str(l_ord)] = {"total": cum_total, "langs": dict(cum_langs)}
+
+    stats: Dict[str, Any] = {
+        "overall": {"total": overall_total, "langs": overall_counts},
+        "by_level": by_level,
+    }
+
+    try:
+        c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages', ?)", (json.dumps(sorted_langs),))
+        c.execute(
+            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_language_stats', ?)",
+            (json.dumps(stats, separators=(",", ":")),),
+        )
+        c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages_ver', ?)", (_COMMENT_LANGS_CACHE_VER,))
+        conn.commit()
+    except Exception:
+        pass
+
+    return sorted_langs, stats
+
+
+def _fetch_repertoire_comment_language_data_fast(repo_name: str) -> Tuple[List[str], Dict[str, Any]]:
     if not repo_name:
-        return []
+        return [], _empty_comment_lang_stats()
 
     db_path = get_repertoire_db_path(repo_name)
     if not os.path.exists(db_path):
-        return []
+        return [], _empty_comment_lang_stats()
 
     abs_db_path = os.path.abspath(db_path)
     cache_key = (repo_name, abs_db_path)
     sig = _get_db_file_sig(abs_db_path)
-    cached_entry = _comment_languages_cache.get(cache_key)
-    if cached_entry is not None and cached_entry[0] == sig:
-        return list(cached_entry[1])
+    cached_langs = _comment_languages_cache.get(cache_key)
+    cached_stats = _comment_language_stats_cache.get(cache_key)
+    if (
+        cached_langs is not None and cached_langs[0] == sig
+        and cached_stats is not None and cached_stats[0] == sig
+    ):
+        return list(cached_langs[1]), cached_stats[1]
 
-    from opening_fenix.core.utils import get_multilingual_comment_dict, has_meaningful_comment
-
-    def _query(conn):
-        c = conn.cursor()
-        # 1. Check if metadata already has current-version available_comment_languages cached
-        c.execute("SELECT key, value FROM metadata WHERE key IN ('available_comment_languages', 'available_comment_languages_ver')")
-        meta_map = dict(c.fetchall())
-        if meta_map.get("available_comment_languages_ver") == _COMMENT_LANGS_CACHE_VER and meta_map.get("available_comment_languages"):
-            try:
-                langs = json.loads(meta_map["available_comment_languages"])
-                if isinstance(langs, list):
-                    return sorted(set(l.lower() for l in langs if l))
-            except Exception:
-                pass
-
-        # 2. Get repertoire default comment_language from metadata
-        c.execute("SELECT value FROM metadata WHERE key = 'comment_language'")
-        meta_row = c.fetchone()
-        repo_def_lang = meta_row[0].lower() if meta_row and meta_row[0] and meta_row[0] != "auto" else "de"
-
-        # 3. Query all non-empty comments
-        c.execute("SELECT comment FROM positions WHERE comment IS NOT NULL AND comment != ''")
-        comments = c.fetchall()
-
-        detected = set()
-        for (raw_c,) in comments:
-            if not raw_c or not raw_c.strip():
-                continue
-            c_dict = get_multilingual_comment_dict(raw_c, default_lang=repo_def_lang)
-            for lang, val in c_dict.items():
-                if lang and has_meaningful_comment(val):
-                    detected.add(lang.lower())
-
-        sorted_langs = sorted(detected)
-
-        # 4. Save to metadata for future 0-cost lookups
-        try:
-            val_json = json.dumps(sorted_langs)
-            c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages', ?)", (val_json,))
-            c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages_ver', ?)", (_COMMENT_LANGS_CACHE_VER,))
-            conn.commit()
-        except Exception:
-            pass
-
-        return sorted_langs
-
-    langs = None
+    res = None
     try:
         conn = sqlite3.connect(abs_db_path, timeout=5)
         try:
-            langs = _query(conn)
+            res = _compute_comment_language_data(conn)
         finally:
             conn.close()
     except Exception:
@@ -232,17 +322,77 @@ def get_repertoire_comment_languages_fast(repo_name: str) -> List[str]:
             uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
             conn = sqlite3.connect(uri, uri=True, timeout=5)
             try:
-                langs = _query(conn)
+                res = _compute_comment_language_data(conn)
             finally:
                 conn.close()
         except Exception as e:
             logger.warning(f"Fast comment languages fetch failed for {repo_name}: {e}")
-            return []
+            return [], _empty_comment_lang_stats()
 
-    if langs is not None:
-        _comment_languages_cache[cache_key] = (_get_db_file_sig(abs_db_path), langs)
-        return langs
-    return []
+    if res is not None:
+        langs, stats = res
+        post_sig = _get_db_file_sig(abs_db_path)
+        _comment_languages_cache[cache_key] = (post_sig, list(langs))
+        _comment_language_stats_cache[cache_key] = (post_sig, stats)
+        return list(langs), stats
+    return [], _empty_comment_lang_stats()
+
+
+def get_repertoire_comment_languages_fast(repo_name: str) -> List[str]:
+    """
+    Fast, lightweight fetch of available comment languages in a repertoire (e.g. ['de', 'en']).
+    Uses an in-memory cache, falls back to repertoire metadata 'available_comment_languages',
+    and if missing, performs a lightweight SQLite scan once and caches the result into metadata.
+    """
+    if not repo_name:
+        return []
+    db_path = get_repertoire_db_path(repo_name)
+    if not os.path.exists(db_path):
+        return []
+    abs_db_path = os.path.abspath(db_path)
+    cache_key = (repo_name, abs_db_path)
+    sig = _get_db_file_sig(abs_db_path)
+    cached_entry = _comment_languages_cache.get(cache_key)
+    if cached_entry is not None and cached_entry[0] == sig:
+        return list(cached_entry[1])
+    langs, _ = _fetch_repertoire_comment_language_data_fast(repo_name)
+    return langs
+
+
+def get_repertoire_comment_language_stats_fast(repo_name: str) -> Dict[str, Any]:
+    """
+    Fast, lightweight fetch of per-level and overall comment language counts for a repertoire.
+    """
+    if not repo_name:
+        return _empty_comment_lang_stats()
+    db_path = get_repertoire_db_path(repo_name)
+    if not os.path.exists(db_path):
+        return _empty_comment_lang_stats()
+    abs_db_path = os.path.abspath(db_path)
+    cache_key = (repo_name, abs_db_path)
+    sig = _get_db_file_sig(abs_db_path)
+    cached_entry = _comment_language_stats_cache.get(cache_key)
+    if cached_entry is not None and cached_entry[0] == sig:
+        return cached_entry[1]
+    _, stats = _fetch_repertoire_comment_language_data_fast(repo_name)
+    return stats
+
+
+def get_cached_repertoire_comment_language_stats(repo_name: str) -> Optional[Dict[str, Any]]:
+    """Pure in-memory lookup of cached comment language stats (0 SQLite I/O)."""
+    if not repo_name:
+        return None
+    db_path = get_repertoire_db_path(repo_name)
+    if not db_path or not os.path.exists(db_path):
+        return None
+    abs_db_path = os.path.abspath(db_path)
+    cache_key = (repo_name, abs_db_path)
+    cached_entry = _comment_language_stats_cache.get(cache_key)
+    if cached_entry is None:
+        return None
+    if cached_entry[0] != _get_db_file_sig(abs_db_path):
+        return None
+    return cached_entry[1]
 
 def get_repertoire_meta_fast(repo_name: str, db_path: Optional[str] = None) -> Dict[str, str]:
     """
@@ -299,7 +449,7 @@ def get_repertoire_meta_fast(repo_name: str, db_path: Optional[str] = None) -> D
 
 def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]], List[str]]:
     """
-    Fetches both repertoire levels and available comment languages in a single SQLite
+    Fetches both repertoire levels and available comment languages (plus stats) in a single SQLite
     connection (when not already cached), avoiding duplicate connection overhead.
     """
     if not repo_name:
@@ -315,38 +465,32 @@ def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]],
 
     cached_levels = _levels_cache.get(cache_key)
     cached_langs = _comment_languages_cache.get(cache_key)
+    cached_stats = _comment_language_stats_cache.get(cache_key)
     levels_hit = cached_levels is not None and cached_levels[0] == sig
     langs_hit = cached_langs is not None and cached_langs[0] == sig
+    stats_hit = cached_stats is not None and cached_stats[0] == sig
 
-    if levels_hit and langs_hit:
+    if levels_hit and langs_hit and stats_hit:
         return cached_levels[1], list(cached_langs[1])
 
-    if levels_hit:
-        return cached_levels[1], get_repertoire_comment_languages_fast(repo_name)
-    if langs_hit:
+    if levels_hit and not (langs_hit and stats_hit):
+        langs, _ = _fetch_repertoire_comment_language_data_fast(repo_name)
+        return cached_levels[1], langs
+    if langs_hit and stats_hit:
         return get_repertoire_levels_fast(repo_name), list(cached_langs[1])
 
     def _query_both(conn):
         c = conn.cursor()
         c.execute('SELECT id, name, "order", target_elo FROM repertoire_levels ORDER BY "order"')
         levels = [{"id": row[0], "name": row[1], "order": row[2], "target_elo": row[3]} for row in c.fetchall()]
-        c.execute("SELECT key, value FROM metadata WHERE key IN ('available_comment_languages', 'available_comment_languages_ver')")
-        meta_map = dict(c.fetchall())
-        langs = None
-        if meta_map.get("available_comment_languages_ver") == _COMMENT_LANGS_CACHE_VER and meta_map.get("available_comment_languages"):
-            try:
-                parsed = json.loads(meta_map["available_comment_languages"])
-                if isinstance(parsed, list):
-                    langs = sorted(set(l.lower() for l in parsed if l))
-            except Exception:
-                pass
-        return levels, langs
+        langs, stats = _compute_comment_language_data(conn)
+        return levels, langs, stats
 
-    levels, langs = None, None
+    levels, langs, stats = None, None, None
     try:
         conn = sqlite3.connect(abs_db_path, timeout=5)
         try:
-            levels, langs = _query_both(conn)
+            levels, langs, stats = _query_both(conn)
         finally:
             conn.close()
     except Exception:
@@ -355,22 +499,24 @@ def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]],
             uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
             conn = sqlite3.connect(uri, uri=True, timeout=5)
             try:
-                levels, langs = _query_both(conn)
+                levels, langs, stats = _query_both(conn)
             finally:
                 conn.close()
         except Exception:
             pass
 
+    post_sig = _get_db_file_sig(abs_db_path)
     if levels is not None:
-        _levels_cache[cache_key] = (_get_db_file_sig(abs_db_path), levels)
+        _levels_cache[cache_key] = (post_sig, levels)
     else:
         levels = get_repertoire_levels_fast(repo_name)
 
-    if langs is not None:
-        _comment_languages_cache[cache_key] = (_get_db_file_sig(abs_db_path), langs)
+    if langs is not None and stats is not None:
+        _comment_languages_cache[cache_key] = (post_sig, list(langs))
+        _comment_language_stats_cache[cache_key] = (post_sig, stats)
         langs = list(langs)
     else:
-        langs = get_repertoire_comment_languages_fast(repo_name)
+        langs, _ = _fetch_repertoire_comment_language_data_fast(repo_name)
 
     return levels, langs
 

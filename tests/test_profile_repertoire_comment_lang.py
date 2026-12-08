@@ -311,7 +311,23 @@ def test_stale_comment_languages_cache_repairs_automatically(tmp_path, monkeypat
     with sqlite3.connect(db_file) as conn:
         meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
         assert sorted(json.loads(meta["available_comment_languages"])) == ["de", "en"]
-        assert meta.get("available_comment_languages_ver") == "2"
+        assert meta.get("available_comment_languages_ver") == "3"
+        stats = json.loads(meta["available_comment_language_stats"])
+        assert stats["overall"] == {"total": 1, "langs": {"de": 1, "en": 1}}
+
+    # Also verify legacy v2 metadata without available_comment_language_stats self-heals to v3
+    with sqlite3.connect(db_file) as conn:
+        conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages_ver', '2')")
+        conn.execute("DELETE FROM metadata WHERE key = 'available_comment_language_stats'")
+        conn.commit()
+    invalidate_repertoire_comment_languages_cache("stale_cache_repo")
+    _levels_cache.clear()
+    _, langs_v2 = get_repertoire_card_meta_fast("stale_cache_repo")
+    assert sorted(langs_v2) == ["de", "en"]
+    with sqlite3.connect(db_file) as conn:
+        meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
+        assert meta.get("available_comment_languages_ver") == "3"
+        assert "available_comment_language_stats" in meta
 
 
 def test_copy_repertoire_comments_invalidates_comment_lang_cache(tmp_path, monkeypatch):
@@ -339,3 +355,191 @@ def test_copy_repertoire_comments_invalidates_comment_lang_cache(tmp_path, monke
     assert ok is True
     assert count == 1
     assert get_repertoire_comment_languages_fast("copy_langs_repo") == ["de", "en"]
+
+
+def test_resolve_auto_comment_language_coverage_threshold():
+    """Auto language requires >= 50% coverage in active level (or overall), else picks dominant language."""
+    from opening_fenix.core.utils import resolve_auto_comment_language
+
+    # Scenario 1: 3 DE vs 6913 EN -> EN even though app_lang is DE
+    stats_few_de = {
+        "overall": {"total": 6916, "langs": {"de": 3, "en": 6913}},
+        "by_level": {"1": {"total": 638, "langs": {"de": 1, "en": 637}}},
+    }
+    assert resolve_auto_comment_language("de", ["de", "en"], comment_stats=stats_few_de, active_level=1) == "en"
+    assert resolve_auto_comment_language("de", ["de", "en"], comment_stats=stats_few_de, active_level=999) == "en"
+
+    # Exactly 50% -> selects app_lang; 49% -> falls back to dominant
+    assert resolve_auto_comment_language(
+        "de", ["de", "en"], comment_stats={"overall": {"total": 100, "langs": {"de": 50, "en": 100}}, "by_level": {}}
+    ) == "de"
+    assert resolve_auto_comment_language(
+        "de", ["de", "en"], comment_stats={"overall": {"total": 100, "langs": {"de": 49, "en": 100}}, "by_level": {}}
+    ) == "en"
+
+    # Stale repo_meta_lang below 50% is skipped in favor of dominant language
+    assert resolve_auto_comment_language(
+        "fr",
+        ["de", "en"],
+        repo_meta_lang="de",
+        comment_stats={"overall": {"total": 100, "langs": {"de": 10, "en": 95}}, "by_level": {}},
+    ) == "en"
+
+    # Pseudo-key 'all' is ignored; tie-breaking prefers app_lang/meta_lang/en/alpha
+    assert resolve_auto_comment_language(
+        "fr",
+        ["all", "de", "es"],
+        comment_stats={"overall": {"total": 10, "langs": {"all": 10, "de": 4, "es": 4}}, "by_level": {}},
+    ) == "de"
+
+
+def test_level_aware_comment_stats_end_to_end_and_cache(tmp_path, monkeypatch):
+    """End-to-end DB tests for Scenarios 1 & 2, single-language fast path, and zero-I/O cache hits."""
+    from opening_fenix.core.db.models import Move, RepertoireMove, RepertoireLevel
+    from opening_fenix.core.services.repertoire_core_service import (
+        get_repertoire_comment_language_stats_fast,
+        get_repertoire_card_meta_fast,
+        _levels_cache,
+    )
+    from opening_fenix.core.utils import resolve_auto_comment_language
+
+    def _build_repo(db_file, level1_comments, level2_comments):
+        db = DatabaseManager(str(db_file), base=Base)
+        s = db.get_session()
+        s.add_all([
+            RepertoireLevel(name="Basics", order=1, target_elo=1500),
+            RepertoireLevel(name="Deep", order=2, target_elo=2200),
+        ])
+        root = Position(fen="start_root")
+        s.add(root)
+        s.flush()
+        idx = 0
+        for lvl, comments in [(1, level1_comments), (2, level2_comments)]:
+            for c_str in comments:
+                idx += 1
+                p = Position(fen=f"fen_{lvl}_{idx}", comment=c_str)
+                s.add(p)
+                s.flush()
+                m = Move(from_position_id=root.id, to_position_id=p.id, uci=f"a{idx}", san=f"a{idx}")
+                s.add(m)
+                s.flush()
+                s.add(RepertoireMove(move_id=m.id, level=lvl, is_active=True))
+        s.commit()
+        s.close()
+        db.close()
+
+    # Scenario 1 (1.e4-style): 1 DE + 10 EN in Lvl 1; 1 DE + 10 EN in Lvl 2
+    db1 = tmp_path / "scenario1.db"
+    _build_repo(
+        db1,
+        [json.dumps({"de": "d1", "en": "e1"})] + [json.dumps({"en": f"e1_{i}"}) for i in range(9)],
+        [json.dumps({"de": "d2", "en": "e2"})] + [json.dumps({"en": f"e2_{i}"}) for i in range(9)],
+    )
+    monkeypatch.setattr("opening_fenix.core.services.repertoire_core_service.get_repertoire_db_path", lambda name: str(db1))
+    invalidate_repertoire_comment_languages_cache("s1")
+    stats1 = get_repertoire_comment_language_stats_fast("s1")
+    assert resolve_auto_comment_language("de", ["de", "en"], comment_stats=stats1, active_level=1) == "en"
+    assert resolve_auto_comment_language("de", ["de", "en"], comment_stats=stats1, active_level=2) == "en"
+    assert resolve_auto_comment_language("de", ["de", "en"], comment_stats=stats1, active_level=999) == "en"
+
+    # Scenario 2 (Gawain-style): Lvl 1 has 4 DE / 5 total (80%); Lvl 2 adds 20 EN-only -> 4/25 (16%)
+    db2 = tmp_path / "scenario2.db"
+    _build_repo(
+        db2,
+        [json.dumps({"de": f"d{i}", "en": f"e{i}"}) for i in range(4)] + [json.dumps({"en": "e_only"})],
+        [json.dumps({"en": f"deep_{i}"}) for i in range(20)],
+    )
+    monkeypatch.setattr("opening_fenix.core.services.repertoire_core_service.get_repertoire_db_path", lambda name: str(db2))
+    invalidate_repertoire_comment_languages_cache("s2")
+    _levels_cache.clear()
+    _, langs2 = get_repertoire_card_meta_fast("s2")
+    assert langs2 == ["de", "en"]
+    stats2 = get_repertoire_comment_language_stats_fast("s2")
+    assert stats2["by_level"]["1"] == {"total": 5, "langs": {"de": 4, "en": 5}}
+    assert stats2["by_level"]["2"] == {"total": 25, "langs": {"de": 4, "en": 25}}
+    assert resolve_auto_comment_language("de", langs2, comment_stats=stats2, active_level=1) == "de"
+    assert resolve_auto_comment_language("de", langs2, comment_stats=stats2, active_level=2) == "en"
+    assert resolve_auto_comment_language("de", langs2, comment_stats=stats2, active_level=999) == "en"
+
+    # Zero-I/O memory cache hit after warm-up
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Should not hit SQLite")))
+    assert get_repertoire_card_meta_fast("s2")[1] == ["de", "en"]
+    assert get_repertoire_comment_language_stats_fast("s2")["by_level"]["1"]["langs"]["de"] == 4
+
+    # Single-language fast path skips by_level scan
+    monkeypatch.undo()
+    db3 = tmp_path / "single_lang.db"
+    _build_repo(db3, [json.dumps({"en": "e1"})], [json.dumps({"en": "e2"})])
+    monkeypatch.setattr("opening_fenix.core.services.repertoire_core_service.get_repertoire_db_path", lambda name: str(db3))
+    invalidate_repertoire_comment_languages_cache("s3")
+    stats3 = get_repertoire_comment_language_stats_fast("s3")
+    assert stats3["overall"] == {"total": 2, "langs": {"en": 2}}
+    assert stats3["by_level"] == {}
+
+
+def test_main_window_and_card_level_aware_auto_language(qtbot, monkeypatch):
+    """MainWindow.get_effective_comment_language and RepertoireConfigCard react to active level."""
+    from types import SimpleNamespace
+    from opening_fenix.core.translation import translator
+    from opening_fenix.gui.main_window import MainWindow
+    from opening_fenix.gui.dialogs.unified_settings_dialog import RepertoireConfigCard
+
+    gawain_stats = {
+        "overall": {"total": 7334, "langs": {"de": 140, "en": 7332}},
+        "by_level": {
+            "1": {"total": 225, "langs": {"de": 139, "en": 223}},
+            "2": {"total": 1327, "langs": {"de": 140, "en": 1325}},
+        },
+    }
+    monkeypatch.setattr(
+        "opening_fenix.core.services.repertoire_core_service.get_repertoire_comment_languages_fast",
+        lambda repo_name: ["de", "en"],
+    )
+    monkeypatch.setattr(
+        "opening_fenix.core.services.repertoire_core_service.get_repertoire_comment_language_stats_fast",
+        lambda repo_name: gawain_stats,
+    )
+    monkeypatch.setattr(
+        "opening_fenix.core.services.repertoire_core_service.get_cached_repertoire_comment_language_stats",
+        lambda repo_name: gawain_stats,
+    )
+    monkeypatch.setattr(
+        "opening_fenix.core.services.repertoire_core_service.get_repertoire_card_meta_fast",
+        lambda repo_name: (
+            [
+                {"order": 1, "name": "Grundlagen", "target_elo": 1500},
+                {"order": 2, "name": "Erweiterte Basics", "target_elo": 1800},
+            ],
+            ["de", "en"],
+        ),
+    )
+
+    state = {"level": 1}
+    dummy_tm = SimpleNamespace(
+        get_comment_language=lambda repo: "auto",
+        get_setting=lambda key: "auto" if key == "comment_language" else "de",
+        get_active_level=lambda repo: state["level"],
+        set_active_level=lambda lvl, repo: state.__setitem__("level", lvl),
+    )
+    dummy_mw = SimpleNamespace(
+        repertoire_manager=SimpleNamespace(active_repertoire_name="GawainTest", repo_session=None),
+        training_manager=dummy_tm,
+    )
+
+    prev_lang = translator.current_lang
+    try:
+        translator.load_language("de")
+        assert MainWindow.get_effective_comment_language(dummy_mw) == "de"
+        state["level"] = 2
+        assert MainWindow.get_effective_comment_language(dummy_mw) == "en"
+
+        state["level"] = 1
+        card = RepertoireConfigCard("GawainTest", True, SimpleNamespace(main_window=dummy_mw, selected_trainer_repo=None))
+        qtbot.addWidget(card)
+        assert card.combo_lang.itemText(0) == "💬 Kommentare: Auto (DE)"
+
+        card.combo_level.setCurrentIndex(1)
+        assert card.combo_lang.itemText(0) == "💬 Kommentare: Auto (EN)"
+        assert "11%" in card.combo_lang.toolTip()
+    finally:
+        translator.load_language(prev_lang)

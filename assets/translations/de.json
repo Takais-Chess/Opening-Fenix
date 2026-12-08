@@ -1389,6 +1389,7 @@
     "card_no_comments": "💬 Keine Kommentare",
     "card_comment_lang_tooltip": "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache (aktuell: {lang}).",
     "card_comment_lang_tooltip_fallback": "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache ({app_lang}), nutzt aber {resolved_lang}, da keine {app_lang}-Kommentare vorhanden sind.",
+    "card_comment_lang_tooltip_low_coverage": "Sprache der Zugkommentare für dieses Repertoire.\nAuto folgt der Programmsprache ({app_lang}), nutzt aber {resolved_lang}, da in diesem Level nur {pct}% der Kommentare auf {app_lang} vorliegen.",
     "card_prio_elo_tooltip": "Gegner-Stärke, nach der die Zugreihenfolge gewichtet wird.",
     "no_repos_item": "(Keine Repertoires)",
     "btn_cancel": "Abbrechen",

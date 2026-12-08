@@ -1389,6 +1389,7 @@
     "card_no_comments": "💬 No comments",
     "card_comment_lang_tooltip": "Language of move comments for this repertoire.\nAuto follows the app language (currently: {lang}).",
     "card_comment_lang_tooltip_fallback": "Language of move comments for this repertoire.\nAuto follows the app language ({app_lang}), using {resolved_lang} because no {app_lang} comments are available.",
+    "card_comment_lang_tooltip_low_coverage": "Language of move comments for this repertoire.\nAuto follows the app language ({app_lang}), using {resolved_lang} because only {pct}% of comments in this level are in {app_lang}.",
     "card_prio_elo_tooltip": "Opponent strength used to weight the move order.",
     "no_repos_item": "(No repertoires)",
     "btn_cancel": "Cancel",

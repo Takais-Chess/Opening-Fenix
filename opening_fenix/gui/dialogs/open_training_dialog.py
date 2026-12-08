@@ -208,6 +208,7 @@ class OpenTrainingSetupDialog(QDialog):
 
         # Connect repertoire change to update level & variation dropdowns
         self.combo_repo.currentIndexChanged.connect(self._on_repo_changed)
+        self.combo_level.currentIndexChanged.connect(self._on_level_changed)
         self.combo_comment_lang.currentIndexChanged.connect(self._on_comment_lang_changed)
 
         # Initial populate of level and variation for selected repo
@@ -268,8 +269,12 @@ class OpenTrainingSetupDialog(QDialog):
         curr_comment_lang = self.combo_comment_lang.currentData() or "auto"
         if curr_comment_lang == "auto":
             repo_name = self.combo_repo.currentData() if hasattr(self, 'combo_repo') else None
+            level = self.combo_level.currentData() if hasattr(self, 'combo_level') else None
             if hasattr(self, 'main_window') and hasattr(self.main_window, 'get_effective_comment_language'):
-                return self.main_window.get_effective_comment_language(repo_name=repo_name)
+                try:
+                    return self.main_window.get_effective_comment_language(repo_name=repo_name, level=level)
+                except TypeError:
+                    return self.main_window.get_effective_comment_language(repo_name=repo_name)
             return "de"
         return curr_comment_lang
 
@@ -312,6 +317,12 @@ class OpenTrainingSetupDialog(QDialog):
             self.combo_variation.setCurrentIndex(0)
 
         self.combo_variation.blockSignals(False)
+
+    def _on_level_changed(self):
+        if (self.combo_comment_lang.currentData() or "auto") == "auto":
+            repo_name = self.combo_repo.currentData()
+            if repo_name:
+                self._update_variations_dropdown(repo_name)
 
     def _on_comment_lang_changed(self):
         repo_name = self.combo_repo.currentData()

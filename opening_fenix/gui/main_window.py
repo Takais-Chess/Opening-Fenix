@@ -1764,9 +1764,12 @@ class MainWindow(QMainWindow):
                     
                 QTimer.singleShot(0, process_after_fail)
 
-    def get_effective_comment_language(self, repo_name: Optional[str] = None) -> str:
+    def get_effective_comment_language(self, repo_name: Optional[str] = None, level: Optional[int] = None) -> str:
         from opening_fenix.core.translation import translator
-        from opening_fenix.core.services.repertoire_core_service import get_repertoire_comment_languages_fast
+        from opening_fenix.core.services.repertoire_core_service import (
+            get_repertoire_comment_languages_fast,
+            get_repertoire_comment_language_stats_fast,
+        )
         from opening_fenix.core.utils import resolve_auto_comment_language
 
         active_repo = repo_name or getattr(self.repertoire_manager, 'active_repertoire_name', None)
@@ -1790,12 +1793,27 @@ class MainWindow(QMainWindow):
             repo_lang = get_meta(self.repertoire_manager.repo_session, "comment_language", "auto")
 
         available_langs = get_repertoire_comment_languages_fast(active_repo) if active_repo else []
+        comment_stats = get_repertoire_comment_language_stats_fast(active_repo) if active_repo else None
+        if comment_stats and isinstance(comment_stats, dict):
+            overall_langs = (comment_stats.get("overall") or {}).get("langs") or {}
+            if {str(k).lower() for k in overall_langs.keys()} != {str(l).lower() for l in available_langs}:
+                comment_stats = None
+
+        active_level = level
+        if active_level is None and self.training_manager and active_repo and hasattr(self.training_manager, "get_active_level"):
+            try:
+                active_level = self.training_manager.get_active_level(active_repo)
+            except Exception:
+                active_level = None
+
         fallback_lang = (self.training_manager.get_setting("notation_language") if self.training_manager else None) or "de"
         return resolve_auto_comment_language(
             app_lang=current_app_lang,
             available_langs=available_langs,
             repo_meta_lang=repo_lang,
             fallback_lang=fallback_lang,
+            comment_stats=comment_stats,
+            active_level=active_level,
         )
 
     def update_notation_display(self, temp_hist=None, reveal_move=False):
