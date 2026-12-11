@@ -90,7 +90,7 @@ def test_engine_toggle_ui(creator_window, qapp, monkeypatch):
     # Toggle off
     creator_window._on_engine_toggle_toggled(False)
     qapp.processEvents()
-    assert "Starten" in creator_window.btn_engine_toggle.text()
+    assert "starten" in creator_window.btn_engine_toggle.text().lower()
 
 def test_symbol_insertion(creator_window, qapp):
     """Test inserting symbols into the comment field."""
@@ -435,8 +435,8 @@ def test_suggest_transposition_level_and_buttons(creator_window, qapp):
     btns = cell_widget.findChildren(QPushButton)
     assert len(btns) == 2  # Level 1 and Level 2 buttons
 
-    # One button should be highlighted as suggested (starts with ⭐)
-    suggested_btns = [b for b in btns if "⭐" in b.text()]
+    # One button should be highlighted as suggested (starts with ★ or ⭐)
+    suggested_btns = [b for b in btns if "★" in b.text() or "⭐" in b.text()]
     assert len(suggested_btns) == 1
     assert "L2" in suggested_btns[0].text()
 
@@ -760,7 +760,11 @@ def test_transposition_tab_unified_layout(creator_window, qapp):
     assert hasattr(creator_window, "btn_global_transpos_scan")
     assert hasattr(creator_window, "btn_show_unadded")
     assert hasattr(creator_window, "btn_recheck_unadded")
-    assert creator_window.btn_show_unadded.text() == "🔄"
+    assert hasattr(creator_window, "btn_transpos_settings")
+    assert hasattr(creator_window, "transpos_settings_popover")
+    assert hasattr(creator_window, "transpos_view_stack")
+    assert creator_window.btn_show_unadded.text() in ("Gespeichert", "Saved")
+    assert not creator_window.btn_show_unadded.icon().isNull()
     tooltip = creator_window.btn_show_unadded.toolTip()
     assert "Nicht übernommene Züge anzeigen" in tooltip or "Show Unadded Moves" in tooltip
 
@@ -2178,7 +2182,7 @@ def test_hole_recommendation_settings_dialog(creator_window, qapp):
 
 
 def test_suggest_hole_level_and_cell_creation(creator_window, qapp):
-    """Test automatic level recommendations and level cell generation with ⭐ marker."""
+    """Test automatic level recommendations and level cell generation with ★ marker."""
     data_high_pop = {
         "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
         "popularity": 5.0,
@@ -2204,7 +2208,7 @@ def test_suggest_hole_level_and_cell_creation(creator_window, qapp):
     cell = creator_window._create_hole_level_cell(data_high_pop)
     assert cell is not None
     buttons = cell.findChildren(QPushButton)
-    assert any("⭐" in b.text() for b in buttons)
+    assert any(f"★ + L{lvl}" in b.text() for b in buttons)
 
 
 def test_add_unanalyzed_move_to_level_action(creator_window, qapp):

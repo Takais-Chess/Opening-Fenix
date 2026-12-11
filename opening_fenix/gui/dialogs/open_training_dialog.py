@@ -162,7 +162,7 @@ class OpenTrainingSetupDialog(QDialog):
         layout.addWidget(self.combo_level)
 
         # 3. Variation Selection
-        lbl_var = QLabel(tr_ui("open_training.lbl_variation", "Variation:"))
+        lbl_var = QLabel(tr_ui("open_training.lbl_variation", "Variante:"))
         lbl_var.setStyleSheet("font-weight: bold;")
         layout.addWidget(lbl_var)
 
@@ -287,7 +287,7 @@ class OpenTrainingSetupDialog(QDialog):
         self.combo_variation.blockSignals(True)
         self.combo_variation.clear()
 
-        self.combo_variation.addItem(tr_ui("open_training.all_variations", "Alle Variationen"), None)
+        self.combo_variation.addItem(tr_ui("open_training.all_variations", "Alle Varianten"), None)
 
         target_lang = self._get_target_variation_language()
         active_repo = getattr(self.repertoire_manager, "active_repertoire_name", None)

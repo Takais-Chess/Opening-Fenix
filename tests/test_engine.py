@@ -368,3 +368,240 @@ def test_release_engine_interrupts_and_closes(mock_engine_thread):
     assert mock_engine_thread.engine is None
     mock_analysis.stop.assert_called_once()
     mock_engine.quit.assert_called_once()
+
+
+def test_should_reset_game_smart_heuristics():
+    start_board = chess.Board()
+    e4_board = chess.Board()
+    e4_board.push_san("e4")
+
+    # Same position -> keep warm TT
+    assert EngineThread._should_reset_game(e4_board, e4_board.copy(), 0, 0) is False
+    # 1-ply forward/back even with high hashfull -> keep warm TT
+    assert EngineThread._should_reset_game(start_board, e4_board, 5, 980) is False
+    assert EngineThread._should_reset_game(e4_board, start_board, 5, 980) is False
+
+    # Unrelated jump -> reset
+    endgame_board = chess.Board("8/5pk1/6p1/8/3R4/8/5PPP/6K1 w - - 0 40")
+    assert EngineThread._should_reset_game(start_board, endgame_board, 1, 100) is True
+
+    # >= 24 searches -> reset to avoid 32-search generation8 wraparound
+    assert EngineThread._should_reset_game(start_board, e4_board, 24, 100, max_searches=24) is True
+
+    # Non-direct (3-ply) move with saturated TT -> reset
+    three_ply = chess.Board()
+    for mv in ("e4", "e5", "Nf3"):
+        three_ply.push_san(mv)
+    assert EngineThread._should_reset_game(start_board, three_ply, 5, 960) is True
+    assert EngineThread._should_reset_game(start_board, three_ply, 5, 500) is False
+
+
+def test_run_passes_new_game_token_on_reset_game_state_and_unrelated_jump(mock_engine_thread):
+    b1 = chess.Board()
+    b2 = chess.Board()
+    b2.push_san("e4")
+    b3 = chess.Board("8/5pk1/6p1/8/3R4/8/5PPP/6K1 w - - 0 40")
+    b4 = b3.copy()
+    b4.push_san("Rd7")
+
+    mock_engine_thread.running = True
+    mock_engine_thread.is_active = True
+    mock_engine_thread._target_fen = b1.fen()
+    mock_engine_thread.board = b1.copy()
+
+    mock_engine = MagicMock()
+    mock_engine.options = {"Threads": True, "Hash": True}
+    mock_engine_thread.engine = mock_engine
+    mock_engine_thread.analysis_finished_signal = MagicMock()
+
+    seen_games = []
+
+    def fake_analysis(board, limit, multipv=1, info=None, game=None):
+        seen_games.append(game)
+        step = len(seen_games)
+        if step == 1:
+            mock_engine_thread.set_position(b2.fen())
+        elif step == 2:
+            mock_engine_thread.set_position(b3.fen())
+        elif step == 3:
+            mock_engine_thread.reset_game_state()
+            mock_engine_thread.set_position(b4.fen())
+        elif step == 4:
+            mock_engine_thread.running = False
+        cm = MagicMock()
+        cm.__enter__.return_value = [
+            {"multipv": 1, "depth": 10, "score": chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE), "pv": []}
+        ]
+        return cm
+
+    mock_engine.analysis.side_effect = fake_analysis
+
+    with patch.object(mock_engine_thread, "start_engine"), patch.object(mock_engine_thread, "stop_engine"):
+        mock_engine_thread.run()
+
+    assert len(seen_games) == 4
+    # b1 -> b2 (1-ply): same game token
+    assert seen_games[0] is seen_games[1]
+    # b2 -> b3 (unrelated endgame jump): new game token
+    assert seen_games[2] is not seen_games[1]
+    # b3 -> b4 after reset_game_state(): new game token
+    assert seen_games[3] is not seen_games[2]
+
+
+def test_set_position_force_restart_same_fen(mock_engine_thread):
+    fen = chess.Board().fen()
+    mock_engine_thread.running = True
+    mock_engine_thread.is_active = True
+    mock_engine_thread._target_fen = fen
+    mock_engine_thread.board = chess.Board(fen)
+
+    mock_engine = MagicMock()
+    mock_engine.options = {"Threads": True}
+    mock_engine_thread.engine = mock_engine
+    mock_engine_thread.analysis_finished_signal = MagicMock()
+
+    calls = 0
+
+    def fake_analysis(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            mock_engine_thread.set_position(fen, force_restart=True)
+        elif calls == 2:
+            mock_engine_thread.running = False
+        cm = MagicMock()
+        cm.__enter__.return_value = [
+            {"multipv": 1, "depth": 10, "score": chess.engine.PovScore(chess.engine.Cp(10), chess.WHITE), "pv": []}
+        ]
+        return cm
+
+    mock_engine.analysis.side_effect = fake_analysis
+
+    with patch.object(mock_engine_thread, "start_engine"), patch.object(mock_engine_thread, "stop_engine"):
+        mock_engine_thread.run()
+
+    assert calls == 2
+
+
+def test_idle_ram_release_after_finishing_target_depth_without_reanalyzing(mock_engine_thread):
+    b1 = chess.Board()
+    b2 = chess.Board()
+    b2.push_san("e4")
+
+    mock_engine_thread.running = True
+    mock_engine_thread.is_active = True
+    mock_engine_thread._target_fen = b1.fen()
+    mock_engine_thread.board = b1.copy()
+    mock_engine_thread._finished_idle_shutdown_seconds = 0.02
+    mock_engine_thread.analysis_finished_signal = MagicMock()
+
+    eng1 = MagicMock()
+    eng1.options = {"Threads": True}
+    eng2 = MagicMock()
+    eng2.options = {"Threads": True}
+    mock_engine_thread.engine = eng1
+
+    def make_cm():
+        cm = MagicMock()
+        cm.__enter__.return_value = [
+            {"multipv": 1, "depth": 10, "score": chess.engine.PovScore(chess.engine.Cp(15), chess.WHITE), "pv": []}
+        ]
+        return cm
+
+    eng1.analysis.side_effect = lambda *a, **kw: make_cm()
+
+    def eng2_analysis(*a, **kw):
+        mock_engine_thread.running = False
+        return make_cm()
+
+    eng2.analysis.side_effect = eng2_analysis
+
+    def fake_start():
+        if mock_engine_thread.engine is None:
+            mock_engine_thread.engine = eng2
+
+    import threading
+
+    def driver():
+        deadline = time.time() + 2.0
+        while eng1.quit.call_count == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        assert eng1.analysis.call_count == 1
+        assert mock_engine_thread.is_active is True
+        mock_engine_thread.set_position(b2.fen())
+
+    t = threading.Thread(target=driver, daemon=True)
+    t.start()
+    with patch.object(mock_engine_thread, "start_engine", side_effect=fake_start), patch.object(mock_engine_thread, "stop_engine"):
+        mock_engine_thread.run()
+    t.join(timeout=2.0)
+
+    assert eng1.analysis.call_count == 1
+    eng1.quit.assert_called_once()
+    assert eng2.analysis.call_count == 1
+
+
+def test_background_mode_releases_idle_engine_quickly(mock_engine_thread):
+    b1 = chess.Board()
+    mock_engine_thread.running = True
+    mock_engine_thread.is_active = True
+    mock_engine_thread._target_fen = b1.fen()
+    mock_engine_thread.board = b1.copy()
+    mock_engine_thread._finished_idle_shutdown_seconds = 999.0
+    mock_engine_thread.analysis_finished_signal = MagicMock()
+
+    mock_engine = MagicMock()
+    mock_engine.options = {"Threads": True}
+    mock_engine_thread.engine = mock_engine
+
+    def fake_analysis(*a, **kw):
+        cm = MagicMock()
+        cm.__enter__.return_value = [
+            {"multipv": 1, "depth": 10, "score": chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE), "pv": []}
+        ]
+        return cm
+
+    mock_engine.analysis.side_effect = fake_analysis
+
+    import threading
+
+    def driver():
+        deadline = time.time() + 2.0
+        while mock_engine.analysis.call_count == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.02)
+        mock_engine_thread.set_background_mode(True, release_immediately_if_idle=True)
+        while mock_engine.quit.call_count == 0 and time.time() < deadline:
+            time.sleep(0.01)
+        mock_engine_thread.running = False
+        with mock_engine_thread._lock:
+            mock_engine_thread._wake_cond.notify_all()
+
+    t = threading.Thread(target=driver, daemon=True)
+    t.start()
+    with patch.object(mock_engine_thread, "start_engine"), patch.object(mock_engine_thread, "stop_engine"):
+        mock_engine_thread.run()
+    t.join(timeout=2.0)
+
+    mock_engine.quit.assert_called_once()
+    assert mock_engine_thread.engine is None
+
+
+def test_process_info_multipv_depth_jump_does_not_drop_previous_depth(mock_engine_thread):
+    mock_engine_thread._throttle_timer = MagicMock()
+    mock_engine_thread._throttle_timer.hasExpired.return_value = False
+    board = chess.Board()
+
+    with patch.object(mock_engine_thread, "_emit_current_cache") as mock_emit:
+        d21_1 = {"multipv": 1, "depth": 21, "score": chess.engine.PovScore(chess.engine.Cp(25), chess.WHITE), "pv": [chess.Move.from_uci("e2e4")]}
+        d22_1 = {"multipv": 1, "depth": 22, "score": chess.engine.PovScore(chess.engine.Cp(28), chess.WHITE), "pv": [chess.Move.from_uci("e2e4")]}
+        d21_2 = {"multipv": 2, "depth": 21, "score": chess.engine.PovScore(chess.engine.Cp(18), chess.WHITE), "pv": [chess.Move.from_uci("d2d4")]}
+
+        mock_engine_thread.process_info(d21_1, board, actual_multipv=2)
+        mock_engine_thread.process_info(d22_1, board, actual_multipv=2)
+        mock_engine_thread.process_info(d21_2, board, actual_multipv=2)
+
+        assert mock_engine_thread._completed_depth == 21
+        assert len(mock_engine_thread.completed_lines) == 2
+        mock_emit.assert_called_once_with(board)
+

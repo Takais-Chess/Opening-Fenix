@@ -27,7 +27,7 @@ _RE_UL = re.compile(r'^(\s*)([-*+])\s+(.*)$')
 _RE_OL = re.compile(r'^(\s*)(\d+)\.\s+(.*)$')
 
 
-def markdown_to_github_html(md_text: Optional[str]) -> str:
+def markdown_to_github_html(md_text: Optional[str], font_scale: float = 1.0) -> str:
     """
     Converts GitHub-flavored Markdown text into authentic GitHub-styled HTML
     specifically optimized for PyQt6 rich-text rendering widgets.
@@ -46,6 +46,9 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
     if not md_text or not md_text.strip():
         return ""
 
+    def _px(val: int) -> int:
+        return max(1, int(round(val * font_scale)))
+
     lines = md_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
 
     def format_inlines(text: str) -> str:
@@ -54,10 +57,11 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
         def save_inline_code(match):
             code_content = match.group(1)
             escaped = html.escape(code_content)
+            pad_h = 4.5 if font_scale == 1.0 else round(4.5 * font_scale, 1)
             inline_codes.append(
                 f'<span style="background-color: #eff1f3; color: #1f2328; '
                 f'font-family: ui-monospace, SFMono-Regular, Consolas, monospace; '
-                f'font-size: 11px; padding: 2px 4.5px; border-radius: 4px;">{escaped}</span>'
+                f'font-size: {_px(11)}px; padding: {_px(2)}px {pad_h}px; border-radius: {_px(4)}px;">{escaped}</span>'
             )
             return f"@@INLINE_CODE_{len(inline_codes) - 1}@@"
 
@@ -145,8 +149,8 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
         if in_blockquote:
             content = "<br />".join(blockquote_lines)
             output_html.append(
-                f'<div style="border-left: 3px solid #d0d7de; padding: 4px 0 4px 12px; '
-                f'margin: 8px 0; color: #656d76; font-size: 13px;">{content}</div>'
+                f'<div style="border-left: 3px solid #d0d7de; padding: {_px(4)}px 0 {_px(4)}px {_px(12)}px; '
+                f'margin: {_px(8)}px 0; color: #656d76; font-size: {_px(13)}px;">{content}</div>'
             )
             in_blockquote = False
             blockquote_lines = []
@@ -154,7 +158,7 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
     def close_table():
         nonlocal in_table, table_rows
         if in_table:
-            table_html = ['<table style="border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 12px;">']
+            table_html = [f'<table style="border-collapse: collapse; width: 100%; margin: {_px(10)}px 0; font-size: {_px(12)}px;">']
             for row_idx, row in enumerate(table_rows):
                 is_header = (row_idx == 0)
                 bg = '#f6f8fa' if is_header else ('#ffffff' if row_idx % 2 == 1 else '#fcfcfc')
@@ -164,7 +168,7 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
                     tag = 'th' if is_header else 'td'
                     cell_formatted = format_inlines(cell.strip())
                     table_html.append(
-                        f'<{tag} style="border: 1px solid #d0d7de; padding: 6px 10px; '
+                        f'<{tag} style="border: 1px solid #d0d7de; padding: {_px(6)}px {_px(10)}px; '
                         f'font-weight: {weight}; text-align: left; color: #1f2328;">{cell_formatted}</{tag}>'
                     )
                 table_html.append('</tr>')
@@ -186,8 +190,8 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
                 code_text = html.escape("\n".join(current_code_block))
                 output_html.append(
                     f'<pre style="background-color: #f6f8fa; border: 1px solid #d0d7de; '
-                    f'border-radius: 6px; padding: 10px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; '
-                    f'font-size: 11px; line-height: 1.45; margin: 8px 0; color: #1f2328;">{code_text}</pre>'
+                    f'border-radius: {_px(6)}px; padding: {_px(10)}px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; '
+                    f'font-size: {_px(11)}px; line-height: 1.45; margin: {_px(8)}px 0; color: #1f2328;">{code_text}</pre>'
                 )
                 current_code_block = []
                 in_code_block = False
@@ -250,25 +254,25 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
 
             if level == 1:
                 output_html.append(
-                    f'<div style="font-size: 18px; font-weight: 600; color: #1f2328; '
-                    f'margin-top: 14px; margin-bottom: 6px;">{heading_text}</div>'
+                    f'<div style="font-size: {_px(18)}px; font-weight: 600; color: #1f2328; '
+                    f'margin-top: {_px(14)}px; margin-bottom: {_px(6)}px;">{heading_text}</div>'
                     f'<hr style="height: 1px; border: none; background-color: #d0d7de; margin: 2px 0 12px 0;" />'
                 )
             elif level == 2:
                 output_html.append(
-                    f'<div style="font-size: 16px; font-weight: 600; color: #1f2328; '
-                    f'margin-top: 12px; margin-bottom: 6px;">{heading_text}</div>'
+                    f'<div style="font-size: {_px(16)}px; font-weight: 600; color: #1f2328; '
+                    f'margin-top: {_px(12)}px; margin-bottom: {_px(6)}px;">{heading_text}</div>'
                     f'<hr style="height: 1px; border: none; background-color: #d0d7de; margin: 2px 0 12px 0;" />'
                 )
             elif level == 3:
                 output_html.append(
-                    f'<div style="font-size: 14px; font-weight: 600; color: #1f2328; '
-                    f'margin-top: 12px; margin-bottom: 6px;">{heading_text}</div>'
+                    f'<div style="font-size: {_px(14)}px; font-weight: 600; color: #1f2328; '
+                    f'margin-top: {_px(12)}px; margin-bottom: {_px(6)}px;">{heading_text}</div>'
                 )
             else:
                 output_html.append(
-                    f'<div style="font-size: 13px; font-weight: 600; color: #1f2328; '
-                    f'margin-top: 10px; margin-bottom: 4px;">{heading_text}</div>'
+                    f'<div style="font-size: {_px(13)}px; font-weight: 600; color: #1f2328; '
+                    f'margin-top: {_px(10)}px; margin-bottom: {_px(4)}px;">{heading_text}</div>'
                 )
             i += 1
             continue
@@ -288,12 +292,12 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
 
             if not list_stack:
                 list_stack.append((current_type, indent_level))
-                output_html.append(f'<{current_type} style="margin-top: 4px; margin-bottom: 8px; padding-left: 18px;">')
+                output_html.append(f'<{current_type} style="margin-top: {_px(4)}px; margin-bottom: {_px(8)}px; padding-left: {_px(18)}px;">')
             else:
                 top_type, top_indent = list_stack[-1]
                 if indent_level > top_indent:
                     list_stack.append((current_type, indent_level))
-                    output_html.append(f'<{current_type} style="margin-top: 2px; margin-bottom: 4px; padding-left: 18px;">')
+                    output_html.append(f'<{current_type} style="margin-top: {_px(2)}px; margin-bottom: {_px(4)}px; padding-left: {_px(18)}px;">')
                 elif indent_level < top_indent:
                     while list_stack and list_stack[-1][1] > indent_level:
                         ltype, _ = list_stack.pop()
@@ -303,12 +307,12 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
                         output_html.append(f"</{ltype}>")
                     if not list_stack or list_stack[-1][0] != current_type:
                         list_stack.append((current_type, indent_level))
-                        output_html.append(f'<{current_type} style="margin-top: 2px; margin-bottom: 4px; padding-left: 18px;">')
+                        output_html.append(f'<{current_type} style="margin-top: {_px(2)}px; margin-bottom: {_px(4)}px; padding-left: {_px(18)}px;">')
                 elif top_type != current_type:
                     ltype, _ = list_stack.pop()
                     output_html.append(f"</{ltype}>")
                     list_stack.append((current_type, indent_level))
-                    output_html.append(f'<{current_type} style="margin-top: 4px; margin-bottom: 8px; padding-left: 18px;">')
+                    output_html.append(f'<{current_type} style="margin-top: {_px(4)}px; margin-bottom: {_px(8)}px; padding-left: {_px(18)}px;">')
 
             task_box = ""
             if item_text.startswith("[ ] "):
@@ -320,14 +324,14 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
 
             formatted_item = format_inlines(item_text)
             output_html.append(
-                f'<li style="margin-bottom: 6px; line-height: 1.5; color: #1f2328; font-size: 13px;">{task_box}{formatted_item}</li>'
+                f'<li style="margin-bottom: {_px(6)}px; line-height: 1.5; color: #1f2328; font-size: {_px(13)}px;">{task_box}{formatted_item}</li>'
             )
             i += 1
             continue
         elif list_stack:
             if line.startswith("   ") or line.startswith("\t"):
                 formatted_cont = format_inlines(line.strip())
-                output_html.append(f'<div style="margin-left: 18px; line-height: 1.5; color: #1f2328; font-size: 13px;">{formatted_cont}</div>')
+                output_html.append(f'<div style="margin-left: {_px(18)}px; line-height: 1.5; color: #1f2328; font-size: {_px(13)}px;">{formatted_cont}</div>')
                 i += 1
                 continue
             else:
@@ -346,7 +350,7 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
         close_blockquote()
         close_table()
         p_text = format_inlines(line.strip())
-        output_html.append(f'<p style="margin: 6px 0; line-height: 1.5; color: #1f2328; font-size: 13px;">{p_text}</p>')
+        output_html.append(f'<p style="margin: {_px(6)}px 0; line-height: 1.5; color: #1f2328; font-size: {_px(13)}px;">{p_text}</p>')
         i += 1
 
     close_all_lists()
@@ -357,7 +361,7 @@ def markdown_to_github_html(md_text: Optional[str]) -> str:
     return f"""<!DOCTYPE html>
 <html>
 <head><meta charset="utf-8"></head>
-<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; font-size: 13px; color: #1f2328; background-color: #ffffff; margin: 10px;">
+<body style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif; font-size: {_px(13)}px; color: #1f2328; background-color: #ffffff; margin: {_px(10)}px;">
 {body_content}
 </body>
 </html>"""

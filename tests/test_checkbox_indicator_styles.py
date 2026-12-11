@@ -280,3 +280,34 @@ def test_main_window_notation_reveal_move_soft_highlight():
     assert f"color:{COLORS['brown_text']}" in html
     assert f"background-color: {COLORS['burnt_orange']}" not in html
     assert "color: white" not in html
+
+
+def test_main_window_notation_reveal_move_without_highlight_in_learn_mode():
+    from opening_fenix.gui.main_window import MainWindow
+
+    captured = {}
+    dummy = SimpleNamespace(
+        repertoire_manager=SimpleNamespace(
+            get_repertoire_start_move=lambda: 1,
+            repo_session=None,
+        ),
+        training_manager=SimpleNamespace(get_setting=lambda _key: "en"),
+        get_effective_comment_language=lambda: "en",
+        txt_notation=SimpleNamespace(
+            clear=lambda: None,
+            setHtml=lambda html: captured.setdefault("html", html),
+        ),
+        _scroll_notation_to_bottom=lambda: None,
+    )
+    hist = [
+        {"san": "e4", "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"},
+        {"san": "h5", "fen": "rnbqkbnr/ppppppp1/8/7p/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"},
+    ]
+
+    MainWindow.update_notation_display(dummy, temp_hist=hist, reveal_move=True, highlight_last=False)
+
+    html = captured["html"]
+    assert ">h5<" in html
+    assert f"background-color: {COLORS['selection_soft_hover_bg']}" not in html
+    assert f"color: {COLORS['selection_soft_text']}" not in html
+    assert f"color:{COLORS['brown_text']}" in html

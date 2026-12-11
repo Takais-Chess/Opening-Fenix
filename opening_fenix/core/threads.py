@@ -8,7 +8,13 @@ from opening_fenix.core.services.lichess_service import run_lichess_import_and_c
 from opening_fenix.core.services.import_service import import_pgn_to_db, import_pgn_drawings_only
 from opening_fenix.core.services.hole_finder_service import run_hole_finder_task
 from opening_fenix.core.services.repertoire_mistake_service import audit_repertoire_mistakes
-from opening_fenix.core.utils import get_configured_engine_hash
+from opening_fenix.core.utils import (
+    get_configured_engine_hash,
+    clamp_engine_hash_to_available_ram,
+    AUX_INSTANT_MULTIPV_MAX_HASH_MB,
+    AUX_PATH_QUALITY_MAX_HASH_MB,
+)
+from opening_fenix.core.engine import disable_engine_power_throttling
 from opening_fenix.core.logger import logger
 
 
@@ -682,7 +688,10 @@ class InstantMultiPVThread(QThread):
             if "Threads" in engine.options:
                 eng_cfg["Threads"] = self.threads_count
             if "Hash" in engine.options:
-                eng_cfg["Hash"] = self.hash_size if self.hash_size is not None else get_configured_engine_hash()
+                resolved_hash = clamp_engine_hash_to_available_ram(
+                    self.hash_size if self.hash_size is not None else get_configured_engine_hash()
+                )
+                eng_cfg["Hash"] = min(resolved_hash, AUX_INSTANT_MULTIPV_MAX_HASH_MB)
             if eng_cfg:
                 engine.configure(eng_cfg)
 
@@ -833,11 +842,15 @@ class PathQualityEvalThread(QThread):
             engine = chess.engine.SimpleEngine.popen_uci(
                 self.engine_path, creationflags=creationflags
             )
+            disable_engine_power_throttling(engine)
             eng_cfg = {}
             if "Threads" in engine.options:
                 eng_cfg["Threads"] = self.threads_count
             if "Hash" in engine.options:
-                eng_cfg["Hash"] = self.hash_size if self.hash_size is not None else get_configured_engine_hash()
+                resolved_hash = clamp_engine_hash_to_available_ram(
+                    self.hash_size if self.hash_size is not None else get_configured_engine_hash()
+                )
+                eng_cfg["Hash"] = min(resolved_hash, AUX_PATH_QUALITY_MAX_HASH_MB)
             if eng_cfg:
                 engine.configure(eng_cfg)
 
@@ -1015,7 +1028,7 @@ class RepertoireMistakeScanThread(QThread):
     mistake_found_signal = pyqtSignal(dict)
     finished_signal = pyqtSignal(bool, str, list)
 
-    def __init__(self, repo_name: str, depth: int, threads: int, engine_path: str, hash_size: int = 256, threshold_pawns: float = 0.5, parent=None):
+    def __init__(self, repo_name: str, depth: int, threads: int, engine_path: str, hash_size: Optional[int] = None, threshold_pawns: float = 0.5, parent=None):
         super().__init__(parent)
         self.repo_name = repo_name
         self.depth = depth

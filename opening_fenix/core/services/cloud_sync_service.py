@@ -63,6 +63,7 @@ PORTABLE_CONFIG_KEYS = (
     "spellcheck_enabled",
     "lichess_delay",
     "auto_check_updates",
+    "stockfish_auto_check_updates",
     "show_coordinates",
     "show_legal_moves",
     "lockout_enabled",

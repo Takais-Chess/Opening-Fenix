@@ -10,7 +10,8 @@ from typing import Optional, Callable, Dict, Any, List
 from sqlalchemy.orm import Session
 from opening_fenix.core.models import Position, Move, RepertoireMove, RepertoireLevel, LichessData, Metadata
 from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
-from opening_fenix.core.utils import get_repertoire_db_path, CASTLING_ALT, CASTLING_SANS, get_configured_engine_hash
+from opening_fenix.core.utils import get_repertoire_db_path, CASTLING_ALT, CASTLING_SANS, get_configured_engine_hash, clamp_engine_hash_to_available_ram
+from opening_fenix.core.engine import disable_engine_power_throttling
 from opening_fenix.core.services.engine_cache_service import EngineCacheService
 from opening_fenix.core.logger import logger
 
@@ -513,11 +514,14 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                 if active_engine is None:
                     try:
                         active_engine = chess.engine.SimpleEngine.popen_uci(engine_path, creationflags=creationflags)
+                        disable_engine_power_throttling(active_engine)
                         eng_cfg = {}
                         if "Threads" in active_engine.options:
                             eng_cfg["Threads"] = threads_count
                         if "Hash" in active_engine.options:
-                            eng_cfg["Hash"] = hash_size if hash_size is not None else get_configured_engine_hash()
+                            eng_cfg["Hash"] = clamp_engine_hash_to_available_ram(
+                                hash_size if hash_size is not None else get_configured_engine_hash()
+                            )
                         if eng_cfg:
                             active_engine.configure(eng_cfg)
                     except Exception as e:
@@ -1475,13 +1479,16 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                 active_engine = chess.engine.SimpleEngine.popen_uci(
                     engine_path, creationflags=creationflags
                 )
+                disable_engine_power_throttling(active_engine)
                 # Reserve 1 CPU thread for the OS / UI so the PC stays responsive.
                 scan_threads = max(1, int(threads_count) - 1)
                 eng_cfg = {}
                 if "Threads" in active_engine.options:
                     eng_cfg["Threads"] = scan_threads
                 if "Hash" in active_engine.options:
-                    eng_cfg["Hash"] = hash_size if hash_size is not None else get_configured_engine_hash()
+                    eng_cfg["Hash"] = clamp_engine_hash_to_available_ram(
+                        hash_size if hash_size is not None else get_configured_engine_hash()
+                    )
                 if eng_cfg:
                     active_engine.configure(eng_cfg)
                 own_engine = True

@@ -38,7 +38,7 @@ from sqlalchemy.orm import joinedload
 from opening_fenix.core.models import DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel, Metadata, LichessData, MovePriority
 from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
 from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
-from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain
+from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain, get_default_engine_hash, resolve_engine_hash, migrate_legacy_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
 from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
 
 from opening_fenix.core.services.maintenance_service import list_all_repertoires
@@ -54,7 +54,7 @@ from opening_fenix.core.logger import logger
 from opening_fenix.core.version import APP_VERSION
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, bring_window_to_front
+from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, bring_window_to_front
 from opening_fenix.gui.widgets.title_bar import CustomTitleBar
 from opening_fenix.gui.scaling import scale, scaler, get_available_geometry
 from opening_fenix.core.translation import tr_ui
@@ -613,6 +613,102 @@ class CreatorBackend:
             
         return checked_count, total_count
 
+    def is_position_reviewed_in_session(self, fen: str, session_start) -> Optional[bool]:
+        """Returns True if the given FEN was reviewed in the current session, False if not, or None if not in DB."""
+        if not self.session or not fen or not session_start:
+            return None
+        clean_fen = " ".join(fen.strip().split()[:4])
+        row = (
+            self.session.query(Position.last_overhaul_review)
+            .filter(Position.fen.op('GLOB')(clean_fen + "*"))
+            .first()
+        )
+        if not row:
+            return None
+        last_rev = row[0]
+        return bool(last_rev is not None and last_rev >= session_start)
+
+    def get_overhaul_variation_breakdown(self, level=None, variation_filter=None, session_start=None, lang=None):
+        """Returns per-variation (or per-subvariation) review progress in a single DB pass."""
+        if not self.session:
+            return []
+        if level is None:
+            level = 99
+
+        total_ids = self._get_reachable_position_ids(level, variation_filter)
+        if not total_ids:
+            return []
+
+        if session_start:
+            reviewed_ids = {
+                r[0]
+                for r in self.session.query(Position.id)
+                .filter(Position.last_overhaul_review >= session_start)
+                .all()
+            }
+        else:
+            reviewed_ids = set()
+
+        from opening_fenix.core.utils import parse_variation_name
+
+        def _loc(raw):
+            if not raw:
+                return ""
+            try:
+                return parse_variation_name(raw, lang=lang) or ""
+            except Exception:
+                return str(raw)
+
+        # Decide whether to group by V1 (when All Variations) or V2 (when a single V1 is selected)
+        parent_v1 = None
+        if isinstance(variation_filter, (tuple, list)) and len(variation_filter) >= 2:
+            if variation_filter[0] and not variation_filter[1]:
+                parent_v1 = variation_filter[0]
+            elif variation_filter[0] and variation_filter[1]:
+                # Already drilled down to a specific V2 leaf; no sub-breakdown needed
+                return []
+
+        rows = (
+            self.session.query(
+                Position.id,
+                Position.variation_1,
+                Position.cached_v1,
+                Position.variation_2,
+                Position.cached_v2,
+            )
+            .filter(Position.id.in_(total_ids))
+            .all()
+        )
+
+        counts = {}
+        for pid, v1, cv1, v2, cv2 in rows:
+            if parent_v1:
+                key_name = _loc(v2 or cv2).strip()
+                if not key_name:
+                    continue
+                filt = (parent_v1, key_name)
+            else:
+                key_name = _loc(v1 or cv1).strip()
+                if not key_name:
+                    continue
+                filt = (key_name, None)
+
+            entry = counts.get(key_name)
+            if entry is None:
+                entry = {"name": key_name, "filter": filt, "checked": 0, "total": 0}
+                counts[key_name] = entry
+            entry["total"] += 1
+            if pid in reviewed_ids:
+                entry["checked"] += 1
+
+        if not counts:
+            return []
+
+        result = list(counts.values())
+        # Incomplete variations first (most remaining first), then completed sorted naturally
+        result.sort(key=lambda e: (e["checked"] >= e["total"], -(e["total"] - e["checked"]), natural_sort_key(e["name"])))
+        return result
+
     def get_overhaul_session_start(self):
         """Loads the overhaul session start time from metadata."""
         val = self.get_meta("overhaul_session_start")
@@ -806,6 +902,14 @@ class CreatorBackend:
 
 
 
+    def get_hole_exemption_count(self) -> int:
+        if not self.session:
+            return 0
+        try:
+            return int(self.session.query(Position).filter(Position.is_hole_exempt == True).count())
+        except Exception:
+            return 0
+
     def reset_hole_exemptions(self):
         if not self.session: return 0
         count = self.session.query(Position).filter(Position.is_hole_exempt == True).count()
@@ -916,32 +1020,34 @@ class CreatorBackend:
         )
 
         cache_service = EngineCacheService()
+        try:
+            if is_exhaustive:
+                current_depth = (pos.analysis_depth or 0) if pos else 0
+                if pos and depth >= current_depth:
+                    pos.good_moves = json.dumps(list(dict.fromkeys(good_moves)))
+                    pos.analysis_depth = depth
+                    if best_score_white_cp is not None:
+                        pos.engine_eval = best_score_white_cp
+                    self.session.commit()
+                    self.clear_cache(graph_changed=False)
 
-        if is_exhaustive:
-            current_depth = (pos.analysis_depth or 0) if pos else 0
-            if pos and depth >= current_depth:
-                pos.good_moves = json.dumps(list(dict.fromkeys(good_moves)))
-                pos.analysis_depth = depth
-                if best_score_white_cp is not None:
+                cache_service.set_alternate_moves(fen, depth, good_moves, is_exhaustive=True, best_uci=best_uci)
+                if best_uci:
+                    cache_service.set_best_move(fen, depth, best_uci)
+                return True
+            else:
+                # NON-EXHAUSTIVE:
+                # Do NOT change good_moves, and do NOT change analysis_depth!
+                if pos and best_score_white_cp is not None and pos.engine_eval != best_score_white_cp:
                     pos.engine_eval = best_score_white_cp
-                self.session.commit()
-                self.clear_cache(graph_changed=False)
+                    self.session.commit()
+                    self.clear_cache(graph_changed=False)
 
-            cache_service.set_alternate_moves(fen, depth, good_moves, is_exhaustive=True, best_uci=best_uci)
-            if best_uci:
-                cache_service.set_best_move(fen, depth, best_uci)
-            return True
-        else:
-            # NON-EXHAUSTIVE:
-            # Do NOT change good_moves, and do NOT change analysis_depth!
-            if pos and best_score_white_cp is not None and pos.engine_eval != best_score_white_cp:
-                pos.engine_eval = best_score_white_cp
-                self.session.commit()
-                self.clear_cache(graph_changed=False)
-
-            if best_uci:
-                cache_service.set_best_move(fen, depth, best_uci)
-            return False
+                if best_uci:
+                    cache_service.set_best_move(fen, depth, best_uci)
+                return False
+        finally:
+            cache_service.close()
 
     def get_candidate_moves(self, fen):
         if not self.session: return []
@@ -3803,12 +3909,13 @@ class AutoShrinkPillButton(QPushButton):
         self.setFont(f)
 
     def _chrome_width(self) -> int:
+        icon_extra = (self.iconSize().width() + scale(8)) if not self.icon().isNull() else 0
         txt = self.text()
         if not txt:
-            return scale(24)
+            return scale(24) + icon_extra
         sup_w = super().sizeHint().width()
         cur_w = self._measure_text_width(txt, self._current_size)
-        return max(scale(24), sup_w - cur_w)
+        return max(scale(26) + icon_extra, sup_w - cur_w)
 
     def minimumSizeHint(self):
         return QSize(self._measure_text_width(self.text(), self._min_size) + self._chrome_width(), scale(28))
@@ -3908,6 +4015,28 @@ class CommentTranslationThread(QThread):
             self.finished_signal.emit(self.text, False)
 
 
+class _ClickableAuditFrame(QFrame):
+    """Clickable glass card/row frame that emits `clicked` when not intercepted by an interactive child."""
+    clicked = pyqtSignal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            child = self.childAt(event.position().toPoint())
+            w = child
+            while w is not None and w is not self:
+                if isinstance(w, (QPushButton, QComboBox, QCheckBox)):
+                    super().mouseReleaseEvent(event)
+                    return
+                w = w.parentWidget()
+            if self.rect().contains(event.position().toPoint()):
+                self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
 class CreatorWindow(QMainWindow):
     closed = pyqtSignal()
 
@@ -3996,6 +4125,18 @@ class CreatorWindow(QMainWindow):
                 self.config = {}
         else:
             self.config = {}
+
+        if migrate_legacy_engine_hash(self.config):
+            self.save_config()
+
+        self._app_state_connected = False
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.applicationStateChanged.connect(self._on_application_state_changed)
+                self._app_state_connected = True
+            except Exception:
+                pass
 
         from opening_fenix.gui.widgets.board_widget import normalize_text_encoding
         for k in ["theme", "highlight_color"]:
@@ -4210,6 +4351,8 @@ class CreatorWindow(QMainWindow):
             if not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
                 from opening_fenix.core.services.update_service import start_session_update_check
                 start_session_update_check(self, self.on_update_found)
+                from opening_fenix.core.services.stockfish_update_service import start_session_stockfish_update_check
+                start_session_stockfish_update_check(self, self.on_stockfish_update_found)
         except Exception as e:
             logger.warning(f"CreatorWindow error starting background workers: {e}")
 
@@ -4232,6 +4375,26 @@ class CreatorWindow(QMainWindow):
             return
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
         UpdateDialog(release_info, self).exec()
+
+    def on_stockfish_update_found(self, release_info: dict):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication
+        if (
+            sip.isdeleted(self)
+            or getattr(self, "_is_closing", False)
+            or not self.isVisible()
+            or self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
+        ):
+            return
+        tour = getattr(self, "creator_tour", None)
+        if QApplication.activeModalWidget() is not None or (tour and not sip.isdeleted(tour) and tour.isVisible()):
+            QTimer.singleShot(1000, lambda info=release_info: self.on_stockfish_update_found(info))
+            return
+        from opening_fenix.core.services.stockfish_update_service import consume_session_stockfish_update_prompt
+        if not consume_session_stockfish_update_prompt():
+            return
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+        StockfishUpdateDialog(release_info, self).exec()
 
     def get_setting(self, key, default=None):
         if self.training_manager:
@@ -4776,9 +4939,12 @@ class CreatorWindow(QMainWindow):
         self.combo_hash.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.combo_hash.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_hash.addItems(["16", "64", "128", "256", "512", "1024", "2048", "4096"])
-        saved_hash = str(self.config.get("engine_hash", "256"))
+        default_hash = str(get_default_engine_hash())
+        saved_hash = str(resolve_engine_hash(self.config.get("engine_hash")))
         if self.combo_hash.findText(saved_hash) != -1:
             self.combo_hash.setCurrentText(saved_hash)
+        elif self.combo_hash.findText(default_hash) != -1:
+            self.combo_hash.setCurrentText(default_hash)
         else:
             self.combo_hash.setCurrentText("256")
         self.combo_hash.view().setMinimumWidth(scale(75))
@@ -4827,7 +4993,7 @@ class CreatorWindow(QMainWindow):
         h_eng_settings.addWidget(self.combo_lines)
         evl.addLayout(h_eng_settings)
         
-        self.btn_engine_toggle = QPushButton(tr_ui("creator.btn_engine_start", "▶ Analyse Starten"))
+        self.btn_engine_toggle = QPushButton(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
         self.btn_engine_toggle.setCheckable(True)
         self.btn_engine_toggle.setMinimumHeight(scale(35))
         self.btn_engine_toggle.setProperty("class", "GlassPill")
@@ -4901,6 +5067,7 @@ class CreatorWindow(QMainWindow):
                 background-color: rgba(211, 84, 0, 0.15);
                 color: {COLORS['brown_text']};
             }}
+            {get_tooltip_style()}
         """)
         self.table_engine.installEventFilter(self)
         evl.addWidget(self.table_engine)
@@ -4985,6 +5152,7 @@ class CreatorWindow(QMainWindow):
                 background-color: rgba(211, 84, 0, 0.15);
                 color: {COLORS['brown_text']};
             }}
+            {get_tooltip_style()}
         """)
         
         self.table_common_moves.installEventFilter(self)
@@ -5131,6 +5299,10 @@ class CreatorWindow(QMainWindow):
             self.update_hole_variation_combo()
             self.on_hole_mode_change()
             self.update_hole_data_warning()
+            if hasattr(self, "_refresh_hole_hub_level_availability"):
+                self._refresh_hole_hub_level_availability()
+            if hasattr(self, "_refresh_hole_exemption_ui"):
+                self._refresh_hole_exemption_ui()
         if widget == self.tab_kontrolle:
             levels = self.backend.get_repertoire_levels() if self.backend else []
             current_combo_levels = [
@@ -6489,6 +6661,8 @@ class CreatorWindow(QMainWindow):
         if self.overhaul_active and not self.overhaul_paused:
             self.backend.mark_position_reviewed(f)
             self.update_overhaul_progress()
+        elif self.overhaul_active and hasattr(self, "_update_overhaul_current_pos_badge"):
+            self._update_overhaul_current_pos_badge()
 
         d = self.backend.get_position_data(f)
         
@@ -7289,7 +7463,7 @@ class CreatorWindow(QMainWindow):
             if self.engine_thread:
                 self.engine_thread.release_engine()
         else:
-            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse Starten"))
+            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
             self.btn_engine_toggle.setToolTip("")
             self.repolish(self.btn_engine_toggle)
 
@@ -7298,10 +7472,10 @@ class CreatorWindow(QMainWindow):
         # POLISH: Added "..." to indicate it's thinking
     def _on_engine_toggle_toggled(self, checked):
         if checked:
-            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_stop", "⏹ Analyse Stoppen"))
+            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_stop", "⏹ Analyse stoppen"))
             self.btn_engine_toggle.setStyleSheet(f"background-color: {COLORS['error_red']}; color: white; border-radius: 18px;")
         else:
-            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse Starten"))
+            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
             self.btn_engine_toggle.setStyleSheet(f"background-color: {COLORS['success_green']}; color: white; border-radius: 18px;")
         self.toggle_engine(checked)
 
@@ -7314,14 +7488,13 @@ class CreatorWindow(QMainWindow):
             threads = int(self.combo_threads.currentText())
             if self.sender() == self.combo_hash:
                 self.config["engine_hash"] = str(self.combo_hash.currentText())
-            hash_val = int(self.config.get("engine_hash", self.combo_hash.currentText() or 256))
+            hash_val = resolve_engine_hash(self.config.get("engine_hash"))
         except (ValueError, TypeError):
             return
 
         self.config["engine_multipv"] = str(lines)
         self.config["engine_depth"] = str(depth)
         self.config["engine_threads"] = str(threads)
-        self.config["engine_hash"] = str(hash_val)
         self.save_config()
 
         if self.engine_thread and self.engine_thread.isRunning():
@@ -7340,18 +7513,17 @@ class CreatorWindow(QMainWindow):
         if self.engine_thread:
             # SAVE SETTINGS TO CONFIG
             self.config["engine_threads"] = self.combo_threads.currentText()
-            # Hash is now fixed at 256MB to keep UI clean, but we keep it in config
-            self.config["engine_hash"] = self.config.get("engine_hash", "256")
             self.config["engine_depth"] = self.combo_depth.currentText()
             self.config["engine_multipv"] = self.combo_lines.currentText()
             self.save_config()
 
+            hash_val = resolve_engine_hash(self.config.get("engine_hash"))
             self.engine_thread.update_config(
                 int(self.combo_threads.currentText()), 
                 int(self.combo_depth.currentText()), 
                 True, 
                 int(self.combo_lines.currentText()),
-                hash_size=int(self.config["engine_hash"])
+                hash_size=hash_val
             )
             self.engine_thread.toggle_analysis(active)
             if active: 
@@ -7553,7 +7725,7 @@ class CreatorWindow(QMainWindow):
 
         # Reload engine settings from config.json and apply changes to live engine/combos
         old_ep = self.config.get("engine_path", "")
-        old_hash = str(self.config.get("engine_hash", "256"))
+        old_hash = resolve_engine_hash(self.config.get("engine_hash"))
         old_threads = str(self.config.get("engine_threads", ""))
 
         cp = os.path.join(get_user_dir(), "config.json")
@@ -7569,13 +7741,14 @@ class CreatorWindow(QMainWindow):
                 pass
 
         new_ep = self.config.get("engine_path", "")
-        new_hash = str(self.config.get("engine_hash", "256"))
+        new_hash = resolve_engine_hash(self.config.get("engine_hash"))
+        new_hash_str = str(new_hash)
         new_threads = str(self.config.get("engine_threads", ""))
 
         if hasattr(self, "combo_hash") and self.combo_hash:
-            if self.combo_hash.findText(new_hash) != -1 and self.combo_hash.currentText() != new_hash:
+            if self.combo_hash.findText(new_hash_str) != -1 and self.combo_hash.currentText() != new_hash_str:
                 self.combo_hash.blockSignals(True)
-                self.combo_hash.setCurrentText(new_hash)
+                self.combo_hash.setCurrentText(new_hash_str)
                 self.combo_hash.blockSignals(False)
 
         if hasattr(self, "combo_threads") and self.combo_threads and new_threads:
@@ -7600,7 +7773,7 @@ class CreatorWindow(QMainWindow):
                     t_val = int(self.combo_threads.currentText()) if hasattr(self, "combo_threads") else int(new_threads or 4)
                     d_val = int(self.combo_depth.currentText()) if hasattr(self, "combo_depth") else 20
                     l_val = int(self.combo_lines.currentText()) if hasattr(self, "combo_lines") else 3
-                    h_val = int(new_hash)
+                    h_val = new_hash
                     self.engine_thread.update_config(
                         threads=t_val,
                         depth=d_val,
@@ -8203,6 +8376,10 @@ class CreatorWindow(QMainWindow):
             self._fen_index_thread = None
         
         if not repo_name:
+            if getattr(self, "engine_thread", None):
+                self.engine_thread.reset_game_state()
+                if not (hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked()):
+                    self.engine_thread.release_engine()
             self.active_repo_name = None
             self.backend.close()
             self.backend.active_repo_name = None
@@ -8231,6 +8408,8 @@ class CreatorWindow(QMainWindow):
             )
             self.load_repertoire(None)
             return
+        if getattr(self, "engine_thread", None):
+            self.engine_thread.reset_game_state()
         self._load_saved_elo_or_autoselect()
         if hasattr(self, 'btn_load_repo') and self.btn_load_repo:
             self.btn_load_repo.update_repo(repo_name)
@@ -8328,12 +8507,27 @@ class CreatorWindow(QMainWindow):
             for sound in self.sounds.values():
                 sound.setVolume(gain)
 
+    def _sync_engine_background_state(self, immediate_if_idle: bool = False):
+        if not getattr(self, "engine_thread", None):
+            return
+        app = QApplication.instance()
+        app_inactive = app is not None and app.applicationState() != Qt.ApplicationState.ApplicationActive
+        minimized_or_hidden = bool(self.isMinimized() or not self.isVisible())
+        is_bg = bool(app_inactive or minimized_or_hidden)
+        self.engine_thread.set_background_mode(
+            is_bg,
+            release_immediately_if_idle=bool((immediate_if_idle or minimized_or_hidden) and is_bg),
+        )
+
+    def _on_application_state_changed(self, state):
+        self._sync_engine_background_state(immediate_if_idle=False)
+
     def init_engine(self):
         ep = self.config.get("engine_path", "")
         if ep and os.path.exists(ep):
             threads = int(self.combo_threads.currentText())
             depth = int(self.combo_depth.currentText())
-            hash_size = int(self.config.get("engine_hash", "256"))
+            hash_size = resolve_engine_hash(self.config.get("engine_hash"))
             multipv = int(self.combo_lines.currentText())
             
             self.engine_thread = EngineThread(ep, threads=threads, depth=depth, hash_size=hash_size, multipv=multipv)
@@ -8341,9 +8535,11 @@ class CreatorWindow(QMainWindow):
             self.engine_thread.db_update_signal.connect(self.on_db_update)
             self.engine_thread.analysis_finished_signal.connect(self.on_engine_analysis_finished)
             self.engine_thread.start()
+            self._sync_engine_background_state(immediate_if_idle=False)
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._sync_engine_background_state(immediate_if_idle=False)
         if hasattr(self, 'custom_title_bar') and self.custom_title_bar:
             self.custom_title_bar.update_maximize_button()
         # Synchronously adjust board to match current window size BEFORE painting
@@ -8364,6 +8560,10 @@ class CreatorWindow(QMainWindow):
         self._auto_size_board = True
         self.trigger_board_adjust()
 
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self._sync_engine_background_state(immediate_if_idle=True)
+
     def changeEvent(self, event):
         super().changeEvent(event)
         if event.type() == QEvent.Type.WindowStateChange:
@@ -8371,6 +8571,7 @@ class CreatorWindow(QMainWindow):
                 self.custom_title_bar.update_maximize_button()
             self._auto_size_board = True
             self.trigger_board_adjust()
+            self._sync_engine_background_state(immediate_if_idle=self.isMinimized())
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -8472,6 +8673,11 @@ class CreatorWindow(QMainWindow):
         ):
             return False
 
+        if etype == QEvent.Type.Resize and obj is getattr(self, "card_hole_main", None):
+            if hasattr(self, "_update_hole_responsive_layout"):
+                self._update_hole_responsive_layout()
+            return False
+
         if etype == QEvent.Type.MouseButtonDblClick and hasattr(self, 'main_splitter') and self.main_splitter:
             try:
                 handle = self.main_splitter.handle(1)
@@ -8547,12 +8753,219 @@ class CreatorWindow(QMainWindow):
         )
         dlg.exec()
 
+    def _hole_primary_btn_style(self, dirty: bool = False, radius: int = 15) -> str:
+        """Restrained, decent warm-terracotta glass style for primary scan/action buttons."""
+        bg = "#fde8d3" if dirty else "rgba(211, 84, 0, 0.12)"
+        border_w = "1.5px" if dirty else "1px"
+        border_col = "rgba(211, 84, 0, 0.60)" if dirty else "rgba(211, 84, 0, 0.36)"
+        rad = max(6, scale(radius) - 2)
+        return f"""
+            QPushButton {{
+                background-color: {bg};
+                color: #9a3412;
+                border: {border_w} solid {border_col};
+                border-radius: {rad}px;
+                padding: 0 {scale(14)}px;
+                font-weight: 600;
+                font-size: {scale(13)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(211, 84, 0, 0.20);
+                border-color: rgba(211, 84, 0, 0.62);
+                color: #7c2d12;
+            }}
+            QPushButton:pressed {{
+                background-color: rgba(211, 84, 0, 0.28);
+            }}
+            QPushButton:disabled {{
+                background-color: rgba(0, 0, 0, 0.04);
+                color: rgba(62, 39, 35, 0.35);
+                border-color: rgba(62, 39, 35, 0.10);
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _hole_stop_btn_style(self, radius: int = 15) -> str:
+        """Soft crimson tint for active scan cancellation."""
+        rad = max(6, scale(radius) - 2)
+        return f"""
+            QPushButton {{
+                background-color: rgba(220, 38, 38, 0.10);
+                color: #b91c1c;
+                border: 1px solid rgba(220, 38, 38, 0.42);
+                border-radius: {rad}px;
+                padding: 0 {scale(14)}px;
+                font-weight: 600;
+                font-size: {scale(13)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(220, 38, 38, 0.18);
+                border-color: rgba(220, 38, 38, 0.65);
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _hole_ghost_btn_style(self, radius: int = 15) -> str:
+        """Clean frosted secondary/ghost button style."""
+        rad = max(6, scale(radius) - 2)
+        return f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.56);
+                color: {COLORS['brown_text']};
+                border: 1px solid rgba(62, 39, 35, 0.14);
+                border-radius: {rad}px;
+                padding: 0 {scale(12)}px;
+                font-weight: 600;
+                font-size: {scale(12)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(255, 255, 255, 0.85);
+                border-color: rgba(211, 84, 0, 0.38);
+                color: #9a3412;
+            }}
+            QPushButton:disabled {{
+                background-color: rgba(255, 255, 255, 0.25);
+                color: rgba(62, 39, 35, 0.35);
+                border-color: rgba(62, 39, 35, 0.08);
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _hole_gear_btn_style(self) -> str:
+        rad = max(6, scale(15) - 2)
+        return f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.56);
+                border: 1px solid rgba(62, 39, 35, 0.14);
+                border-radius: {rad}px;
+                padding: 0px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(255, 255, 255, 0.88);
+                border-color: rgba(211, 84, 0, 0.42);
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _hole_inline_ignore_btn_style(self) -> str:
+        return f"""
+            QPushButton {{
+                background-color: transparent;
+                color: rgba(62, 39, 35, 0.40);
+                border: none;
+                border-radius: {scale(11)}px;
+                padding: 0px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(220, 38, 38, 0.10);
+                color: #b91c1c;
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _hole_combo_style(self, bold: bool = False, font_size: int = 12, height: int = 28) -> str:
+        """Explicit frosted-glass QComboBox styling with crisp border and chevron icon."""
+        fw = "600" if bold else "normal"
+        rad = scale(max(10, height // 2))
+        return f"""
+            QComboBox {{
+                background-color: rgba(255, 255, 255, 0.72);
+                color: {COLORS['brown_text']};
+                border: 1px solid rgba(62, 39, 35, 0.16);
+                border-radius: {rad}px;
+                padding: 0 {scale(24)}px 0 {scale(10)}px;
+                min-height: {scale(height)}px;
+                max-height: {scale(height)}px;
+                font-size: {scale(font_size)}px;
+                font-weight: {fw};
+            }}
+            QComboBox:hover {{
+                background-color: rgba(255, 255, 255, 0.92);
+                border-color: rgba(211, 84, 0, 0.42);
+            }}
+            QComboBox:disabled {{
+                background-color: rgba(255, 255, 255, 0.34);
+                color: #78716c;
+                border: 1px solid rgba(62, 39, 35, 0.09);
+            }}
+            QComboBox::drop-down {{
+                border: none;
+                width: {scale(20)}px;
+                subcontrol-origin: padding;
+                subcontrol-position: center right;
+            }}
+            QComboBox::down-arrow {{
+                image: url("{get_chevron_icon_path()}");
+                width: {scale(10)}px;
+                height: {scale(10)}px;
+            }}
+            QComboBox::down-arrow:disabled {{
+                image: none;
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _update_hole_responsive_layout(self):
+        """Reflows Hub Tier-1 cards and Results filter rows cleanly between narrow (~500px) and wide (~720px+) panes."""
+        card = getattr(self, "card_hole_main", None)
+        if not card:
+            return
+        w = card.width()
+
+        tier1_grid = getattr(self, "hole_hub_tier1_grid", None)
+        c1 = getattr(self, "hub_card_holes", None)
+        c2 = getattr(self, "hub_card_unanswered", None)
+        if tier1_grid is not None and c1 is not None and c2 is not None:
+            two_col = (w >= scale(660))
+            if getattr(self, "_hole_hub_two_col", None) != two_col:
+                self._hole_hub_two_col = two_col
+                tier1_grid.removeWidget(c1)
+                tier1_grid.removeWidget(c2)
+                if two_col:
+                    tier1_grid.addWidget(c1, 0, 0)
+                    tier1_grid.addWidget(c2, 0, 1)
+                    tier1_grid.setColumnStretch(0, 1)
+                    tier1_grid.setColumnStretch(1, 1)
+                else:
+                    tier1_grid.addWidget(c1, 0, 0)
+                    tier1_grid.addWidget(c2, 1, 0)
+                    tier1_grid.setColumnStretch(0, 1)
+                    tier1_grid.setColumnStretch(1, 0)
+
+        f_grid = getattr(self, "hole_filter_grid", None)
+        r_params = getattr(self, "hole_filter_row_params", None)
+        r_scope = getattr(self, "hole_filter_row_scope", None)
+        if f_grid is not None and r_params is not None and r_scope is not None:
+            one_row = (w >= scale(720))
+            if getattr(self, "_hole_filter_one_row", None) != one_row:
+                self._hole_filter_one_row = one_row
+                f_grid.removeWidget(r_params)
+                f_grid.removeWidget(r_scope)
+                if one_row:
+                    f_grid.addWidget(r_params, 0, 0)
+                    f_grid.addWidget(r_scope, 0, 1)
+                    f_grid.setColumnStretch(0, 0)
+                    f_grid.setColumnStretch(1, 1)
+                else:
+                    f_grid.addWidget(r_params, 0, 0)
+                    f_grid.addWidget(r_scope, 1, 0)
+                    f_grid.setColumnStretch(0, 1)
+                    f_grid.setColumnStretch(1, 0)
+
     def init_hole_finder_tab(self):
+        self._hole_ui_initialized = False
+        self._hole_filters_dirty = False
+        self._hole_session_counts = {}
+        self._last_ignored_hole = None
+        self._hole_undo_timer = QTimer(self)
+        self._hole_undo_timer.setSingleShot(True)
+        self._hole_undo_timer.timeout.connect(self._hide_hole_undo_bar)
+
         layout = QVBoxLayout(self.tab_holes)
         layout.setContentsMargins(0, scale(5), 0, 0)
-        layout.setSpacing(scale(15))
-        
-        # Main Container (no hover effect)
+        layout.setSpacing(scale(12))
+
+        # Main Outer Glass Card
         self.card_hole_main = QFrame()
         self.card_hole_main.setObjectName("HoleFinderMainCard")
         self.card_hole_main.setStyleSheet(f"""
@@ -8563,155 +8976,17 @@ class CreatorWindow(QMainWindow):
             }}
         """)
         main_layout = QVBoxLayout(self.card_hole_main)
-        main_layout.setContentsMargins(scale(10), scale(10), scale(10), scale(10))
-        main_layout.setSpacing(scale(12))
-        
-        # --- UNIFIED CONTROLS TOOLBAR (2 Rows) ---
-        # Row 1: Search Mode dropdown (expanding) + prominent Search button
-        toolbar_row1 = QHBoxLayout()
-        toolbar_row1.setSpacing(scale(10))
-        
-        lbl_search_mode = QLabel(tr_ui("creator.hole_search_mode_label", "<b>Such-Modus:</b>"))
-        lbl_search_mode.setWordWrap(False)
-        toolbar_row1.addWidget(lbl_search_mode)
-        
-        self.combo_hole_mode = QComboBox()
-        self.combo_hole_mode.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_unanalyzed", "unanalysierte populäre Züge finden"), "holes")
-        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_unanswered", "unbeantwortete Züge finden"), "unanswered")
-        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_priority", "Level Aufstieg prüfen"), "priority")
-        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_level_down", "Level Abstieg prüfen"), "level_down")
-        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_level_check", "Level Gesundheits Check"), "level_check")
-        
-        self.combo_hole_mode.setItemData(0, tr_ui("creator.hole_mode_unanalyzed_tooltip", "Sucht nach Zügen, die noch nicht im Repertoire sind."), Qt.ItemDataRole.ToolTipRole)
-        self.combo_hole_mode.setItemData(1, tr_ui("creator.hole_mode_unanswered_tooltip", "Findet Stellungen, in denen das Repertoire nach einem Gegnerzug endet und noch keine eigene Antwort vorliegt."), Qt.ItemDataRole.ToolTipRole)
-        self.combo_hole_mode.setItemData(2, tr_ui("creator.hole_mode_priority_tooltip", "Prüft, ob Züge im Repertoire das richtige Level haben."), Qt.ItemDataRole.ToolTipRole)
-        self.combo_hole_mode.setItemData(3, tr_ui("creator.hole_mode_level_down_tooltip", "Findet Züge, die abstellen sollten, weil sie selten vorkommen."), Qt.ItemDataRole.ToolTipRole)
-        self.combo_hole_mode.setItemData(4, tr_ui("creator.hole_mode_level_check_tooltip", "Findet Repertoire-Lücken zwischen Leveln."), Qt.ItemDataRole.ToolTipRole)
-        toolbar_row1.addWidget(self.combo_hole_mode, 1)
-        
-        self.btn_hole_scan = QPushButton(tr_ui("creator.hole_btn_scan", "🔎 Suchen"))
-        self.btn_hole_scan.setMinimumHeight(scale(34))
-        self.btn_hole_scan.setMinimumWidth(scale(110))
-        self.btn_hole_scan.setProperty("class", "GlassPill")
-        self.repolish(self.btn_hole_scan)
-        self.btn_hole_scan.clicked.connect(self.run_hole_scan)
-        toolbar_row1.addWidget(self.btn_hole_scan)
-        
-        main_layout.addLayout(toolbar_row1)
-        
-        # Row 2: Parameters & Settings (Popularity, Engine Depth, Level, Rules)
-        toolbar_row2 = QHBoxLayout()
-        toolbar_row2.setSpacing(scale(10))
-        
-        # Popularity Threshold
-        self.lbl_hole_threshold = QLabel(tr_ui("creator.hole_label_popularity", "Min. Popularität:"))
-        self.lbl_hole_threshold.setWordWrap(False)
-        self.combo_hole_threshold = QComboBox()
-        self.combo_hole_threshold.setFixedWidth(scale(95))
-        self.combo_hole_threshold.addItem("0.1%", 0.1)
-        self.combo_hole_threshold.addItem("0.5%", 0.5)
-        self.combo_hole_threshold.addItem("1.0%", 1.0)
-        self.combo_hole_threshold.addItem("2.0%", 2.0)
-        self.combo_hole_threshold.addItem("5.0%", 5.0)
-        self.combo_hole_threshold.addItem("10.0%", 10.0)
-        self.combo_hole_threshold.setCurrentText("1.0%")
-        toolbar_row2.addWidget(self.lbl_hole_threshold)
-        toolbar_row2.addWidget(self.combo_hole_threshold)
-        
-        # Engine Depth (for holes mode)
-        self.lbl_hole_engine_depth = QLabel(tr_ui("creator.hole_engine_depth_label", "⚙️ Tiefe:"))
-        self.lbl_hole_engine_depth.setToolTip(tr_ui("creator.hole_engine_depth_tooltip", "Stockfish-Rechentiefe für die Verlust-Analyse unanalysierter Gegnerzüge."))
-        self.lbl_hole_engine_depth.setWordWrap(False)
-        self.combo_hole_engine_depth = QComboBox()
-        self.combo_hole_engine_depth.setFixedWidth(scale(80))
-        self.combo_hole_engine_depth.addItems(["10", "12", "14", "16", "18", "20", "22", "25"])
-        saved_depth = str(self.config.get("hole_engine_depth", "18"))
-        if self.combo_hole_engine_depth.findText(saved_depth) != -1:
-            self.combo_hole_engine_depth.setCurrentText(saved_depth)
-        else:
-            self.combo_hole_engine_depth.setCurrentText("18")
-        self.combo_hole_engine_depth.currentTextChanged.connect(self._on_hole_engine_depth_changed)
-        toolbar_row2.addWidget(self.lbl_hole_engine_depth)
-        toolbar_row2.addWidget(self.combo_hole_engine_depth)
-        
-        # Recommendation Rules Button
-        self.btn_hole_rec_settings = QPushButton(tr_ui("creator.hole_btn_rec_settings", "⚙️ Regeln..."))
-        self.btn_hole_rec_settings.setToolTip(tr_ui("creator.hole_btn_rec_settings_tooltip", "Regeln für automatische Level-Empfehlungen konfigurieren (Schwellenwerte für Popularität & Engine-Verlust)"))
-        self.btn_hole_rec_settings.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_hole_rec_settings.setFixedHeight(scale(30))
-        self.btn_hole_rec_settings.setStyleSheet(f"""
-            QPushButton {{
-                background-color: rgba(0, 0, 0, 0.05);
-                color: {COLORS['brown_text']};
-                border: 1px solid {COLORS['glass_border']};
-                border-radius: {scale(8)}px;
-                padding: 0 {scale(10)}px;
-                font-weight: bold;
-                font-size: {scale(11)}px;
-            }}
-            QPushButton:hover {{
-                background-color: rgba(0, 0, 0, 0.10);
-                border-color: {COLORS['burnt_orange']};
-            }}
-            QPushButton:pressed {{
-                background-color: rgba(0, 0, 0, 0.15);
-            }}
-        """)
-        self.btn_hole_rec_settings.clicked.connect(self.open_hole_recommendation_settings_dialog)
-        toolbar_row2.addWidget(self.btn_hole_rec_settings)
-        
-        # Level selector (for priority/level_down mode, initially hidden)
-        self.lbl_hole_level = QLabel(tr_ui("creator.hole_label_level", "Level:"))
-        self.lbl_hole_level.setWordWrap(False)
-        self.combo_hole_level = QComboBox()
-        self.combo_hole_level.setMinimumWidth(scale(120))
-        self.combo_hole_level.currentIndexChanged.connect(self._on_hole_level_or_threshold_changed)
-        self.combo_hole_threshold.currentIndexChanged.connect(self._on_hole_level_or_threshold_changed)
-        self.lbl_hole_level.setVisible(False)
-        self.combo_hole_level.setVisible(False)
-        toolbar_row2.addWidget(self.lbl_hole_level)
-        toolbar_row2.addWidget(self.combo_hole_level)
-        
-        toolbar_row2.addStretch()
-        
-        main_layout.addLayout(toolbar_row2)
+        main_layout.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        main_layout.setSpacing(scale(10))
 
-        # Row 3: Variation & Max-Depth Filters
-        toolbar_row3 = QHBoxLayout()
-        toolbar_row3.setSpacing(scale(10))
-
-        self.lbl_hole_variation = QLabel(tr_ui("creator.hole_label_variation", "Variante:"))
-        self.lbl_hole_variation.setWordWrap(False)
-        self.combo_hole_variation = QComboBox()
-        self.combo_hole_variation.setMinimumWidth(scale(140))
-        self.combo_hole_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
-        toolbar_row3.addWidget(self.lbl_hole_variation)
-        toolbar_row3.addWidget(self.combo_hole_variation, 1)
-
-        self.lbl_hole_max_ply = QLabel(tr_ui("creator.hole_label_max_depth", "Max. Tiefe:"))
-        self.lbl_hole_max_ply.setWordWrap(False)
-        self.combo_hole_max_ply = QComboBox()
-        self.combo_hole_max_ply.setMinimumWidth(scale(140))
-        self.combo_hole_max_ply.addItem(tr_ui("creator.hole_depth_all", "Alle Züge"), userData=None)
-        for moves_num in (5, 8, 10, 12, 15, 20):
-            ply_num = moves_num * 2
-            self.combo_hole_max_ply.addItem(
-                tr_ui("creator.hole_depth_moves_opt", "≤ {moves} Züge ({plies} Halbzüge)", moves=moves_num, plies=ply_num),
-                userData=ply_num,
-            )
-        toolbar_row3.addWidget(self.lbl_hole_max_ply)
-        toolbar_row3.addWidget(self.combo_hole_max_ply)
-        main_layout.addLayout(toolbar_row3)
-
-        # Lichess Data Coverage Warning Banner (shown when Lichess cache is empty/incomplete)
+        # Shared Lichess Data Coverage Warning Banner
         self.hole_data_warning_banner = QFrame()
         self.hole_data_warning_banner.setObjectName("HoleDataWarningBanner")
         self.hole_data_warning_banner.setStyleSheet(f"""
             QFrame#HoleDataWarningBanner {{
                 background-color: #fef3c7;
-                border: 1px solid #d97706;
-                border-radius: {scale(8)}px;
+                border: 1px solid rgba(217, 119, 6, 0.45);
+                border-radius: {scale(10)}px;
             }}
         """)
         warn_layout = QHBoxLayout(self.hole_data_warning_banner)
@@ -8723,51 +8998,550 @@ class CreatorWindow(QMainWindow):
         self.lbl_hole_data_warning.setStyleSheet(f"color: #92400e; font-size: {scale(12)}px; font-weight: 600; background: transparent; border: none;")
         warn_layout.addWidget(self.lbl_hole_data_warning, 1)
 
-        self.btn_hole_fetch_lichess = QPushButton(tr_ui("creator.hole_btn_fetch_lichess", "🌐 Lichess-Daten laden"))
+        self.btn_hole_fetch_lichess = QPushButton(tr_ui("creator.hole_btn_fetch_lichess", "Lichess-Daten laden"))
         self.btn_hole_fetch_lichess.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_hole_fetch_lichess.setFixedHeight(scale(28))
         self.btn_hole_fetch_lichess.setStyleSheet(f"""
             QPushButton {{
-                background-color: #d97706;
-                color: white;
-                border: none;
-                border-radius: {scale(6)}px;
+                background-color: rgba(217, 119, 6, 0.16);
+                color: #92400e;
+                border: 1px solid rgba(217, 119, 6, 0.45);
+                border-radius: {scale(8)}px;
                 padding: 0 {scale(10)}px;
-                font-weight: bold;
+                font-weight: 600;
                 font-size: {scale(11)}px;
             }}
             QPushButton:hover {{
-                background-color: #b45309;
+                background-color: rgba(217, 119, 6, 0.25);
+                border-color: rgba(217, 119, 6, 0.70);
             }}
         """)
         self.btn_hole_fetch_lichess.clicked.connect(lambda: self.open_task_center(0))
         warn_layout.addWidget(self.btn_hole_fetch_lichess, 0)
-
         self.hole_data_warning_banner.setVisible(False)
         main_layout.addWidget(self.hole_data_warning_banner)
-        
-        # --- SUBTITLE & STATUS ROW ---
-        status_row = QHBoxLayout()
-        self.lbl_mode_desc = QLabel(tr_ui("creator.hole_mode_holes_desc", "Sucht unbekannte Züge, welche laut Datenbank eine gewisse Popularität haben."))
-        self.lbl_mode_desc.setStyleSheet(f"color: {COLORS['light_text']}; font-style: italic; margin-left: {scale(4)}px;")
-        self.lbl_mode_desc.setWordWrap(True)
-        status_row.addWidget(self.lbl_mode_desc, 1)
-        
-        self.lbl_hole_scan_res = QLabel("")
-        self.lbl_hole_scan_res.setStyleSheet(f"color: {COLORS['light_text']}; font-style: italic; font-weight: bold;")
-        self.lbl_hole_scan_res.setWordWrap(True)
-        status_row.addWidget(self.lbl_hole_scan_res, 0)
-        main_layout.addLayout(status_row)
-        
-        # Parameters Grid/Row 2 (Recheck unadded, hidden by default unless transpositions)
+
+        # Two-page Stack: Page 0 (Hub) <-> Page 1 (Results Workspace)
+        self.hole_stack = QStackedWidget()
+        self.hole_stack.setStyleSheet("background: transparent; border: none;")
+        self._build_hole_hub_page()
+        self._build_hole_results_page()
+        self._build_hole_settings_popover()
+
+        self.hole_stack.addWidget(self.hole_hub_scroll)
+        self.hole_stack.addWidget(self.hole_results_page)
+        main_layout.addWidget(self.hole_stack, 1)
+
+        layout.addWidget(self.card_hole_main, 1)
+
+        # Connect mode change
+        self.combo_hole_mode.currentIndexChanged.connect(self.on_hole_mode_change)
+
+        # Initial state setup (stay on Page 0 Hub on startup)
+        self.on_hole_mode_change()
+        self._refresh_hole_hub_level_availability()
+        self._refresh_hole_exemption_ui()
+        self._hole_ui_initialized = True
+        self.hole_stack.setCurrentIndex(0)
+        self.card_hole_main.installEventFilter(self)
+        QTimer.singleShot(0, self._update_hole_responsive_layout)
+
+    def _build_hole_hub_page(self):
+        self.hole_hub_scroll = QScrollArea()
+        self.hole_hub_scroll.setWidgetResizable(True)
+        self.hole_hub_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.hole_hub_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.hole_hub_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        self.hole_hub_page = QWidget()
+        self.hole_hub_page.setStyleSheet("background: transparent;")
+        hub_layout = QVBoxLayout(self.hole_hub_page)
+        hub_layout.setContentsMargins(scale(2), scale(2), scale(2), scale(2))
+        hub_layout.setSpacing(scale(12))
+
+        # ── Hub Scope Filter Row ──
+        hdr_scope = QHBoxLayout()
+        hdr_scope.setSpacing(scale(8))
+        lbl_hub_var = QLabel(tr_ui("creator.hole_label_variation", "Variante:"))
+        lbl_hub_var.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
+        hdr_scope.addWidget(lbl_hub_var)
+
+        self.combo_hub_variation = QComboBox()
+        self.combo_hub_variation.setMinimumWidth(scale(100))
+        self.combo_hub_variation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hub_variation.setMinimumContentsLength(8)
+        self.combo_hub_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
+        self.combo_hub_variation.setStyleSheet(self._hole_combo_style(font_size=12, height=28))
+        self.combo_hub_variation.currentIndexChanged.connect(lambda idx: self._sync_variation_combos(source="hub"))
+        hdr_scope.addWidget(self.combo_hub_variation, 1)
+
+        lbl_hub_ply = QLabel(tr_ui("creator.hole_label_max_depth", "Bis Zug:"))
+        lbl_hub_ply.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
+        hdr_scope.addWidget(lbl_hub_ply)
+
+        self.combo_hub_max_ply = QComboBox()
+        self.combo_hub_max_ply.setMinimumWidth(scale(95))
+        self.combo_hub_max_ply.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hub_max_ply.setMinimumContentsLength(7)
+        self.combo_hub_max_ply.addItem(tr_ui("creator.hole_depth_all", "Alle Züge"), userData=None)
+        for moves_num in (5, 8, 10, 12, 15, 20):
+            ply_num = moves_num * 2
+            self.combo_hub_max_ply.addItem(
+                tr_ui("creator.hole_depth_moves_opt", "≤ {moves} Züge ({plies} Halbzüge)", moves=moves_num, plies=ply_num),
+                userData=ply_num,
+            )
+        self.combo_hub_max_ply.setStyleSheet(self._hole_combo_style(font_size=12, height=28))
+        self.combo_hub_max_ply.currentIndexChanged.connect(lambda idx: self._sync_max_ply_combos(source="hub"))
+        hdr_scope.addWidget(self.combo_hub_max_ply)
+        hub_layout.addLayout(hdr_scope)
+
+        # ── Tier 1: Two Hero Audit Cards (Responsive Grid) ──
+        self.hole_hub_tier1_grid = QGridLayout()
+        self.hole_hub_tier1_grid.setSpacing(scale(10))
+
+        card_qss = f"""
+            QFrame#HubHeroCard {{
+                background-color: rgba(255, 255, 255, 0.66);
+                border: 1px solid rgba(62, 39, 35, 0.12);
+                border-radius: {scale(12)}px;
+            }}
+            QFrame#HubHeroCard:hover {{
+                background-color: rgba(255, 255, 255, 0.86);
+                border-color: rgba(211, 84, 0, 0.36);
+            }}
+        """
+
+        # Card 1: Fehlende Gegnerzüge
+        self.hub_card_holes = _ClickableAuditFrame()
+        self.hub_card_holes.setObjectName("HubHeroCard")
+        self.hub_card_holes.setStyleSheet(card_qss)
+        self.hub_card_holes.clicked.connect(lambda: self._open_hole_mode_from_hub("holes", auto_scan=True))
+        c1 = QVBoxLayout(self.hub_card_holes)
+        c1.setContentsMargins(scale(14), scale(11), scale(14), scale(11))
+        c1.setSpacing(scale(7))
+
+        c1_top = QHBoxLayout()
+        c1_top.setSpacing(scale(8))
+        c1_ico = QLabel()
+        c1_ico.setPixmap(get_audit_icon("search_plus", 18).pixmap(scale(18), scale(18)))
+        c1_ico.setFixedSize(scale(20), scale(20))
+        c1_ico.setStyleSheet("background: transparent; border: none;")
+        c1_top.addWidget(c1_ico)
+        c1_title = QLabel(tr_ui("creator.hole_mode_unanalyzed", "Fehlende Gegnerzüge"))
+        c1_title.setStyleSheet(f"font-size: {scale(14)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        c1_top.addWidget(c1_title, 1)
+        self.lbl_hub_badge_holes = QLabel("")
+        self.lbl_hub_badge_holes.setVisible(False)
+        c1_top.addWidget(self.lbl_hub_badge_holes)
+        c1.addLayout(c1_top)
+
+        c1_sub = QLabel(tr_ui("creator.hole_hub_holes_sub", "Populäre Züge finden, die noch nicht im Repertoire sind"))
+        c1_sub.setWordWrap(True)
+        c1_sub.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']}; background: transparent;")
+        c1.addWidget(c1_sub)
+        c1.addStretch(1)
+
+        c1_btm = QHBoxLayout()
+        c1_btm.setSpacing(scale(8))
+        self.combo_hub_threshold = QComboBox()
+        self.combo_hub_threshold.setMinimumWidth(scale(86))
+        for val in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0):
+            pct_str = f"{val:.1f}%"
+            self.combo_hub_threshold.addItem(tr_ui("creator.hole_hub_pop_prefix", "Ab {pct}", pct=pct_str), val)
+        self.combo_hub_threshold.setCurrentIndex(2)  # 1.0%
+        self.combo_hub_threshold.setStyleSheet(self._hole_combo_style(font_size=11, height=26))
+        self.combo_hub_threshold.currentIndexChanged.connect(lambda idx: self._sync_threshold_combos(source="hub"))
+        c1_btm.addWidget(self.combo_hub_threshold)
+
+        self.btn_hub_holes_meta = QPushButton(tr_ui("creator.hole_hub_btn_rules", "Regeln"))
+        self.btn_hub_holes_meta.setFixedHeight(scale(26))
+        self.btn_hub_holes_meta.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hub_holes_meta.setToolTip(tr_ui("creator.hole_settings_tooltip", "Engine-Tiefe, Empfehlungsregeln & ignorierte Stellungen"))
+        self.btn_hub_holes_meta.setStyleSheet(f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.56);
+                color: {COLORS['light_text']};
+                border: 1px solid rgba(62, 39, 35, 0.14);
+                border-radius: {max(6, scale(13) - 2)}px;
+                padding: 0 {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(255, 255, 255, 0.88);
+                border-color: rgba(211, 84, 0, 0.42);
+                color: #9a3412;
+            }}
+            {get_tooltip_style()}
+        """)
+        self.btn_hub_holes_meta.clicked.connect(lambda: self._open_hole_settings_popover(self.btn_hub_holes_meta))
+        c1_btm.addWidget(self.btn_hub_holes_meta)
+        c1_btm.addStretch(1)
+
+        self.btn_hub_run_holes = QPushButton(tr_ui("creator.hole_hub_btn_check", "Prüfen →"))
+        self.btn_hub_run_holes.setFixedHeight(scale(28))
+        self.btn_hub_run_holes.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hub_run_holes.setStyleSheet(self._hole_primary_btn_style(radius=14))
+        self.btn_hub_run_holes.clicked.connect(lambda: self._open_hole_mode_from_hub("holes", auto_scan=True))
+        c1_btm.addWidget(self.btn_hub_run_holes)
+        c1.addLayout(c1_btm)
+
+        # Card 2: Unbeantwortete Züge
+        self.hub_card_unanswered = _ClickableAuditFrame()
+        self.hub_card_unanswered.setObjectName("HubHeroCard")
+        self.hub_card_unanswered.setStyleSheet(card_qss)
+        self.hub_card_unanswered.clicked.connect(lambda: self._open_hole_mode_from_hub("unanswered", auto_scan=True))
+        c2 = QVBoxLayout(self.hub_card_unanswered)
+        c2.setContentsMargins(scale(14), scale(11), scale(14), scale(11))
+        c2.setSpacing(scale(7))
+
+        c2_top = QHBoxLayout()
+        c2_top.setSpacing(scale(8))
+        c2_ico = QLabel()
+        c2_ico.setPixmap(get_audit_icon("target", 18).pixmap(scale(18), scale(18)))
+        c2_ico.setFixedSize(scale(20), scale(20))
+        c2_ico.setStyleSheet("background: transparent; border: none;")
+        c2_top.addWidget(c2_ico)
+        c2_title = QLabel(tr_ui("creator.hole_mode_unanswered", "Unbeantwortete Züge"))
+        c2_title.setStyleSheet(f"font-size: {scale(14)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        c2_top.addWidget(c2_title, 1)
+        self.lbl_hub_badge_unanswered = QLabel("")
+        self.lbl_hub_badge_unanswered.setVisible(False)
+        c2_top.addWidget(self.lbl_hub_badge_unanswered)
+        c2.addLayout(c2_top)
+
+        c2_sub = QLabel(tr_ui("creator.hole_hub_unanswered_sub", "Stellungen ohne eigene Antwort im Repertoire finden"))
+        c2_sub.setWordWrap(True)
+        c2_sub.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']}; background: transparent;")
+        c2.addWidget(c2_sub)
+        c2.addStretch(1)
+
+        c2_btm = QHBoxLayout()
+        c2_btm.setSpacing(scale(8))
+        c2_btm.addStretch(1)
+
+        self.btn_hub_run_unanswered = QPushButton(tr_ui("creator.hole_hub_btn_check", "Prüfen →"))
+        self.btn_hub_run_unanswered.setFixedHeight(scale(28))
+        self.btn_hub_run_unanswered.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hub_run_unanswered.setStyleSheet(self._hole_primary_btn_style(radius=14))
+        self.btn_hub_run_unanswered.clicked.connect(lambda: self._open_hole_mode_from_hub("unanswered", auto_scan=True))
+        c2_btm.addWidget(self.btn_hub_run_unanswered)
+        c2.addLayout(c2_btm)
+
+        # Default to 1-column until resize event measures width
+        self._hole_hub_two_col = False
+        self.hole_hub_tier1_grid.addWidget(self.hub_card_holes, 0, 0)
+        self.hole_hub_tier1_grid.addWidget(self.hub_card_unanswered, 1, 0)
+        self.hole_hub_tier1_grid.setColumnStretch(0, 1)
+        hub_layout.addLayout(self.hole_hub_tier1_grid)
+
+        # ── Tier 2: Level Optimization Card ──
+        self.hub_card_levels = QFrame()
+        self.hub_card_levels.setObjectName("HoleLevelsHubCard")
+        self.hub_card_levels.setStyleSheet(f"""
+            QFrame#HoleLevelsHubCard {{
+                background-color: rgba(255, 255, 255, 0.62);
+                border: 1px solid rgba(62, 39, 35, 0.12);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        lvl_layout = QVBoxLayout(self.hub_card_levels)
+        lvl_layout.setContentsMargins(scale(14), scale(11), scale(14), scale(10))
+        lvl_layout.setSpacing(scale(4))
+
+        lvl_hdr = QVBoxLayout()
+        lvl_hdr.setSpacing(scale(1))
+        lbl_lvls_title = QLabel(tr_ui("creator.hole_hub_levels_title", "Level-Optimierung"))
+        lbl_lvls_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        lvl_hdr.addWidget(lbl_lvls_title)
+        lbl_lvls_sub = QLabel(tr_ui("creator.hole_hub_levels_sub", "Züge zwischen Levels ausbalancieren & Struktur prüfen"))
+        lbl_lvls_sub.setWordWrap(True)
+        lbl_lvls_sub.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        lvl_hdr.addWidget(lbl_lvls_sub)
+        lvl_layout.addLayout(lvl_hdr)
+        lvl_layout.addSpacing(scale(4))
+
+        row_qss = f"""
+            QFrame#HubLevelRow {{
+                background-color: transparent;
+                border: none;
+                border-radius: {scale(8)}px;
+            }}
+            QFrame#HubLevelRow:hover {{
+                background-color: rgba(211, 84, 0, 0.06);
+            }}
+        """
+
+        def _make_level_row(mode_key: str, icon_kind: str, title_txt: str, sub_txt: str):
+            row_f = _ClickableAuditFrame()
+            row_f.setObjectName("HubLevelRow")
+            row_f.setStyleSheet(row_qss)
+            row_f.clicked.connect(lambda m=mode_key: self._open_hole_mode_from_hub(m, auto_scan=True))
+            rl = QHBoxLayout(row_f)
+            rl.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
+            rl.setSpacing(scale(10))
+
+            ico = QLabel()
+            ico.setPixmap(get_audit_icon(icon_kind, 16).pixmap(scale(16), scale(16)))
+            ico.setFixedSize(scale(18), scale(18))
+            ico.setStyleSheet("background: transparent; border: none;")
+            rl.addWidget(ico, 0, Qt.AlignmentFlag.AlignTop)
+
+            txt_col = QVBoxLayout()
+            txt_col.setContentsMargins(0, 0, 0, 0)
+            txt_col.setSpacing(scale(1))
+            lbl_t = QLabel(title_txt)
+            lbl_t.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['brown_text']}; background: transparent;")
+            txt_col.addWidget(lbl_t)
+
+            lbl_s = QLabel(sub_txt)
+            lbl_s.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+            lbl_s.setWordWrap(True)
+            txt_col.addWidget(lbl_s)
+            rl.addLayout(txt_col, 1)
+
+            lbl_badge = QLabel("")
+            lbl_badge.setVisible(False)
+            rl.addWidget(lbl_badge)
+
+            btn = QPushButton(tr_ui("creator.hole_hub_btn_check", "Prüfen →"))
+            btn.setFixedHeight(scale(26))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(self._hole_ghost_btn_style(radius=13))
+            btn.clicked.connect(lambda _=False, m=mode_key: self._open_hole_mode_from_hub(m, auto_scan=True))
+            rl.addWidget(btn)
+            return row_f, lbl_s, lbl_badge, btn
+
+        def _make_divider():
+            d = QFrame()
+            d.setFixedHeight(1)
+            d.setStyleSheet("background-color: rgba(62, 39, 35, 0.07); border: none;")
+            return d
+
+        self.hub_row_priority, self.lbl_hub_prio_sub, self.lbl_hub_badge_priority, self.btn_hub_run_priority = _make_level_row(
+            "priority",
+            "arrow_up",
+            tr_ui("creator.hole_mode_priority", "Level-Aufstieg"),
+            tr_ui("creator.hole_hub_prio_sub", "Häufige Züge in ein wichtigeres Level heben"),
+        )
+        self.hub_row_level_down, self.lbl_hub_down_sub, self.lbl_hub_badge_level_down, self.btn_hub_run_level_down = _make_level_row(
+            "level_down",
+            "arrow_down",
+            tr_ui("creator.hole_mode_level_down", "Level-Abstieg"),
+            tr_ui("creator.hole_hub_down_sub", "Seltene Züge in ein tieferes Level stufen"),
+        )
+        self.hub_row_level_check, self.lbl_hub_health_sub, self.lbl_hub_badge_level_check, self.btn_hub_run_level_check = _make_level_row(
+            "level_check",
+            "shield_check",
+            tr_ui("creator.hole_mode_level_check", "Level-Gesundheit"),
+            tr_ui("creator.hole_hub_health_sub", "Lücken & isolierte Züge im Level-Baum finden"),
+        )
+
+        lvl_layout.addWidget(self.hub_row_priority)
+        lvl_layout.addWidget(_make_divider())
+        lvl_layout.addWidget(self.hub_row_level_down)
+        lvl_layout.addWidget(_make_divider())
+        lvl_layout.addWidget(self.hub_row_level_check)
+
+        hub_layout.addWidget(self.hub_card_levels)
+        hub_layout.addStretch(1)
+        self.hole_hub_scroll.setWidget(self.hole_hub_page)
+
+    def _build_hole_results_page(self):
+        self.hole_results_page = QWidget()
+        self.hole_results_page.setStyleSheet("background: transparent;")
+        res_layout = QVBoxLayout(self.hole_results_page)
+        res_layout.setContentsMargins(0, 0, 0, 0)
+        res_layout.setSpacing(scale(8))
+
+        # ── Zone 1: Header Bar ──
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(scale(6))
+
+        self.btn_hole_back = QPushButton(tr_ui("creator.hole_hub_btn_back", "Übersicht"))
+        self.btn_hole_back.setIcon(get_audit_icon("arrow_left", 14))
+        self.btn_hole_back.setIconSize(QSize(scale(14), scale(14)))
+        self.btn_hole_back.setFixedHeight(scale(30))
+        self.btn_hole_back.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_hole_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_back.setStyleSheet(self._hole_ghost_btn_style(radius=15))
+        self.btn_hole_back.clicked.connect(self._return_to_hole_hub)
+        hdr_row.addWidget(self.btn_hole_back)
+
+        self.combo_hole_mode = QComboBox()
+        self.combo_hole_mode.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.combo_hole_mode.setMinimumWidth(scale(115))
+        self.combo_hole_mode.setMaximumWidth(scale(260))
+        self.combo_hole_mode.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hole_mode.setMinimumContentsLength(10)
+        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_unanalyzed", "Fehlende Gegnerzüge"), "holes")
+        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_unanswered", "Unbeantwortete Züge"), "unanswered")
+        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_priority", "Level-Aufstieg"), "priority")
+        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_level_down", "Level-Abstieg"), "level_down")
+        self.combo_hole_mode.addItem(tr_ui("creator.hole_mode_level_check", "Level-Gesundheit"), "level_check")
+
+        self.combo_hole_mode.setItemData(0, tr_ui("creator.hole_mode_unanalyzed_tooltip", "Sucht nach Zügen, die noch nicht im Repertoire sind."), Qt.ItemDataRole.ToolTipRole)
+        self.combo_hole_mode.setItemData(1, tr_ui("creator.hole_mode_unanswered_tooltip", "Findet Stellungen, in denen das Repertoire nach einem Gegnerzug endet und noch keine eigene Antwort vorliegt."), Qt.ItemDataRole.ToolTipRole)
+        self.combo_hole_mode.setItemData(2, tr_ui("creator.hole_mode_priority_tooltip", "Prüft, ob Züge im Repertoire das richtige Level haben."), Qt.ItemDataRole.ToolTipRole)
+        self.combo_hole_mode.setItemData(3, tr_ui("creator.hole_mode_level_down_tooltip", "Findet Züge, die abstellen sollten, weil sie selten vorkommen."), Qt.ItemDataRole.ToolTipRole)
+        self.combo_hole_mode.setItemData(4, tr_ui("creator.hole_mode_level_check_tooltip", "Findet Repertoire-Lücken zwischen Leveln."), Qt.ItemDataRole.ToolTipRole)
+        self.combo_hole_mode.setStyleSheet(self._hole_combo_style(bold=True, font_size=13, height=30))
+        hdr_row.addWidget(self.combo_hole_mode, 1)
+
+        hdr_row.addStretch(1)
+
+        self.btn_hole_settings = QPushButton()
+        self.btn_hole_settings.setIcon(get_settings_gear_icon(16, color="#5d4037"))
+        self.btn_hole_settings.setIconSize(QSize(scale(16), scale(16)))
+        self.btn_hole_settings.setFixedSize(scale(30), scale(30))
+        self.btn_hole_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_settings.setToolTip(tr_ui("creator.hole_settings_tooltip", "Engine-Tiefe, Empfehlungsregeln & ignorierte Stellungen"))
+        self.btn_hole_settings.setStyleSheet(self._hole_gear_btn_style())
+        self.btn_hole_settings.clicked.connect(lambda: self._open_hole_settings_popover(self.btn_hole_settings))
+        hdr_row.addWidget(self.btn_hole_settings)
+
+        self.btn_hole_scan = QPushButton(tr_ui("creator.hole_btn_scan", "Suchen"))
+        self.btn_hole_scan.setIcon(get_audit_icon("search", 14))
+        self.btn_hole_scan.setIconSize(QSize(scale(14), scale(14)))
+        self.btn_hole_scan.setFixedHeight(scale(30))
+        self.btn_hole_scan.setMinimumWidth(scale(92))
+        self.btn_hole_scan.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.btn_hole_scan.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
+        self.btn_hole_scan.clicked.connect(self.run_hole_scan)
+        hdr_row.addWidget(self.btn_hole_scan)
+
+        res_layout.addLayout(hdr_row)
+
+        # ── Zone 2: Contextual Filter Strip (Responsive 1-row wide / 2-row narrow) ──
+        self.hole_filter_strip = QFrame()
+        self.hole_filter_strip.setObjectName("HoleFilterStrip")
+        self.hole_filter_strip.setStyleSheet(f"""
+            QFrame#HoleFilterStrip {{
+                background-color: rgba(255, 255, 255, 0.48);
+                border: 1px solid rgba(62, 39, 35, 0.10);
+                border-radius: {scale(10)}px;
+            }}
+            QFrame#HoleFilterStrip QLabel {{
+                font-size: {scale(12)}px;
+                color: {COLORS['light_text']};
+                font-weight: 600;
+                background: transparent;
+            }}
+        """)
+        self.hole_filter_grid = QGridLayout(self.hole_filter_strip)
+        self.hole_filter_grid.setContentsMargins(scale(10), scale(5), scale(10), scale(5))
+        self.hole_filter_grid.setHorizontalSpacing(scale(10))
+        self.hole_filter_grid.setVerticalSpacing(scale(5))
+
+        # Sub-row A: Mode-specific parameters (Level + Min./Max. Pop)
+        self.hole_filter_row_params = QWidget()
+        self.hole_filter_row_params.setStyleSheet("background: transparent;")
+        fp_l = QHBoxLayout(self.hole_filter_row_params)
+        fp_l.setContentsMargins(0, 0, 0, 0)
+        fp_l.setSpacing(scale(8))
+
+        self.lbl_hole_level = QLabel(tr_ui("creator.hole_label_level", "Prüfe:"))
+        self.lbl_hole_level.setWordWrap(False)
+        self.combo_hole_level = QComboBox()
+        self.combo_hole_level.setMinimumWidth(scale(105))
+        self.combo_hole_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hole_level.setMinimumContentsLength(8)
+        self.combo_hole_level.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_level.currentIndexChanged.connect(self._on_hole_level_or_threshold_changed)
+        self.combo_hole_level.activated.connect(self._on_user_hole_filter_activated)
+        self.lbl_hole_level.setVisible(False)
+        self.combo_hole_level.setVisible(False)
+        fp_l.addWidget(self.lbl_hole_level)
+        fp_l.addWidget(self.combo_hole_level)
+
+        self.lbl_hole_threshold = QLabel(tr_ui("creator.hole_label_popularity", "Min. Pop:"))
+        self.lbl_hole_threshold.setWordWrap(False)
+        self.combo_hole_threshold = QComboBox()
+        self.combo_hole_threshold.setMinimumWidth(scale(78))
+        for val in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0):
+            self.combo_hole_threshold.addItem(f"{val:.1f}%", val)
+        self.combo_hole_threshold.setCurrentText("1.0%")
+        self.combo_hole_threshold.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_threshold.currentIndexChanged.connect(self._on_hole_level_or_threshold_changed)
+        self.combo_hole_threshold.currentIndexChanged.connect(lambda idx: self._sync_threshold_combos(source="results"))
+        self.combo_hole_threshold.activated.connect(self._on_user_hole_filter_activated)
+        fp_l.addWidget(self.lbl_hole_threshold)
+        fp_l.addWidget(self.combo_hole_threshold)
+        fp_l.addStretch(1)
+
+        # Sub-row B: Scope filters (Variation + Max-Ply)
+        self.hole_filter_row_scope = QWidget()
+        self.hole_filter_row_scope.setStyleSheet("background: transparent;")
+        fs_l = QHBoxLayout(self.hole_filter_row_scope)
+        fs_l.setContentsMargins(0, 0, 0, 0)
+        fs_l.setSpacing(scale(8))
+
+        self.lbl_hole_variation = QLabel(tr_ui("creator.hole_label_variation", "Variante:"))
+        self.lbl_hole_variation.setWordWrap(False)
+        self.combo_hole_variation = QComboBox()
+        self.combo_hole_variation.setMinimumWidth(scale(100))
+        self.combo_hole_variation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hole_variation.setMinimumContentsLength(8)
+        self.combo_hole_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
+        self.combo_hole_variation.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_variation.currentIndexChanged.connect(lambda idx: self._sync_variation_combos(source="results"))
+        self.combo_hole_variation.activated.connect(self._on_user_hole_filter_activated)
+        fs_l.addWidget(self.lbl_hole_variation)
+        fs_l.addWidget(self.combo_hole_variation, 1)
+
+        self.lbl_hole_max_ply = QLabel(tr_ui("creator.hole_label_max_depth", "Bis Zug:"))
+        self.lbl_hole_max_ply.setWordWrap(False)
+        self.combo_hole_max_ply = QComboBox()
+        self.combo_hole_max_ply.setMinimumWidth(scale(95))
+        self.combo_hole_max_ply.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_hole_max_ply.setMinimumContentsLength(7)
+        self.combo_hole_max_ply.addItem(tr_ui("creator.hole_depth_all", "Alle Züge"), userData=None)
+        for moves_num in (5, 8, 10, 12, 15, 20):
+            ply_num = moves_num * 2
+            self.combo_hole_max_ply.addItem(
+                tr_ui("creator.hole_depth_moves_opt", "≤ {moves} Züge ({plies} Halbzüge)", moves=moves_num, plies=ply_num),
+                userData=ply_num,
+            )
+        self.combo_hole_max_ply.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_max_ply.currentIndexChanged.connect(lambda idx: self._sync_max_ply_combos(source="results"))
+        self.combo_hole_max_ply.activated.connect(self._on_user_hole_filter_activated)
+        fs_l.addWidget(self.lbl_hole_max_ply)
+        fs_l.addWidget(self.combo_hole_max_ply)
+
+        self._hole_filter_one_row = False
+        self.hole_filter_grid.addWidget(self.hole_filter_row_params, 0, 0)
+        self.hole_filter_grid.addWidget(self.hole_filter_row_scope, 1, 0)
+        self.hole_filter_grid.setColumnStretch(0, 1)
+
+        res_layout.addWidget(self.hole_filter_strip)
+
+        # Hidden compatibility widgets preserved for tests & legacy callers
+        self.lbl_mode_desc = QLabel("")
+        self.lbl_mode_desc.setVisible(False)
         self.chk_recheck_unadded = QCheckBox(tr_ui("creator.transpos_btn_recheck_unadded", "🔄 Nicht übernommene Züge prüfen"))
-        self.chk_recheck_unadded.setToolTip(tr_ui("creator.transpos_tooltip_recheck_unadded", "Prüft nicht übernommene Züge mit der Engine nach, ob sie solide Überleitungen sind (≤ 10 cp Verlust) — auch wenn die Stellung bereits im Cache ist."))
         self.chk_recheck_unadded.setChecked(bool(self.config.get("transpos_recheck_unadded", False)))
         self.chk_recheck_unadded.setVisible(False)
         self.chk_recheck_unadded.toggled.connect(self._on_chk_recheck_unadded_toggled)
-        main_layout.addWidget(self.chk_recheck_unadded)
-        
-        # --- TABLE ---
+
+        # ── Zone 3: Inset Results Surface ──
+        self.hole_results_card = QFrame()
+        self.hole_results_card.setObjectName("HoleResultsInsetCard")
+        self.hole_results_card.setStyleSheet(f"""
+            QFrame#HoleResultsInsetCard {{
+                background-color: rgba(255, 255, 255, 0.68);
+                border: 1px solid rgba(62, 39, 35, 0.12);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        rc_layout = QVBoxLayout(self.hole_results_card)
+        rc_layout.setContentsMargins(scale(6), scale(4), scale(6), scale(4))
+        rc_layout.setSpacing(0)
+
+        self.hole_table_stack = QStackedWidget()
+        self.hole_table_stack.setStyleSheet("background: transparent; border: none;")
+
+        # Index 0: Results Table
         self.table_holes = QTableWidget(0, 4)
         self.table_holes.setWordWrap(True)
         self.table_holes.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -8775,7 +9549,7 @@ class CreatorWindow(QMainWindow):
         self.table_holes.verticalHeader().setVisible(False)
         self.table_holes.verticalHeader().setDefaultSectionSize(scale(38))
         self.table_holes.verticalHeader().setMinimumSectionSize(scale(36))
-        self.table_holes.setAlternatingRowColors(True)
+        self.table_holes.setAlternatingRowColors(False)
         self.table_holes.setShowGrid(False)
         self.table_holes.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table_holes.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
@@ -8786,43 +9560,445 @@ class CreatorWindow(QMainWindow):
                 background-color: transparent;
                 border: none;
                 outline: none;
-                selection-background-color: rgba(211, 84, 0, 0.15);
+                selection-background-color: #fde8d3;
                 selection-color: {COLORS['brown_text']};
             }}
+            QHeaderView::section {{
+                background-color: transparent;
+                color: {COLORS['light_text']};
+                font-weight: 700;
+                font-size: {scale(12)}px;
+                padding: {scale(6)}px {scale(6)}px;
+                border: none;
+                border-bottom: 1px solid rgba(62, 39, 35, 0.10);
+            }}
             QTableWidget::item {{
-                border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+                border-bottom: 1px solid rgba(62, 39, 35, 0.06);
                 padding: {scale(4)}px;
                 border-radius: 0px;
             }}
             QTableWidget::item:hover {{
-                background-color: rgba(211, 84, 0, 0.08);
+                background-color: rgba(211, 84, 0, 0.06);
             }}
             QTableWidget::item:selected {{
-                background-color: rgba(211, 84, 0, 0.15);
+                background-color: #fde8d3;
                 color: {COLORS['brown_text']};
                 border-radius: 0px;
             }}
+            {get_tooltip_style()}
         """)
-        main_layout.addWidget(self.table_holes, 1)
-        
-        # --- BOTTOM ROW ---
-        h_btm = QHBoxLayout()
+        self.hole_table_stack.addWidget(self.table_holes)
+
+        # Index 1: Centered Empty / Scanning / Clean State
+        self.hole_empty_state = QWidget()
+        self.hole_empty_state.setStyleSheet("background: transparent;")
+        es_layout = QVBoxLayout(self.hole_empty_state)
+        es_layout.setContentsMargins(scale(20), scale(24), scale(20), scale(24))
+        es_layout.setSpacing(scale(8))
+        es_layout.addStretch(1)
+
+        self.lbl_hole_empty_icon = QLabel()
+        self.lbl_hole_empty_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_hole_empty_icon.setStyleSheet("background: transparent; border: none;")
+        es_layout.addWidget(self.lbl_hole_empty_icon)
+
+        self.lbl_hole_empty_title = QLabel("")
+        self.lbl_hole_empty_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_hole_empty_title.setStyleSheet(f"font-size: {scale(14)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        es_layout.addWidget(self.lbl_hole_empty_title)
+
+        self.lbl_hole_empty_sub = QLabel("")
+        self.lbl_hole_empty_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_hole_empty_sub.setWordWrap(True)
+        self.lbl_hole_empty_sub.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']}; background: transparent;")
+        es_layout.addWidget(self.lbl_hole_empty_sub)
+
+        self.btn_hole_reset_filters = QPushButton(tr_ui("creator.hole_empty_reset_filters", "Filter zurücksetzen"))
+        self.btn_hole_reset_filters.setFixedHeight(scale(28))
+        self.btn_hole_reset_filters.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_reset_filters.setStyleSheet(self._hole_ghost_btn_style(radius=14))
+        self.btn_hole_reset_filters.clicked.connect(self._reset_hole_scope_filters)
+        self.btn_hole_reset_filters.setVisible(False)
+        es_layout.addWidget(self.btn_hole_reset_filters, 0, Qt.AlignmentFlag.AlignCenter)
+
+        es_layout.addStretch(1)
+        self.hole_table_stack.addWidget(self.hole_empty_state)
+
+        rc_layout.addWidget(self.hole_table_stack, 1)
+        res_layout.addWidget(self.hole_results_card, 1)
+
+        # ── Zone 4: Slim Status & Inline Undo Footer ──
+        footer_row = QHBoxLayout()
+        footer_row.setContentsMargins(scale(2), scale(2), scale(2), 0)
+        footer_row.setSpacing(scale(10))
+
+        self.hole_undo_bar = QFrame()
+        self.hole_undo_bar.setStyleSheet(f"""
+            QFrame {{
+                background-color: #fde8d3;
+                border: 1px solid rgba(211, 84, 0, 0.30);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        undo_l = QHBoxLayout(self.hole_undo_bar)
+        undo_l.setContentsMargins(scale(10), scale(3), scale(10), scale(3))
+        undo_l.setSpacing(scale(8))
+        self.lbl_hole_undo_text = QLabel("")
+        self.lbl_hole_undo_text.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent; border: none;")
+        undo_l.addWidget(self.lbl_hole_undo_text)
+        self.btn_hole_undo = QPushButton(tr_ui("creator.hole_undo_action", "Rückgängig"))
+        self.btn_hole_undo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_undo.setFlat(True)
+        self.btn_hole_undo.setStyleSheet(f"QPushButton {{ background: transparent; border: none; color: #9a3412; font-weight: 700; font-size: {scale(12)}px; padding: 0; }} QPushButton:hover {{ text-decoration: underline; }}")
+        self.btn_hole_undo.clicked.connect(self._undo_last_hole_exemption)
+        undo_l.addWidget(self.btn_hole_undo)
+        self.hole_undo_bar.setVisible(False)
+        footer_row.addWidget(self.hole_undo_bar)
+
+        self.lbl_hole_scan_res = QLabel("")
+        self.lbl_hole_scan_res.setStyleSheet(f"color: {COLORS['light_text']}; font-size: {scale(12)}px; font-weight: 600; background: transparent;")
+        self.lbl_hole_scan_res.setWordWrap(True)
+        footer_row.addWidget(self.lbl_hole_scan_res, 1)
+
+        # Backwards-compatible hidden button for legacy callers
         self.btn_hole_exempt = QPushButton(tr_ui("creator.hole_btn_ignore", "🚫 Auswahl ignorieren"))
         self.btn_hole_exempt.clicked.connect(self.exempt_selected_hole)
-        h_btm.addWidget(self.btn_hole_exempt)
-        self.btn_hole_clear_exempt = QPushButton(tr_ui("creator.hole_btn_clear_exempt", "♻️ Alle Ignorierungen aufheben"))
+        self.btn_hole_exempt.setVisible(False)
+
+        self.btn_hole_clear_exempt = QPushButton("")
+        self.btn_hole_clear_exempt.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_clear_exempt.setFlat(True)
+        self.btn_hole_clear_exempt.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: {COLORS['light_text']};
+                font-size: {scale(12)}px;
+                padding: {scale(2)}px {scale(4)}px;
+            }}
+            QPushButton:hover {{
+                color: #9a3412;
+                text-decoration: underline;
+            }}
+        """)
         self.btn_hole_clear_exempt.clicked.connect(self.clear_all_hole_exemptions)
-        h_btm.addWidget(self.btn_hole_clear_exempt)
-        h_btm.addStretch()
-        main_layout.addLayout(h_btm)
-        
-        layout.addWidget(self.card_hole_main, 1)
-        
-        # Connect mode change
-        self.combo_hole_mode.currentIndexChanged.connect(self.on_hole_mode_change)
-        
-        # Initial state setup
-        self.on_hole_mode_change()
+        self.btn_hole_clear_exempt.setVisible(False)
+        footer_row.addWidget(self.btn_hole_clear_exempt, 0)
+
+        res_layout.addLayout(footer_row)
+
+    def _build_hole_settings_popover(self):
+        self.hole_settings_popover = QFrame(
+            self,
+            Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.hole_settings_popover.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.hole_settings_popover.setStyleSheet(f"background: transparent; border: none; {get_tooltip_style()}")
+        outer = QVBoxLayout(self.hole_settings_popover)
+        outer.setContentsMargins(scale(8), scale(6), scale(8), scale(10))
+
+        card = QFrame()
+        card.setObjectName("HoleSettingsPopoverCard")
+        card.setStyleSheet(f"""
+            QFrame#HoleSettingsPopoverCard {{
+                background-color: #fffdf9;
+                border: 1px solid rgba(62, 39, 35, 0.15);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        shadow = QGraphicsDropShadowEffect(card)
+        shadow.setBlurRadius(scale(18))
+        shadow.setOffset(0, scale(4))
+        shadow.setColor(QColor(62, 39, 35, 42))
+        card.setGraphicsEffect(shadow)
+
+        pl = QVBoxLayout(card)
+        pl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
+        pl.setSpacing(scale(10))
+
+        lbl_title = QLabel(tr_ui("creator.hole_settings_title", "Einstellungen"))
+        lbl_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        pl.addWidget(lbl_title)
+
+        # Row 1: Engine Depth
+        r_depth = QHBoxLayout()
+        r_depth.setSpacing(scale(12))
+        self.lbl_hole_engine_depth = QLabel(tr_ui("creator.hole_engine_depth_label", "Engine-Tiefe:"))
+        self.lbl_hole_engine_depth.setToolTip(tr_ui("creator.hole_engine_depth_tooltip", "Stockfish-Rechentiefe für die Verlust-Analyse unanalysierter Gegnerzüge."))
+        self.lbl_hole_engine_depth.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent;\n{get_tooltip_style()}")
+        r_depth.addWidget(self.lbl_hole_engine_depth)
+        r_depth.addStretch(1)
+
+        self.combo_hole_engine_depth = QComboBox()
+        self.combo_hole_engine_depth.setFixedWidth(scale(74))
+        self.combo_hole_engine_depth.addItems(["10", "12", "14", "16", "18", "20", "22", "25"])
+        saved_depth = str(self.config.get("hole_engine_depth", "18"))
+        if self.combo_hole_engine_depth.findText(saved_depth) != -1:
+            self.combo_hole_engine_depth.setCurrentText(saved_depth)
+        else:
+            self.combo_hole_engine_depth.setCurrentText("18")
+        self.combo_hole_engine_depth.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_engine_depth.currentTextChanged.connect(self._on_hole_engine_depth_changed)
+        r_depth.addWidget(self.combo_hole_engine_depth)
+        pl.addLayout(r_depth)
+
+        # Row 2: Recommendation Rules
+        self.btn_hole_rec_settings = QPushButton(tr_ui("creator.hole_btn_rec_settings", "Empfehlungsregeln öffnen…"))
+        self.btn_hole_rec_settings.setToolTip(tr_ui("creator.hole_btn_rec_settings_tooltip", "Regeln für automatische Level-Empfehlungen konfigurieren (Schwellenwerte für Popularität & Engine-Verlust)"))
+        self.btn_hole_rec_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hole_rec_settings.setFixedHeight(scale(30))
+        self.btn_hole_rec_settings.setStyleSheet(self._hole_ghost_btn_style(radius=8))
+        self.btn_hole_rec_settings.clicked.connect(self._open_hole_rec_from_popover)
+        pl.addWidget(self.btn_hole_rec_settings)
+
+        # Divider
+        div = QFrame()
+        div.setFixedHeight(1)
+        div.setStyleSheet("background-color: rgba(62, 39, 35, 0.09); border: none;")
+        pl.addWidget(div)
+
+        # Row 3: Ignored Positions
+        r_ign = QHBoxLayout()
+        r_ign.setSpacing(scale(10))
+        self.lbl_popover_exempt = QLabel("")
+        self.lbl_popover_exempt.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        r_ign.addWidget(self.lbl_popover_exempt, 1)
+
+        self.btn_popover_clear_exempt = QPushButton(tr_ui("creator.hole_popover_clear", "Aufheben"))
+        self.btn_popover_clear_exempt.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_popover_clear_exempt.setFlat(True)
+        self.btn_popover_clear_exempt.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: #9a3412;
+                font-weight: 600;
+                font-size: {scale(11)}px;
+                padding: {scale(2)}px {scale(4)}px;
+            }}
+            QPushButton:hover {{ text-decoration: underline; }}
+            QPushButton:disabled {{ color: rgba(62, 39, 35, 0.30); }}
+        """)
+        self.btn_popover_clear_exempt.clicked.connect(self._clear_exemptions_from_popover)
+        r_ign.addWidget(self.btn_popover_clear_exempt)
+        pl.addLayout(r_ign)
+
+        outer.addWidget(card)
+        self.hole_settings_popover.setMinimumWidth(scale(255))
+
+    def _open_hole_settings_popover(self, anchor_btn: QWidget):
+        self._refresh_hole_exemption_ui()
+        self.hole_settings_popover.adjustSize()
+        pos = anchor_btn.mapToGlobal(QPoint(anchor_btn.width() - self.hole_settings_popover.width() + scale(8), anchor_btn.height() + scale(2)))
+        screen = anchor_btn.screen() or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            pos.setX(max(avail.left() + 4, min(pos.x(), avail.right() - self.hole_settings_popover.width() - 4)))
+            pos.setY(max(avail.top() + 4, min(pos.y(), avail.bottom() - self.hole_settings_popover.height() - 4)))
+        self.hole_settings_popover.move(pos)
+        self.hole_settings_popover.show()
+
+    def _open_hole_rec_from_popover(self):
+        if hasattr(self, "hole_settings_popover") and self.hole_settings_popover:
+            self.hole_settings_popover.hide()
+        self.open_hole_recommendation_settings_dialog()
+
+    def _clear_exemptions_from_popover(self):
+        if hasattr(self, "hole_settings_popover") and self.hole_settings_popover:
+            self.hole_settings_popover.hide()
+        self.clear_all_hole_exemptions()
+
+    def _sync_combo_by_data(self, src: QComboBox, dst: QComboBox):
+        if not src or not dst:
+            return
+        val = src.currentData()
+        dst.blockSignals(True)
+        matched = False
+        for i in range(dst.count()):
+            if dst.itemData(i) == val:
+                dst.setCurrentIndex(i)
+                matched = True
+                break
+        if not matched and dst.count() > 0:
+            dst.setCurrentIndex(0)
+        dst.blockSignals(False)
+
+    def _sync_variation_combos(self, source: str):
+        if source == "hub":
+            self._sync_combo_by_data(self.combo_hub_variation, self.combo_hole_variation)
+        else:
+            self._sync_combo_by_data(self.combo_hole_variation, self.combo_hub_variation)
+
+    def _sync_max_ply_combos(self, source: str):
+        if source == "hub":
+            self._sync_combo_by_data(self.combo_hub_max_ply, self.combo_hole_max_ply)
+        else:
+            self._sync_combo_by_data(self.combo_hole_max_ply, self.combo_hub_max_ply)
+
+    def _sync_threshold_combos(self, source: str):
+        if source == "hub":
+            self._sync_combo_by_data(self.combo_hub_threshold, self.combo_hole_threshold)
+        else:
+            self._sync_combo_by_data(self.combo_hole_threshold, self.combo_hub_threshold)
+
+    def _refresh_hole_hub_level_availability(self):
+        levels = self.backend.get_repertoire_levels() if self.backend else []
+        can_multi = len(levels) >= 2
+        hint = tr_ui("creator.hole_hub_min_levels_hint", "Mind. 2 Levels nötig")
+        for row_attr, sub_attr, btn_attr, default_sub in (
+            ("hub_row_priority", "lbl_hub_prio_sub", "btn_hub_run_priority", tr_ui("creator.hole_hub_prio_sub", "Häufige Züge in ein wichtigeres Level heben")),
+            ("hub_row_level_down", "lbl_hub_down_sub", "btn_hub_run_level_down", tr_ui("creator.hole_hub_down_sub", "Seltene Züge in ein tieferes Level stufen")),
+        ):
+            row_w = getattr(self, row_attr, None)
+            sub_w = getattr(self, sub_attr, None)
+            btn_w = getattr(self, btn_attr, None)
+            if row_w:
+                row_w.setEnabled(can_multi)
+            if btn_w:
+                btn_w.setEnabled(can_multi)
+            if sub_w:
+                sub_w.setText(default_sub if can_multi else hint)
+
+    def _refresh_hole_hub_badges(self):
+        counts = getattr(self, "_hole_session_counts", {}) or {}
+        mapping = {
+            "holes": getattr(self, "lbl_hub_badge_holes", None),
+            "unanswered": getattr(self, "lbl_hub_badge_unanswered", None),
+            "priority": getattr(self, "lbl_hub_badge_priority", None),
+            "level_down": getattr(self, "lbl_hub_badge_level_down", None),
+            "level_check": getattr(self, "lbl_hub_badge_level_check", None),
+        }
+        for mode_key, lbl in mapping.items():
+            if not lbl:
+                continue
+            if mode_key not in counts:
+                lbl.setVisible(False)
+                continue
+            cnt = int(counts[mode_key])
+            if cnt == 0:
+                lbl.setText(tr_ui("creator.hole_hub_badge_clean", "✓ 0"))
+                lbl.setStyleSheet(f"""
+                    background-color: rgba(22, 163, 74, 0.12);
+                    color: #166534;
+                    border-radius: {scale(8)}px;
+                    padding: {scale(2)}px {scale(7)}px;
+                    font-size: {scale(11)}px;
+                    font-weight: 700;
+                """)
+            else:
+                lbl.setText(tr_ui("creator.hole_hub_badge_open", "{count} offen", count=cnt))
+                lbl.setStyleSheet(f"""
+                    background-color: rgba(211, 84, 0, 0.12);
+                    color: #9a3412;
+                    border-radius: {scale(8)}px;
+                    padding: {scale(2)}px {scale(7)}px;
+                    font-size: {scale(11)}px;
+                    font-weight: 700;
+                """)
+            lbl.setVisible(True)
+
+    def _refresh_hole_exemption_ui(self):
+        count = self.backend.get_hole_exemption_count() if (self.backend and hasattr(self.backend, "get_hole_exemption_count")) else 0
+        if hasattr(self, "lbl_popover_exempt") and self.lbl_popover_exempt:
+            if count == 1:
+                self.lbl_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_one", "1 Stellung ignoriert"))
+            else:
+                self.lbl_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_count", "{count} Stellungen ignoriert", count=count))
+        if hasattr(self, "btn_popover_clear_exempt") and self.btn_popover_clear_exempt:
+            self.btn_popover_clear_exempt.setEnabled(count > 0)
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        if hasattr(self, "btn_hole_clear_exempt") and self.btn_hole_clear_exempt:
+            can_exempt = mode in ("holes", "unanswered", "transpositions")
+            self.btn_hole_clear_exempt.setVisible(can_exempt and count > 0)
+            if count > 0:
+                self.btn_hole_clear_exempt.setText(tr_ui("creator.hole_footer_ignored_reset", "{count} ignoriert · Zurücksetzen", count=count))
+
+    def _set_hole_empty_state(self, state: str):
+        if not hasattr(self, "hole_table_stack") or not self.hole_table_stack:
+            return
+        if state == "table":
+            self.hole_table_stack.setCurrentWidget(self.table_holes)
+            return
+        if state == "scanning":
+            self.lbl_hole_empty_icon.setPixmap(get_audit_icon("search", 28, color="#9a3412").pixmap(scale(28), scale(28)))
+            self.lbl_hole_empty_title.setText(tr_ui("creator.hole_empty_scanning_title", "Suche läuft…"))
+            self.lbl_hole_empty_sub.setText(tr_ui("creator.hole_empty_scanning_sub", "Stellungen werden analysiert…"))
+            self.btn_hole_reset_filters.setVisible(False)
+        elif state == "clean":
+            self.lbl_hole_empty_icon.setPixmap(get_audit_icon("check_circle", 30, color="#15803d").pixmap(scale(30), scale(30)))
+            self.lbl_hole_empty_title.setText(tr_ui("creator.hole_empty_clean_title", "Alles abgedeckt!"))
+            self.lbl_hole_empty_sub.setText(tr_ui("creator.hole_empty_clean_sub", "Für die aktuellen Filter wurden keine Probleme gefunden."))
+            has_filters = bool(
+                (hasattr(self, "combo_hole_variation") and self.combo_hole_variation.currentData() is not None)
+                or (hasattr(self, "combo_hole_max_ply") and self.combo_hole_max_ply.currentData() is not None)
+            )
+            self.btn_hole_reset_filters.setVisible(has_filters)
+        else:  # idle
+            self.lbl_hole_empty_icon.setPixmap(get_audit_icon("search", 26, color="#78716c").pixmap(scale(26), scale(26)))
+            mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else ""
+            self.lbl_hole_empty_title.setText(self.combo_hole_mode.currentText() if hasattr(self, "combo_hole_mode") else "")
+            self.lbl_hole_empty_sub.setText(tr_ui("creator.hole_empty_idle_hint", "Klicke auf Suchen, um die Prüfung zu starten."))
+            self.btn_hole_reset_filters.setVisible(False)
+        self.hole_table_stack.setCurrentWidget(self.hole_empty_state)
+
+    def _reset_hole_scope_filters(self):
+        if hasattr(self, "combo_hole_variation") and self.combo_hole_variation:
+            self.combo_hole_variation.setCurrentIndex(0)
+        if hasattr(self, "combo_hole_max_ply") and self.combo_hole_max_ply:
+            self.combo_hole_max_ply.setCurrentIndex(0)
+        self.run_hole_scan()
+
+    def _open_hole_mode_from_hub(self, mode: str, auto_scan: bool = True):
+        if not hasattr(self, "combo_hole_mode") or not self.combo_hole_mode:
+            return
+        idx = self.combo_hole_mode.findData(mode)
+        if idx == -1:
+            return
+        prev_mode = getattr(self, "_active_hole_mode", None)
+        already_populated = (prev_mode == mode and self.table_holes.rowCount() > 0 and not getattr(self, "_hole_filters_dirty", False))
+
+        if self.combo_hole_mode.currentIndex() != idx:
+            self.combo_hole_mode.setCurrentIndex(idx)
+        else:
+            self.on_hole_mode_change()
+        self.hole_stack.setCurrentIndex(1)
+
+        if mode in ("priority", "level_down"):
+            self.update_hole_level_combo()
+            if self.combo_hole_level.currentData() is None and self.combo_hole_level.count() > 1:
+                self.combo_hole_level.setCurrentIndex(1)
+
+        if auto_scan and not already_populated:
+            self.run_hole_scan()
+        elif already_populated:
+            self.hole_table_stack.setCurrentWidget(self.table_holes)
+
+    def _return_to_hole_hub(self):
+        if hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning():
+            self.stop_hole_scan(silent=True)
+        self._refresh_hole_hub_level_availability()
+        self._refresh_hole_hub_badges()
+        self._refresh_hole_exemption_ui()
+        if hasattr(self, "hole_stack") and self.hole_stack:
+            self.hole_stack.setCurrentIndex(0)
+
+    def _on_user_hole_filter_activated(self, _index: int = 0):
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        if mode in ("holes", "priority", "level_down"):
+            self._hole_filters_dirty = True
+            if mode in ("priority", "level_down"):
+                if hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning():
+                    self.stop_hole_scan(silent=True)
+                if hasattr(self, "table_holes") and self.table_holes:
+                    self.table_holes.setRowCount(0)
+                if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
+                    self.lbl_hole_scan_res.setText("")
+                if hasattr(self, "_set_hole_empty_state"):
+                    self._set_hole_empty_state("idle")
+            if hasattr(self, "btn_hole_scan") and self.btn_hole_scan and not (hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning()):
+                self.btn_hole_scan.setStyleSheet(self._hole_primary_btn_style(dirty=True, radius=15))
+        elif mode in ("unanswered", "level_check"):
+            self.run_hole_scan()
 
     def _set_hole_table_headers_for_mode(self, mode: str):
         if not hasattr(self, "table_holes") or not self.table_holes:
@@ -8837,7 +10013,7 @@ class CreatorWindow(QMainWindow):
             self.table_holes.setHorizontalHeaderLabels([
                 tr_ui("creator.hole_header_pop", "Pop %"),
                 tr_ui("creator.hole_header_move", "Zug"),
-                tr_ui("creator.hole_header_eval_loss", "Engine-Verlust"),
+                tr_ui("creator.hole_header_eval_loss", "Verlust"),
                 tr_ui("creator.hole_header_action_level", "Zu Level")
             ])
             hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -8906,45 +10082,32 @@ class CreatorWindow(QMainWindow):
         self._active_hole_mode = mode
 
         if mode_changed:
+            self._hole_filters_dirty = False
             if hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning():
                 self.stop_hole_scan(silent=True)
             if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
                 self.lbl_hole_scan_res.setText("")
+            if prev_mode is not None and getattr(self, "_hole_ui_initialized", False) and hasattr(self, "hole_stack") and self.hole_stack:
+                self.hole_stack.setCurrentIndex(1)
 
-        can_exempt = mode in ("holes", "unanswered", "transpositions")
-        if hasattr(self, "btn_hole_exempt") and self.btn_hole_exempt:
-            self.btn_hole_exempt.setVisible(can_exempt)
-        if hasattr(self, "btn_hole_clear_exempt") and self.btn_hole_clear_exempt:
-            self.btn_hole_clear_exempt.setVisible(can_exempt)
-        if hasattr(self, "chk_recheck_unadded") and self.chk_recheck_unadded:
-            self.chk_recheck_unadded.setVisible(mode == "transpositions")
-
-        is_holes = (mode == "holes")
         is_prio_or_down = (mode in ("priority", "level_down"))
-        is_level_check = (mode == "level_check")
-
         has_threshold = mode in ("holes", "priority", "level_down")
+
         if hasattr(self, "lbl_hole_threshold") and self.lbl_hole_threshold:
             self.lbl_hole_threshold.setVisible(has_threshold)
             if mode == "level_down":
-                self.lbl_hole_threshold.setText(tr_ui("creator.hole_label_max_popularity", "Max. Popularität:"))
+                self.lbl_hole_threshold.setText(tr_ui("creator.hole_label_max_popularity", "Max. Pop:"))
             else:
-                self.lbl_hole_threshold.setText(tr_ui("creator.hole_label_popularity", "Min. Popularität:"))
+                self.lbl_hole_threshold.setText(tr_ui("creator.hole_label_popularity", "Min. Pop:"))
         if hasattr(self, "combo_hole_threshold") and self.combo_hole_threshold:
             self.combo_hole_threshold.setVisible(has_threshold)
-
-        if hasattr(self, "lbl_hole_engine_depth") and self.lbl_hole_engine_depth:
-            self.lbl_hole_engine_depth.setVisible(is_holes)
-        if hasattr(self, "combo_hole_engine_depth") and self.combo_hole_engine_depth:
-            self.combo_hole_engine_depth.setVisible(is_holes)
-
-        if hasattr(self, "btn_hole_rec_settings") and self.btn_hole_rec_settings:
-            self.btn_hole_rec_settings.setVisible(is_holes)
 
         if hasattr(self, "lbl_hole_level") and self.lbl_hole_level:
             self.lbl_hole_level.setVisible(is_prio_or_down)
         if hasattr(self, "combo_hole_level") and self.combo_hole_level:
             self.combo_hole_level.setVisible(is_prio_or_down)
+        if hasattr(self, "hole_filter_row_params") and self.hole_filter_row_params:
+            self.hole_filter_row_params.setVisible(has_threshold or is_prio_or_down)
 
         show_var_depth_filters = (mode != "transpositions")
         for attr in ("lbl_hole_variation", "combo_hole_variation", "lbl_hole_max_ply", "combo_hole_max_ply"):
@@ -8955,45 +10118,51 @@ class CreatorWindow(QMainWindow):
         if is_prio_or_down:
             self.update_hole_level_combo()
 
-        if mode == "holes":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_holes_desc", "Sucht unbekannte Züge, welche laut Datenbank eine gewisse Popularität haben."))
-        elif mode == "unanswered":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_unanswered_desc", "Findet Stellungen, in denen der Gegner gezogen hat, du aber noch keine Antwort im Repertoire hinterlegt hast."))
-        elif mode == "priority":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_priority_desc", "Findet Züge in einem Level, die häufiger als die angegebene Popularität gespielt werden."))
-        elif mode == "level_down":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_down_desc", "Findet Züge in einem Level, die seltener als die angegebene Popularität gespielt werden."))
-        elif mode == "level_check":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_check_desc", "Findet Probleme mit der Level einstufung"))
-        elif mode == "transpositions":
-            self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_transpositions_desc", "Findet 1- und 2-zügige Überleitungen im gesamten Repertoire, die noch nicht verknüpft sind."))
+        if hasattr(self, "lbl_mode_desc") and self.lbl_mode_desc:
+            if mode == "holes":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_holes_desc", "Sucht unbekannte Züge, welche laut Datenbank eine gewisse Popularität haben."))
+            elif mode == "unanswered":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_unanswered_desc", "Findet Stellungen, in denen der Gegner gezogen hat, du aber noch keine Antwort im Repertoire hinterlegt hast."))
+            elif mode == "priority":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_priority_desc", "Findet Züge in einem Level, die häufiger als die angegebene Popularität gespielt werden."))
+            elif mode == "level_down":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_down_desc", "Findet Züge in einem Level, die seltener als die angegebene Popularität gespielt werden."))
+            elif mode == "level_check":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_check_desc", "Findet Probleme mit der Level einstufung"))
+            elif mode == "transpositions":
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_transpositions_desc", "Findet 1- und 2-zügige Überleitungen im gesamten Repertoire, die noch nicht verknüpft sind."))
 
         if mode_changed:
             self._set_hole_table_headers_for_mode(mode)
+            self._set_hole_empty_state("idle")
+        self._refresh_hole_exemption_ui()
         self.update_hole_data_warning()
 
     def update_hole_variation_combo(self):
-        """Populates combo_hole_variation with hierarchical V1 -> V2 structure from active repertoire."""
-        combo = getattr(self, "combo_hole_variation", None)
-        if combo is None:
+        """Populates combo_hole_variation and combo_hub_variation with hierarchical V1 -> V2 structure."""
+        combos = [c for c in (getattr(self, "combo_hole_variation", None), getattr(self, "combo_hub_variation", None)) if c is not None]
+        if not combos:
             return
-        prev_data = combo.currentData()
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
+        prev_data = combos[0].currentData()
+        structure = {}
         if self.backend and self.backend.session:
             lang = self.get_notation_lang() if hasattr(self, "get_notation_lang") else None
             structure = self.backend.get_variation_structure(lang=lang)
+
+        for combo in combos:
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
             for v1, v2_list in structure.items():
                 combo.addItem(v1, userData=(v1, None))
                 for v2 in v2_list:
                     combo.addItem(f"  └ {v2}", userData=(v1, v2))
-        if prev_data is not None:
-            for i in range(combo.count()):
-                if combo.itemData(i) == prev_data:
-                    combo.setCurrentIndex(i)
-                    break
-        combo.blockSignals(False)
+            if prev_data is not None:
+                for i in range(combo.count()):
+                    if combo.itemData(i) == prev_data:
+                        combo.setCurrentIndex(i)
+                        break
+            combo.blockSignals(False)
 
     def update_hole_data_warning(self):
         """Checks cached Lichess Explorer coverage for the active repo and updates the Hole Finder warning banner."""
@@ -9087,11 +10256,11 @@ class CreatorWindow(QMainWindow):
 
         if hasattr(self, "btn_hole_scan") and self.btn_hole_scan:
             self.btn_hole_scan.setEnabled(True)
-            self.btn_hole_scan.setText(tr_ui("creator.hole_btn_scan", "🔎 Suchen"))
+            self.btn_hole_scan.setText(tr_ui("creator.hole_btn_scan", "Suchen"))
+            self.btn_hole_scan.setIcon(get_audit_icon("search", 14))
             self.btn_hole_scan.setToolTip("")
-            self.btn_hole_scan.setStyleSheet("")
-            self.btn_hole_scan.setProperty("class", "GlassPill")
-            self.repolish(self.btn_hole_scan)
+            if hasattr(self, "_hole_primary_btn_style"):
+                self.btn_hole_scan.setStyleSheet(self._hole_primary_btn_style(dirty=getattr(self, "_hole_filters_dirty", False), radius=15))
 
         if not silent and hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
             row_count = self.table_holes.rowCount() if hasattr(self, "table_holes") and self.table_holes else 0
@@ -9104,6 +10273,11 @@ class CreatorWindow(QMainWindow):
         """Clears search results, stops active scan threads, and resets search tab UI state."""
         self.stop_hole_scan(silent=True)
         self._active_hole_mode = None
+        self._hole_filters_dirty = False
+        self._hole_session_counts = {}
+        self._last_ignored_hole = None
+        if hasattr(self, "_hide_hole_undo_bar"):
+            self._hide_hole_undo_bar()
 
         if hasattr(self, 'lbl_hole_scan_res') and self.lbl_hole_scan_res:
             self.lbl_hole_scan_res.setText("")
@@ -9111,6 +10285,15 @@ class CreatorWindow(QMainWindow):
         if hasattr(self, 'table_holes') and self.table_holes:
             self.table_holes.setRowCount(0)
             self.table_holes.setColumnHidden(0, False)
+
+        if hasattr(self, 'hole_stack') and self.hole_stack:
+            self.hole_stack.setCurrentIndex(0)
+        if hasattr(self, '_refresh_hole_hub_level_availability'):
+            self._refresh_hole_hub_level_availability()
+        if hasattr(self, '_refresh_hole_hub_badges'):
+            self._refresh_hole_hub_badges()
+        if hasattr(self, '_refresh_hole_exemption_ui'):
+            self._refresh_hole_exemption_ui()
 
         if hasattr(self, 'global_transpos_thread') and self.global_transpos_thread and self.global_transpos_thread.isRunning():
             try:
@@ -9122,7 +10305,9 @@ class CreatorWindow(QMainWindow):
 
         if hasattr(self, 'btn_global_transpos_scan') and self.btn_global_transpos_scan:
             self.btn_global_transpos_scan.setEnabled(True)
-            self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan", "🔎 Repertoire scannen"))
+            self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
+            self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 14, "#9a3412"))
+            self.btn_global_transpos_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
 
         if hasattr(self, 'lbl_global_transpos_status') and self.lbl_global_transpos_status:
             self.lbl_global_transpos_status.setText("")
@@ -9297,52 +10482,60 @@ class CreatorWindow(QMainWindow):
         if not hasattr(self, "_prio_btn_promote_style") or self._prio_btn_promote_style is None:
             self._prio_btn_promote_style = f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #27ae60, stop:1 #2ecc71);
-                    color: white;
-                    font-weight: bold;
+                    background-color: rgba(22, 163, 74, 0.13);
+                    color: #166534;
+                    font-weight: 600;
                     font-size: {scale(10)}px;
                     border-radius: {scale(11)}px;
                     padding: 0 {scale(8)}px;
-                    border: none;
+                    border: 1px solid rgba(22, 163, 74, 0.40);
                 }}
                 QPushButton:hover {{
-                    background: #219150;
+                    background-color: rgba(22, 163, 74, 0.22);
+                    border-color: rgba(22, 163, 74, 0.65);
                 }}
                 QPushButton:pressed {{
-                    background: #196f3d;
+                    background-color: rgba(22, 163, 74, 0.30);
                 }}
                 QPushButton:disabled {{
-                    background: rgba(0, 0, 0, 0.1);
+                    background: rgba(0, 0, 0, 0.05);
                     color: rgba(0, 0, 0, 0.3);
+                    border-color: rgba(0, 0, 0, 0.08);
                 }}
+                {get_tooltip_style()}
             """
             self._prio_btn_demote_style = f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #e67e22, stop:1 #d35400);
-                    color: white;
-                    font-weight: bold;
+                    background-color: rgba(211, 84, 0, 0.12);
+                    color: #9a3412;
+                    font-weight: 600;
                     font-size: {scale(10)}px;
                     border-radius: {scale(11)}px;
                     padding: 0 {scale(8)}px;
-                    border: none;
+                    border: 1px solid rgba(211, 84, 0, 0.38);
                 }}
                 QPushButton:hover {{
-                    background: #ba4a00;
+                    background-color: rgba(211, 84, 0, 0.20);
+                    border-color: rgba(211, 84, 0, 0.60);
                 }}
                 QPushButton:pressed {{
-                    background: #a04000;
+                    background-color: rgba(211, 84, 0, 0.28);
                 }}
                 QPushButton:disabled {{
-                    background: rgba(0, 0, 0, 0.1);
+                    background: rgba(0, 0, 0, 0.05);
                     color: rgba(0, 0, 0, 0.3);
+                    border-color: rgba(0, 0, 0, 0.08);
                 }}
+                {get_tooltip_style()}
             """
             self._prio_lbl_style = f"""
                 QLabel {{
-                    color: {COLORS['brown_text']};
+                    color: {COLORS['light_text']};
                     font-size: {scale(11)}px;
-                    font-weight: bold;
+                    font-weight: 600;
+                    background: transparent;
                 }}
+                {get_tooltip_style()}
             """
 
         if is_prio:
@@ -9391,6 +10584,8 @@ class CreatorWindow(QMainWindow):
                     self.table_holes.setRowCount(0)
                 if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
                     self.lbl_hole_scan_res.setText("")
+                if hasattr(self, "_set_hole_empty_state"):
+                    self._set_hole_empty_state("idle")
 
     def apply_single_move_level_action(self, data: dict, target_level: int, mode: str):
         """Applies level change to a single move from a table row, refreshes the repertoire, and updates UI."""
@@ -9425,123 +10620,303 @@ class CreatorWindow(QMainWindow):
                 self.table_holes.removeRow(row_to_del)
 
             remaining = self.table_holes.rowCount()
+            if hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts[mode] = remaining
+                if hasattr(self, "_refresh_hole_hub_badges"):
+                    self._refresh_hole_hub_badges()
             if remaining == 0:
                 self.lbl_hole_scan_res.setText(tr_ui("creator.all_priority_moves_handled", "✓ Alle Züge wurden angepasst."))
+                if hasattr(self, "_set_hole_empty_state"):
+                    self._set_hole_empty_state("clean")
             else:
                 self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {remaining} Ergebnisse gefunden.", count=remaining))
+
+    def _overhaul_emerald_btn_style(self, radius: int = 19) -> str:
+        """Restrained soft-emerald glass style for Resume Session CTA."""
+        rad = max(6, scale(radius) - 2)
+        return f"""
+            QPushButton {{
+                background-color: rgba(22, 163, 74, 0.13);
+                color: #166534;
+                border: 1px solid rgba(22, 163, 74, 0.42);
+                border-radius: {rad}px;
+                padding: 0 {scale(16)}px;
+                font-weight: 600;
+                font-size: {scale(13)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(22, 163, 74, 0.22);
+                border-color: rgba(22, 163, 74, 0.65);
+            }}
+            QPushButton:pressed {{
+                background-color: rgba(22, 163, 74, 0.30);
+            }}
+            {get_tooltip_style()}
+        """
+
+    def _overhaul_progress_style(self, completed: bool = False) -> str:
+        chunk_color = "#16a34a" if completed else COLORS['burnt_orange']
+        return f"""
+            QProgressBar {{
+                border: none;
+                border-radius: {scale(5)}px;
+                background-color: rgba(62, 39, 35, 0.09);
+            }}
+            QProgressBar::chunk {{
+                background-color: {chunk_color};
+                border-radius: {scale(5)}px;
+            }}
+        """
 
     def init_kontrolle_tab(self):
         layout = QVBoxLayout(self.tab_kontrolle)
         layout.setContentsMargins(0, scale(5), 0, 0)
-        layout.setSpacing(scale(15))
-        
-        # Single Unified Glass Dashboard Card
+        layout.setSpacing(scale(12))
+
+        # Single Unified Outer Glass Card (matches HoleFinderMainCard)
         self.card_main = QFrame()
         self.card_main.setObjectName("OverhaulMainCard")
-        self.repolish(self.card_main)
-        
-        main_layout = QVBoxLayout(self.card_main)
-        main_layout.setContentsMargins(scale(10), scale(10), scale(10), scale(10))
-        main_layout.setSpacing(scale(20))
-        
-        # HEADER
-        header_layout = QHBoxLayout()
-        lbl_title = QLabel(tr_ui("creator.overhaul_title", "Repertoire Kontrolle"))
-        lbl_title.setStyleSheet(f"font-size: {scale(20)}px; font-weight: bold; color: {COLORS['brown_text']};")
-        lbl_title.setWordWrap(True)
-        header_layout.addWidget(lbl_title)
-        
-        self.lbl_overhaul_status = QLabel(tr_ui("creator.overhaul_status_no_session", "Keine aktive Session"))
-        self.lbl_overhaul_status.setStyleSheet(f"color: {COLORS['light_text']}; font-style: italic;")
-        self.lbl_overhaul_status.setWordWrap(True)
-        header_layout.addWidget(self.lbl_overhaul_status)
-        header_layout.addStretch()
-        main_layout.addLayout(header_layout)
-        
-        # PROGRESS BAR
-        self.pb_overhaul = QProgressBar()
-        self.pb_overhaul.setValue(0)
-        self.pb_overhaul.setFormat(tr_ui("creator.overhaul_pb_format", "%v / %m Stellungen (%p%)"))
-        self.pb_overhaul.setMinimumHeight(scale(30))
-        # Use custom styling for progress bar to match burnt-orange palette
-        self.pb_overhaul.setStyleSheet(f"""
-            QProgressBar {{
-                border: 1px solid rgba(255, 255, 255, 0.1);
-                border-radius: {scale(15)}px;
-                background-color: rgba(0, 0, 0, 0.2);
-                text-align: center;
-                color: white;
-                font-weight: bold;
-            }}
-            QProgressBar::chunk {{
-                background-color: {COLORS['burnt_orange']};
+        self.card_main.setStyleSheet(f"""
+            #OverhaulMainCard {{
+                background-color: {COLORS['glass_bg']};
+                border: 1px solid {COLORS['glass_border']};
                 border-radius: {scale(15)}px;
             }}
         """)
-        main_layout.addWidget(self.pb_overhaul)
-        
-        # SETTINGS (No longer a group box, just integrated)
-        settings_layout = QHBoxLayout()
-        settings_layout.setSpacing(scale(15))
-        
+        self.repolish(self.card_main)
+
+        card_outer = QVBoxLayout(self.card_main)
+        card_outer.setContentsMargins(scale(4), scale(4), scale(4), scale(4))
+        card_outer.setSpacing(0)
+
+        self.overhaul_scroll = QScrollArea()
+        self.overhaul_scroll.setWidgetResizable(True)
+        self.overhaul_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.overhaul_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.overhaul_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        card_outer.addWidget(self.overhaul_scroll, 1)
+
+        overhaul_content = QWidget()
+        overhaul_content.setStyleSheet("background: transparent;")
+        main_layout = QVBoxLayout(overhaul_content)
+        main_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        main_layout.setContentsMargins(scale(8), scale(8), scale(8), scale(8))
+        main_layout.setSpacing(scale(10))
+        self.overhaul_scroll.setWidget(overhaul_content)
+
+        # ── Inset Status, Progress & Scope Card ──
+        self.overhaul_status_card = QFrame()
+        self.overhaul_status_card.setObjectName("OverhaulStatusCard")
+        self.overhaul_status_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.overhaul_status_card.setStyleSheet(f"""
+            QFrame#OverhaulStatusCard {{
+                background-color: rgba(255, 255, 255, 0.66);
+                border: 1px solid rgba(62, 39, 35, 0.12);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        sc_layout = QVBoxLayout(self.overhaul_status_card)
+        sc_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        sc_layout.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
+        sc_layout.setSpacing(scale(9))
+
+        # Top row: Status pill left | Count, left & percentage right
+        top_row = QHBoxLayout()
+        top_row.setSpacing(scale(8))
+
+        self.lbl_overhaul_status = QLabel(tr_ui("creator.overhaul_status_no_session", "Keine aktive Session"))
+        self.lbl_overhaul_status.setWordWrap(False)
+        self.lbl_overhaul_status.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        top_row.addWidget(self.lbl_overhaul_status)
+
+        top_row.addStretch(1)
+
+        self.lbl_overhaul_count = QLabel(tr_ui("creator.overhaul_progress_count", "{checked} / {total} Stellungen", checked=0, total=0))
+        self.lbl_overhaul_count.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']}; font-weight: 600; background: transparent;")
+        top_row.addWidget(self.lbl_overhaul_count)
+
+        self.lbl_overhaul_left = QLabel("")
+        self.lbl_overhaul_left.setStyleSheet(f"font-size: {scale(11)}px; color: #78716c; font-weight: 600; background: transparent;")
+        self.lbl_overhaul_left.setVisible(False)
+        top_row.addWidget(self.lbl_overhaul_left)
+
+        self.lbl_overhaul_pct = QLabel("0%")
+        self.lbl_overhaul_pct.setStyleSheet(f"font-size: {scale(13)}px; color: {COLORS['brown_text']}; font-weight: 700; background: transparent;")
+        top_row.addWidget(self.lbl_overhaul_pct)
+        sc_layout.addLayout(top_row)
+
+        # Slim modern progress bar
+        self.pb_overhaul = QProgressBar()
+        self.pb_overhaul.setValue(0)
+        self.pb_overhaul.setTextVisible(False)
+        self.pb_overhaul.setFixedHeight(scale(10))
+        self.pb_overhaul.setStyleSheet(self._overhaul_progress_style(completed=False))
+        sc_layout.addWidget(self.pb_overhaul)
+
+        # Compact current-position status pill row (shown during active/paused sessions)
+        pos_row = QHBoxLayout()
+        pos_row.setContentsMargins(0, 0, 0, 0)
+        pos_row.setSpacing(scale(6))
+        self.lbl_overhaul_pos_status = QLabel("")
+        self.lbl_overhaul_pos_status.setWordWrap(False)
+        self.lbl_overhaul_pos_status.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.lbl_overhaul_pos_status.setVisible(False)
+        pos_row.addWidget(self.lbl_overhaul_pos_status)
+        pos_row.addStretch(1)
+        sc_layout.addLayout(pos_row)
+
+        # Subtle hairline divider
+        div = QFrame()
+        div.setFixedHeight(1)
+        div.setStyleSheet("background-color: rgba(62, 39, 35, 0.08); border: none;")
+        sc_layout.addWidget(div)
+
+        # Scope Filter Grid (clean aligned 2-row form so combos never clip on narrow panes)
+        settings_grid = QGridLayout()
+        settings_grid.setContentsMargins(0, 0, 0, 0)
+        settings_grid.setHorizontalSpacing(scale(10))
+        settings_grid.setVerticalSpacing(scale(6))
+
         lbl_level = QLabel(tr_ui("creator.overhaul_label_level", "Prüf-Level:"))
-        lbl_level.setWordWrap(True)
-        settings_layout.addWidget(lbl_level)
+        lbl_level.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
+        settings_grid.addWidget(lbl_level, 0, 0)
+
         self.combo_overhaul_level = QComboBox()
-        self.combo_overhaul_level.setMinimumWidth(scale(90))
-        settings_layout.addWidget(self.combo_overhaul_level)
-        
+        self.combo_overhaul_level.setFixedHeight(scale(30))
+        self.combo_overhaul_level.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.combo_overhaul_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_overhaul_level.setMinimumContentsLength(10)
+        self.combo_overhaul_level.setStyleSheet(self._hole_combo_style(font_size=12, height=28))
+        settings_grid.addWidget(self.combo_overhaul_level, 0, 1)
+
         lbl_variation = QLabel(tr_ui("creator.overhaul_label_variation", "Variante:"))
-        lbl_variation.setWordWrap(True)
-        settings_layout.addWidget(lbl_variation)
+        lbl_variation.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
+        settings_grid.addWidget(lbl_variation, 1, 0)
+
         self.combo_overhaul_variation = QComboBox()
         self.combo_overhaul_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
-        self.combo_overhaul_variation.setMinimumWidth(scale(110))
-        settings_layout.addWidget(self.combo_overhaul_variation)
-        
-        settings_layout.addStretch()
-        main_layout.addLayout(settings_layout)
-        
-        main_layout.addSpacing(scale(10))
-        
-        # CONTROLS
-        h_btns = QHBoxLayout()
-        h_btns.setSpacing(scale(15))
-        
-        self.btn_overhaul_start = QPushButton(tr_ui("creator.overhaul_btn_start", "▶ Session Starten"))
-        self.btn_overhaul_start.setMinimumHeight(scale(50))
-        self.btn_overhaul_start.setStyleSheet(f"background-color: {COLORS['success_green']}; color: white; font-weight: bold; border-radius: {scale(25)}px; font-size: {scale(14)}px;")
-        self.btn_overhaul_start.clicked.connect(self.toggle_overhaul_session)
-        h_btns.addWidget(self.btn_overhaul_start, 2)
-        
-        self.btn_overhaul_pause = QPushButton(tr_ui("creator.overhaul_btn_pause", "⏸ Pause"))
-        self.btn_overhaul_pause.setMinimumHeight(scale(50))
-        self.btn_overhaul_pause.setStyleSheet(f"background-color: rgba(0, 0, 0, 0.2); color: white; font-weight: bold; border-radius: {scale(25)}px; font-size: {scale(14)}px;")
-        self.btn_overhaul_pause.clicked.connect(self.toggle_overhaul_pause)
-        self.btn_overhaul_pause.setVisible(False)
-        h_btns.addWidget(self.btn_overhaul_pause, 1)
-        
-        self.btn_overhaul_reset = QPushButton(tr_ui("creator.overhaul_btn_reset", "🔄 Reset"))
-        self.btn_overhaul_reset.setMinimumHeight(scale(50))
-        self.btn_overhaul_reset.setStyleSheet(f"background-color: rgba(0, 0, 0, 0.2); color: white; font-weight: bold; border-radius: {scale(25)}px; font-size: {scale(14)}px;")
-        self.btn_overhaul_reset.clicked.connect(self.reset_overhaul_session)
-        h_btns.addWidget(self.btn_overhaul_reset, 1)
-        
-        main_layout.addLayout(h_btns)
-        
-        main_layout.addSpacing(scale(15))
-        
-        # NEXT BUTTON
-        self.btn_overhaul_next = QPushButton(tr_ui("creator.overhaul_btn_next", "⏭ Nächste unkontrollierte Stellung"))
+        self.combo_overhaul_variation.setFixedHeight(scale(30))
+        self.combo_overhaul_variation.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.combo_overhaul_variation.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo_overhaul_variation.setMinimumContentsLength(10)
+        self.combo_overhaul_variation.setStyleSheet(self._hole_combo_style(font_size=12, height=28))
+        settings_grid.addWidget(self.combo_overhaul_variation, 1, 1)
+        settings_grid.setColumnStretch(1, 1)
+
+        sc_layout.addLayout(settings_grid)
+
+        main_layout.addWidget(self.overhaul_status_card)
+
+        # ── Contextual Helper & Centered Action Area (capped max-width for wide monitors) ──
+        self.lbl_overhaul_idle_hint = QLabel(
+            tr_ui("creator.overhaul_idle_hint", "Starte eine Session, um geprüfte Stellungen beim Durchgehen deines Repertoires automatisch zu markieren.")
+        )
+        self.lbl_overhaul_idle_hint.setWordWrap(True)
+        self.lbl_overhaul_idle_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_overhaul_idle_hint.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']}; padding: {scale(2)}px {scale(8)}px; background: transparent;")
+        main_layout.addWidget(self.lbl_overhaul_idle_hint)
+
+        actions_outer = QHBoxLayout()
+        actions_outer.setContentsMargins(0, 0, 0, 0)
+        self.overhaul_actions_wrap = QWidget()
+        self.overhaul_actions_wrap.setMaximumWidth(scale(520))
+        self.overhaul_actions_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.overhaul_actions_wrap.setStyleSheet("background: transparent;")
+        aw_layout = QVBoxLayout(self.overhaul_actions_wrap)
+        aw_layout.setContentsMargins(0, 0, 0, 0)
+        aw_layout.setSpacing(scale(8))
+
+        # Primary CTA when Active: Next Unchecked Position
+        self.btn_overhaul_next = QPushButton(tr_ui("creator.overhaul_btn_next", "Nächste unkontrollierte Stellung →"))
+        self.btn_overhaul_next.setIcon(get_audit_icon("skip_next", 15))
+        self.btn_overhaul_next.setIconSize(QSize(scale(15), scale(15)))
+        self.btn_overhaul_next.setFixedHeight(scale(38))
+        self.btn_overhaul_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_overhaul_next.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=19))
         self.btn_overhaul_next.clicked.connect(self.jump_to_next_unchecked)
         self.btn_overhaul_next.setEnabled(False)
-        self.btn_overhaul_next.setMinimumHeight(scale(55))
-        self.btn_overhaul_next.setStyleSheet(f"background-color: rgba(20, 60, 150, 0.8); color: white; font-weight: bold; font-size: {scale(16)}px; border-radius: {scale(27)}px;")
-        main_layout.addWidget(self.btn_overhaul_next)
-        
-        main_layout.addStretch()
-        
-        layout.addWidget(self.card_main)
+        self.btn_overhaul_next.setVisible(False)
+        aw_layout.addWidget(self.btn_overhaul_next)
+
+        # Primary / Secondary Session Controls Row
+        self.overhaul_controls_row = QHBoxLayout()
+        self.overhaul_controls_row.setSpacing(scale(10))
+
+        self.btn_overhaul_pause = QPushButton(tr_ui("creator.overhaul_btn_pause", "Pause"))
+        self.btn_overhaul_pause.setIcon(get_audit_icon("pause", 14))
+        self.btn_overhaul_pause.setIconSize(QSize(scale(14), scale(14)))
+        self.btn_overhaul_pause.setFixedHeight(scale(32))
+        self.btn_overhaul_pause.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_overhaul_pause.setStyleSheet(self._hole_ghost_btn_style(radius=16))
+        self.btn_overhaul_pause.clicked.connect(self.toggle_overhaul_pause)
+        self.btn_overhaul_pause.setVisible(False)
+        self.overhaul_controls_row.addWidget(self.btn_overhaul_pause)
+
+        self.btn_overhaul_start = QPushButton(tr_ui("creator.overhaul_btn_start", "Session Starten"))
+        self.btn_overhaul_start.setIcon(get_audit_icon("play", 15))
+        self.btn_overhaul_start.setIconSize(QSize(scale(15), scale(15)))
+        self.btn_overhaul_start.setFixedHeight(scale(38))
+        self.btn_overhaul_start.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_overhaul_start.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=19))
+        self.btn_overhaul_start.clicked.connect(self.toggle_overhaul_session)
+        self.overhaul_controls_row.addWidget(self.btn_overhaul_start, 1)
+
+        self.btn_overhaul_reset = QPushButton(tr_ui("creator.overhaul_btn_reset", "Session beenden"))
+        self.btn_overhaul_reset.setIcon(get_audit_icon("stop", 14))
+        self.btn_overhaul_reset.setIconSize(QSize(scale(14), scale(14)))
+        self.btn_overhaul_reset.setFixedHeight(scale(32))
+        self.btn_overhaul_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_overhaul_reset.setStyleSheet(self._hole_stop_btn_style(radius=16))
+        self.btn_overhaul_reset.clicked.connect(self.reset_overhaul_session)
+        self.btn_overhaul_reset.setVisible(False)
+        self.overhaul_controls_row.addWidget(self.btn_overhaul_reset)
+
+        aw_layout.addLayout(self.overhaul_controls_row)
+        actions_outer.addStretch(1)
+        actions_outer.addWidget(self.overhaul_actions_wrap, 10)
+        actions_outer.addStretch(1)
+        main_layout.addLayout(actions_outer)
+
+        # ── Progress by Variation Breakdown Card ──
+        self.overhaul_breakdown_card = QFrame()
+        self.overhaul_breakdown_card.setObjectName("OverhaulBreakdownCard")
+        self.overhaul_breakdown_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.overhaul_breakdown_card.setStyleSheet(f"""
+            QFrame#OverhaulBreakdownCard {{
+                background-color: rgba(255, 255, 255, 0.56);
+                border: 1px solid rgba(62, 39, 35, 0.10);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        bd_outer = QVBoxLayout(self.overhaul_breakdown_card)
+        bd_outer.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        bd_outer.setContentsMargins(scale(12), scale(10), scale(12), scale(8))
+        bd_outer.setSpacing(scale(6))
+
+        bd_hdr = QHBoxLayout()
+        bd_hdr.setSpacing(scale(8))
+        self.lbl_overhaul_bd_title = QLabel(tr_ui("creator.overhaul_breakdown_title", "Fortschritt nach Variante"))
+        self.lbl_overhaul_bd_title.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        bd_hdr.addWidget(self.lbl_overhaul_bd_title)
+        bd_hdr.addStretch(1)
+        self.lbl_overhaul_bd_hint = QLabel("")
+        self.lbl_overhaul_bd_hint.setStyleSheet(f"font-size: {scale(11)}px; color: #78716c; background: transparent;")
+        bd_hdr.addWidget(self.lbl_overhaul_bd_hint)
+        bd_outer.addLayout(bd_hdr)
+
+        self.overhaul_breakdown_list_widget = QWidget()
+        self.overhaul_breakdown_list_widget.setStyleSheet("background: transparent;")
+        self.overhaul_breakdown_list_layout = QVBoxLayout(self.overhaul_breakdown_list_widget)
+        self.overhaul_breakdown_list_layout.setContentsMargins(0, 0, 0, 0)
+        self.overhaul_breakdown_list_layout.setSpacing(scale(2))
+        bd_outer.addWidget(self.overhaul_breakdown_list_widget)
+
+        self.overhaul_breakdown_card.setVisible(False)
+        main_layout.addWidget(self.overhaul_breakdown_card)
+        main_layout.addStretch(1)
+
+        layout.addWidget(self.card_main, 1)
+        self._update_overhaul_ui_state()
 
     def init_transpositions_tab(self):
         outer = QVBoxLayout(self.tab_transpositions)
@@ -9566,89 +10941,60 @@ class CreatorWindow(QMainWindow):
 
         # ── Single-Line Header Toolbar ──────────────────────────────────
         h_toolbar = QHBoxLayout()
-        h_toolbar.setSpacing(scale(4))
+        h_toolbar.setSpacing(scale(6))
 
-        # Left: Info Button + Status
-        self.btn_transpos_info = QPushButton("ℹ️")
-        self.btn_transpos_info.setFixedSize(scale(26), scale(26))
+        # Left: Visible Guide pill + Live Status Pill
+        self.btn_transpos_info = QPushButton(tr_ui("creator.transpos_btn_guide_short", "Hilfe"))
+        self.btn_transpos_info.setIcon(get_audit_icon("info", 13, "#5d4037"))
+        self.btn_transpos_info.setIconSize(QSize(scale(13), scale(13)))
+        self.btn_transpos_info.setMinimumHeight(scale(28))
         self.btn_transpos_info.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_transpos_info.setToolTip(tr_ui("creator.transpositions_info_btn_tooltip", "Hilfe zu Überleitungen & Funktionen anzeigen"))
-        self.btn_transpos_info.setStyleSheet(f"""
-            QPushButton {{
-                background-color: {COLORS['white']};
-                border: 1px solid {COLORS['glass_border']};
-                border-radius: {scale(13)}px;
-                font-size: {scale(12)}px;
-                padding: 0px;
-            }}
-            QPushButton:hover {{
-                background-color: {COLORS['burnt_orange']};
-                color: white;
-            }}
-            {get_tooltip_style()}
-        """)
+        self.btn_transpos_info.setStyleSheet(self._hole_ghost_btn_style(radius=14) + f"\nQPushButton {{ padding: 0 {scale(10)}px; font-size: {scale(12)}px; }}")
         self.btn_transpos_info.clicked.connect(self.show_transpositions_info_dialog)
         h_toolbar.addWidget(self.btn_transpos_info)
 
         self.lbl_transpos_status = ElidedStatusLabel("")
         self.lbl_transpos_status.setStyleSheet(f"color: {COLORS['light_text']}; font-size: {scale(12)}px; background: transparent; border: none;")
         self.lbl_transpos_status.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.lbl_transpos_status.setMaximumWidth(scale(180))
+        self.lbl_transpos_status.setMaximumWidth(scale(220))
         h_toolbar.addWidget(self.lbl_transpos_status)
         h_toolbar.addStretch(1)
         self.lbl_global_transpos_status = self.lbl_transpos_status
 
-        # Right: Local action (Deep Search) + Global action (Engine Depth & Scan Repertoire)
-        self.btn_deep_transpos = AutoShrinkPillButton(tr_ui("creator.transpositions_btn_start", "🔍 Tiefensuche"))
+        # Right: Local action (Deep Search) | Hairline divider | Repertoire actions (Scan + Saved) | Engine Depth Popover
+        self.btn_deep_transpos = AutoShrinkPillButton(tr_ui("creator.transpos_btn_deep_clean", "Tiefensuche"))
+        self.btn_deep_transpos.setIcon(get_audit_icon("search", 13, "#5d4037"))
+        self.btn_deep_transpos.setIconSize(QSize(scale(13), scale(13)))
+        self.btn_deep_transpos.setMinimumHeight(scale(28))
+        self.btn_deep_transpos.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_ghost_btn_style(radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
         self.btn_deep_transpos.setToolTip(tr_ui("creator.transpositions_btn_start_tooltip", "Sucht nach 3-, 4- und mehrzügigen Zugfolgen, die aus dieser Stellung zurück ins Repertoire führen."))
-        self.repolish(self.btn_deep_transpos)
         self.btn_deep_transpos.setEnabled(False)
         self.btn_deep_transpos.clicked.connect(self.on_deep_transpos_button_clicked)
         h_toolbar.addWidget(self.btn_deep_transpos)
 
-        sep_line = QFrame()
-        sep_line.setFrameShape(QFrame.Shape.VLine)
-        sep_line.setFrameShadow(QFrame.Shadow.Sunken)
-        sep_line.setStyleSheet("color: rgba(0, 0, 0, 0.15); max-height: 20px;")
-        h_toolbar.addWidget(sep_line)
+        sep_scope = QFrame()
+        sep_scope.setFixedSize(1, scale(18))
+        sep_scope.setStyleSheet("background-color: rgba(62, 39, 35, 0.16); border: none;")
+        h_toolbar.addWidget(sep_scope)
 
-        depth_tooltip = tr_ui("creator.transpos_engine_depth_tooltip", "Stockfish-Rechentiefe: Bestimmt, wie gründlich die Engine prüft, ob 2-zügige Überleitungen taktisch solide sind.")
-        lbl_transpos_depth = QLabel(tr_ui("creator.transpos_engine_depth_label", "⚙️ Tiefe:"))
-        lbl_transpos_depth.setStyleSheet(f"color: {COLORS['brown_text']}; font-size: {scale(13)}px; font-weight: 600;\n{get_tooltip_style()}")
-        lbl_transpos_depth.setToolTip(depth_tooltip)
-        h_toolbar.addWidget(lbl_transpos_depth)
-
-        self.combo_transpos_depth = QComboBox()
-        self.combo_transpos_depth.setEditable(True)
-        self.combo_transpos_depth.lineEdit().setReadOnly(True)
-        self.combo_transpos_depth.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.combo_transpos_depth.addItems(["15", "18", "20", "22", "25", "28", "30"])
-        saved_depth = str(self.config.get("transposition_depth", "25"))
-        if self.combo_transpos_depth.findText(saved_depth) != -1:
-            self.combo_transpos_depth.setCurrentText(saved_depth)
-        else:
-            self.combo_transpos_depth.setCurrentText("25")
-        self.combo_transpos_depth.view().setMinimumWidth(scale(75))
-        self.combo_transpos_depth.setToolTip(depth_tooltip)
-        self.combo_transpos_depth.setProperty("class", "SmallCombo")
-        self.repolish(self.combo_transpos_depth)
-        self._fit_small_combo(self.combo_transpos_depth)
-        self.combo_transpos_depth.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
-        self.combo_transpos_depth.lineEdit().installEventFilter(self)
-        self.combo_transpos_depth.currentTextChanged.connect(self._on_transpos_depth_changed)
-        h_toolbar.addWidget(self.combo_transpos_depth)
-
-        self.btn_global_transpos_scan = AutoShrinkPillButton(tr_ui("creator.transpos_btn_scan", "🔎 Alles scannen"))
+        self.btn_global_transpos_scan = AutoShrinkPillButton(tr_ui("creator.transpos_btn_scan_clean", "2-Zug-Scan"))
+        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#9a3412"))
+        self.btn_global_transpos_scan.setIconSize(QSize(scale(13), scale(13)))
+        self.btn_global_transpos_scan.setMinimumHeight(scale(28))
+        self.btn_global_transpos_scan.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_primary_btn_style(dirty=False, radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
         self.btn_global_transpos_scan.setToolTip(tr_ui("creator.transpos_btn_scan_tooltip", "Scannt das gesamte Repertoire nach möglichen Überleitungen und Zugumstellungen."))
-        self.repolish(self.btn_global_transpos_scan)
         self.btn_global_transpos_scan.clicked.connect(self.run_global_transpos_scan)
         h_toolbar.addWidget(self.btn_global_transpos_scan)
 
-        self.btn_show_unadded = QPushButton("🔄")
+        self.btn_show_unadded = QPushButton(tr_ui("creator.transpos_btn_saved_short", "Gespeichert"))
+        self.btn_show_unadded.setIcon(get_audit_icon("history", 13, "#5d4037"))
+        self.btn_show_unadded.setIconSize(QSize(scale(13), scale(13)))
         self.btn_show_unadded.setCheckable(True)
         self.btn_show_unadded.setMinimumHeight(scale(28))
+        self.btn_show_unadded.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_show_unadded.setProperty("class", "GlassPill")
-        self.btn_show_unadded.setToolTip(tr_ui("creator.transpos_tooltip_show_unadded", "🔄 Nicht übernommene Züge anzeigen\n\nZeigt gespeicherte, bisher nicht übernommene Überleitungen sofort an, ohne das Repertoire erneut scannen zu müssen."))
+        self.btn_show_unadded.setToolTip(tr_ui("creator.transpos_tooltip_show_unadded", "Nicht übernommene Züge anzeigen\n\nZeigt gespeicherte, bisher nicht übernommene Überleitungen sofort an, ohne das Repertoire erneut scannen zu müssen."))
         self.btn_show_unadded.setChecked(False)
         self._update_show_unadded_btn_style(False)
         self.btn_show_unadded.toggled.connect(self._on_show_unadded_toggled)
@@ -9657,13 +11003,23 @@ class CreatorWindow(QMainWindow):
         # Backwards compatibility alias for tests and legacy callers
         self.btn_recheck_unadded = self.btn_show_unadded
 
-        self.btn_add_all_1move = AutoShrinkPillButton(tr_ui("creator.transpos_btn_add_all_1move", "⭐ Alle 1-Zug"))
-        self.btn_add_all_1move.setToolTip(tr_ui("creator.transpos_btn_add_all_1move_tooltip", "Fügt alle 1-Zug-Überleitungen zu ihren empfohlenen Repertoire-Levels hinzu."))
-        self.repolish(self.btn_add_all_1move)
-        self.btn_add_all_1move.clicked.connect(self.add_all_1move_transpositions)
-        h_toolbar.addWidget(self.btn_add_all_1move)
+        self.btn_transpos_settings = QPushButton()
+        self.btn_transpos_settings.setIcon(get_settings_gear_icon(14))
+        self.btn_transpos_settings.setIconSize(QSize(scale(14), scale(14)))
+        self.btn_transpos_settings.setFixedSize(scale(28), scale(28))
+        self.btn_transpos_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_transpos_settings.setToolTip(tr_ui("creator.transpos_settings_tooltip", "Engine-Tiefe & Hilfe zu Überleitungen"))
+        self.btn_transpos_settings.setStyleSheet(self._hole_ghost_btn_style(radius=14) + "\nQPushButton { padding: 0px; }")
+        self.btn_transpos_settings.clicked.connect(lambda: self._open_transpos_settings_popover(self.btn_transpos_settings))
+        h_toolbar.addWidget(self.btn_transpos_settings)
+
+        self._build_transpos_settings_popover()
 
         inner.addLayout(h_toolbar)
+
+        # ── Stacked Content: Table (Page 0) | Actionable Empty State (Page 1) ──
+        self.transpos_view_stack = QStackedWidget()
+        self.transpos_view_stack.setStyleSheet("background: transparent;")
 
         # ── Unified 5-Column Table ──────────────────────────────────────
         self.table_transpositions = QTableWidget(0, 5)
@@ -9706,10 +11062,13 @@ class CreatorWindow(QMainWindow):
                 color: {COLORS['brown_text']};
                 border-radius: 0px;
             }}
+            {get_tooltip_style()}
         """)
 
         hdr = self.table_transpositions.horizontalHeader()
         hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
+        if self.table_transpositions.horizontalHeaderItem(0):
+            self.table_transpositions.horizontalHeaderItem(0).setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
@@ -9720,7 +11079,164 @@ class CreatorWindow(QMainWindow):
         self.table_transpositions.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table_transpositions.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.table_transpositions.setColumnHidden(3, True) # Quality hidden until depth >= 2
-        inner.addWidget(self.table_transpositions, 1)
+        self.transpos_view_stack.addWidget(self.table_transpositions)
+
+        # Page 1: Actionable Empty State with Two Explanatory Choice Cards
+        self.transpos_empty_state = QWidget()
+        self.transpos_empty_state.setStyleSheet("background: transparent;")
+        es_layout = QVBoxLayout(self.transpos_empty_state)
+        es_layout.setContentsMargins(scale(16), scale(14), scale(16), scale(14))
+        es_layout.setSpacing(scale(10))
+        es_layout.addStretch(1)
+
+        lbl_es_icon = QLabel()
+        lbl_es_icon.setFixedSize(scale(30), scale(30))
+        lbl_es_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_es_icon.setPixmap(get_audit_icon("shuffle", 24, "#8d6e63").pixmap(scale(24), scale(24)))
+        lbl_es_icon.setStyleSheet("background: transparent; border: none;")
+        es_layout.addWidget(lbl_es_icon, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        lbl_es_title = QLabel(tr_ui("creator.transpositions_no_moves", "Keine direkten Überleitungen aus dieser Stellung"))
+        lbl_es_title.setWordWrap(True)
+        lbl_es_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl_es_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        es_layout.addWidget(lbl_es_title)
+
+        # Centered 2-card choice row explaining Deep Search vs. Scan Repertoire for 2-Move Transpositions
+        cards_outer = QHBoxLayout()
+        cards_outer.setContentsMargins(0, scale(4), 0, 0)
+        cards_wrap = QWidget()
+        cards_wrap.setMaximumWidth(scale(620))
+        cards_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        cards_wrap.setStyleSheet("background: transparent;")
+        cards_row = QHBoxLayout(cards_wrap)
+        cards_row.setContentsMargins(0, 0, 0, 0)
+        cards_row.setSpacing(scale(10))
+
+        choice_card_qss = f"""
+            QFrame#TransposChoiceCard {{
+                background-color: rgba(255, 255, 255, 0.62);
+                border: 1px solid rgba(62, 39, 35, 0.12);
+                border-radius: {scale(12)}px;
+            }}
+            QFrame#TransposChoiceCard:hover {{
+                background-color: rgba(255, 255, 255, 0.82);
+                border-color: rgba(211, 84, 0, 0.34);
+            }}
+        """
+
+        # Card 1: Deep Search (This Position)
+        card_deep = _ClickableAuditFrame()
+        card_deep.setObjectName("TransposChoiceCard")
+        card_deep.setStyleSheet(choice_card_qss)
+        card_deep.clicked.connect(self.on_deep_transpos_button_clicked)
+        cd_l = QVBoxLayout(card_deep)
+        cd_l.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        cd_l.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        cd_l.setSpacing(scale(6))
+
+        cd_hdr = QHBoxLayout()
+        cd_hdr.setSpacing(scale(6))
+        cd_ico = QLabel()
+        cd_ico.setPixmap(get_audit_icon("search", 15, "#5d4037").pixmap(scale(15), scale(15)))
+        cd_ico.setStyleSheet("background: transparent;")
+        cd_hdr.addWidget(cd_ico, 0, Qt.AlignmentFlag.AlignTop)
+        cd_title = QLabel(tr_ui("creator.transpos_card_deep_title", "Tiefensuche (Aktuelle Stellung)"))
+        cd_title.setWordWrap(True)
+        cd_title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        cd_title.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        cd_hdr.addWidget(cd_title, 1)
+        cd_l.addLayout(cd_hdr)
+
+        cd_sub = QLabel(tr_ui("creator.transpos_card_deep_sub", "Findet 2-, 3- und mehrzügige Wege ab diesem Brett zurück ins Repertoire."))
+        cd_sub.setWordWrap(True)
+        cd_sub.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        cd_sub.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        cd_l.addWidget(cd_sub)
+        cd_l.addStretch(1)
+
+        cd_foot = QHBoxLayout()
+        cd_foot.addStretch(1)
+        self.btn_empty_deep_transpos = QPushButton(tr_ui("creator.transpos_card_deep_cta", "Suchen →"))
+        self.btn_empty_deep_transpos.setFixedHeight(scale(28))
+        self.btn_empty_deep_transpos.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_empty_deep_transpos.setStyleSheet(self._hole_ghost_btn_style(radius=12) + f"\nQPushButton {{ padding: 0 {scale(12)}px; font-size: {scale(11)}px; }}")
+        self.btn_empty_deep_transpos.setEnabled(False)
+        self.btn_empty_deep_transpos.clicked.connect(self.on_deep_transpos_button_clicked)
+        cd_foot.addWidget(self.btn_empty_deep_transpos)
+        cd_l.addLayout(cd_foot)
+        cards_row.addWidget(card_deep, 1)
+
+        # Card 2: Scan Repertoire for 2-Move Transpositions
+        card_scan = _ClickableAuditFrame()
+        card_scan.setObjectName("TransposChoiceCard")
+        card_scan.setStyleSheet(choice_card_qss)
+        card_scan.clicked.connect(self.run_global_transpos_scan)
+        cs_l = QVBoxLayout(card_scan)
+        cs_l.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        cs_l.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        cs_l.setSpacing(scale(6))
+
+        cs_hdr = QHBoxLayout()
+        cs_hdr.setSpacing(scale(6))
+        cs_ico = QLabel()
+        cs_ico.setPixmap(get_audit_icon("globe", 15, "#9a3412").pixmap(scale(15), scale(15)))
+        cs_ico.setStyleSheet("background: transparent;")
+        cs_hdr.addWidget(cs_ico, 0, Qt.AlignmentFlag.AlignTop)
+        cs_title = QLabel(tr_ui("creator.transpos_card_scan_title", "Repertoire nach 2-Zug-Überleitungen scannen"))
+        cs_title.setWordWrap(True)
+        cs_title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        cs_title.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        cs_hdr.addWidget(cs_title, 1)
+        cs_l.addLayout(cs_hdr)
+
+        cs_sub = QLabel(tr_ui("creator.transpos_card_scan_sub", "Durchsucht dein gesamtes Repertoire nach allen 1- & 2-Zug-Überleitungen."))
+        cs_sub.setWordWrap(True)
+        cs_sub.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        cs_sub.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        cs_l.addWidget(cs_sub)
+        cs_l.addStretch(1)
+
+        cs_foot = QHBoxLayout()
+        cs_foot.addStretch(1)
+        self.btn_empty_scan_all = QPushButton(tr_ui("creator.transpos_card_scan_cta", "Scannen →"))
+        self.btn_empty_scan_all.setFixedHeight(scale(28))
+        self.btn_empty_scan_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_empty_scan_all.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=12) + f"\nQPushButton {{ padding: 0 {scale(12)}px; font-size: {scale(11)}px; }}")
+        self.btn_empty_scan_all.clicked.connect(self.run_global_transpos_scan)
+        cs_foot.addWidget(self.btn_empty_scan_all)
+        cs_l.addLayout(cs_foot)
+        cards_row.addWidget(card_scan, 1)
+
+        cards_outer.addStretch(1)
+        cards_outer.addWidget(cards_wrap, 10)
+        cards_outer.addStretch(1)
+        es_layout.addLayout(cards_outer)
+        es_layout.addStretch(1)
+
+        self.transpos_view_stack.addWidget(self.transpos_empty_state)
+        self.transpos_view_stack.setCurrentIndex(1)
+        inner.addWidget(self.transpos_view_stack, 1)
+
+        # Contextual Footer Bar for Batch 1-Move Addition (calm neutral ghost pill)
+        self.transpos_1move_footer = QWidget()
+        self.transpos_1move_footer.setStyleSheet("background: transparent;")
+        f_layout = QHBoxLayout(self.transpos_1move_footer)
+        f_layout.setContentsMargins(scale(2), scale(2), scale(2), 0)
+        f_layout.setSpacing(scale(8))
+        f_layout.addStretch(1)
+
+        self.btn_add_all_1move = AutoShrinkPillButton(tr_ui("creator.transpos_btn_add_1move_clean", "Alle 1-Zug"))
+        self.btn_add_all_1move.setIcon(get_audit_icon("sparkles", 13, "#5d4037"))
+        self.btn_add_all_1move.setIconSize(QSize(scale(13), scale(13)))
+        self.btn_add_all_1move.setMinimumHeight(scale(28))
+        self.btn_add_all_1move.setStyleSheet(self._hole_ghost_btn_style(radius=14) + f"\nQPushButton {{ padding: 0 {scale(12)}px; font-size: {scale(12)}px; }}")
+        self.btn_add_all_1move.setToolTip(tr_ui("creator.transpos_btn_add_all_1move_tooltip", "Fügt alle 1-Zug-Überleitungen zu ihren empfohlenen Repertoire-Levels hinzu."))
+        self.btn_add_all_1move.clicked.connect(self.add_all_1move_transpositions)
+        f_layout.addWidget(self.btn_add_all_1move)
+
+        self.transpos_1move_footer.setVisible(False)
+        inner.addWidget(self.transpos_1move_footer)
 
         # Backwards compatibility aliases for tests and external callers
         self.table_global_transpositions = self.table_transpositions
@@ -9751,6 +11267,113 @@ class CreatorWindow(QMainWindow):
         self._bfs_running = False
 
         # FEN index is built lazily after each repertoire load (see load_repertoire)
+
+    def _build_transpos_settings_popover(self):
+        """Compact floating settings popover for Transpositions (Engine Depth + Help)."""
+        self.transpos_settings_popover = QFrame(
+            self,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.transpos_settings_popover.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        outer = QVBoxLayout(self.transpos_settings_popover)
+        outer.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
+
+        card = QFrame()
+        card.setObjectName("TransposSettingsCard")
+        card.setStyleSheet(f"""
+            QFrame#TransposSettingsCard {{
+                background-color: #fbf8f4;
+                border: 1px solid rgba(62, 39, 35, 0.16);
+                border-radius: {scale(12)}px;
+            }}
+        """)
+        pl = QVBoxLayout(card)
+        pl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
+        pl.setSpacing(scale(10))
+
+        lbl_title = QLabel(tr_ui("creator.hole_settings_title", "Einstellungen"))
+        lbl_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent;")
+        pl.addWidget(lbl_title)
+
+        # Row 1: Engine Depth
+        depth_tooltip = tr_ui("creator.transpos_engine_depth_tooltip", "Stockfish-Rechentiefe: Bestimmt, wie gründlich die Engine prüft, ob 2-zügige Überleitungen taktisch solide sind.")
+        r_depth = QHBoxLayout()
+        r_depth.setSpacing(scale(12))
+        lbl_depth = QLabel(tr_ui("creator.transpos_popover_depth_label", "Engine-Tiefe:"))
+        lbl_depth.setToolTip(depth_tooltip)
+        lbl_depth.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent;\n{get_tooltip_style()}")
+        r_depth.addWidget(lbl_depth)
+        r_depth.addStretch(1)
+
+        self.combo_transpos_depth = QComboBox()
+        self.combo_transpos_depth.setFixedWidth(scale(74))
+        self.combo_transpos_depth.addItems(["15", "18", "20", "22", "25", "28", "30"])
+        saved_depth = str(self.config.get("transposition_depth", "25"))
+        if self.combo_transpos_depth.findText(saved_depth) != -1:
+            self.combo_transpos_depth.setCurrentText(saved_depth)
+        else:
+            self.combo_transpos_depth.setCurrentText("25")
+        self.combo_transpos_depth.setToolTip(depth_tooltip)
+        self.combo_transpos_depth.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_transpos_depth.currentTextChanged.connect(self._on_transpos_depth_changed)
+        r_depth.addWidget(self.combo_transpos_depth)
+        pl.addLayout(r_depth)
+
+        lbl_hint = QLabel(tr_ui("creator.transpos_popover_depth_hint", "Bestimmt, wie gründlich Stockfish 2-zügige Überleitungen prüft."))
+        lbl_hint.setWordWrap(True)
+        lbl_hint.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        pl.addWidget(lbl_hint)
+
+        outer.addWidget(card)
+        self.transpos_settings_popover.setMinimumWidth(scale(245))
+
+    def _open_transpos_settings_popover(self, anchor_btn: QWidget):
+        self.transpos_settings_popover.adjustSize()
+        pos = anchor_btn.mapToGlobal(QPoint(anchor_btn.width() - self.transpos_settings_popover.width() + scale(6), anchor_btn.height() + scale(2)))
+        screen = anchor_btn.screen() or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            pos.setX(max(avail.left() + 4, min(pos.x(), avail.right() - self.transpos_settings_popover.width() - 4)))
+            pos.setY(max(avail.top() + 4, min(pos.y(), avail.bottom() - self.transpos_settings_popover.height() - 4)))
+        self.transpos_settings_popover.move(pos)
+        self.transpos_settings_popover.show()
+
+    def _open_transpos_info_from_popover(self):
+        if hasattr(self, "transpos_settings_popover") and self.transpos_settings_popover:
+            self.transpos_settings_popover.hide()
+        self.show_transpositions_info_dialog()
+
+    def _update_transpos_1move_btn(self):
+        """Show contextual 'Add 1-Move (N)' button only when 1-move transpositions are present."""
+        btn = getattr(self, "btn_add_all_1move", None)
+        if not btn:
+            return
+        seen = set()
+        for it in getattr(self, "_current_outgoing_items", []) or []:
+            uci = it.get("move_uci") or it.get("uci")
+            fen = it.get("fen") or (self.board_widget.board.fen() if hasattr(self, "board_widget") else "")
+            if uci:
+                seen.add((" ".join(str(fen).strip().split()[:4]), uci))
+        for h in getattr(self, "_global_transpos_results", []) or []:
+            if h.get("depth", 1) == 1:
+                uci = h.get("move_uci") or (h.get("path_ucis", [None])[0] if h.get("path_ucis") else None)
+                fen = h.get("search_fen") or h.get("fen") or ""
+                if uci:
+                    seen.add((" ".join(str(fen).strip().split()[:4]), uci))
+        cnt = len(seen)
+        footer = getattr(self, "transpos_1move_footer", None)
+        if cnt > 0:
+            btn.setText(tr_ui("creator.transpos_btn_add_1move_count", "Alle 1-Zug ({count})", count=cnt))
+            btn.setVisible(True)
+            if footer is not None:
+                footer.setVisible(True)
+        else:
+            btn.setText(tr_ui("creator.transpos_btn_add_1move_clean", "Alle 1-Zug"))
+            btn.setVisible(False)
+            if footer is not None:
+                footer.setVisible(False)
 
     def _is_move_in_repertoire(self, fen: str, uci: str) -> bool:
         """Checks if a move (uci) from fen is currently active in the repertoire."""
@@ -9819,33 +11442,37 @@ class CreatorWindow(QMainWindow):
         if not btn:
             return
         if not checked:
+            btn.setIcon(get_audit_icon("history", 14, "#5d4037"))
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    padding: {scale(3)}px {scale(8)}px;
-                    font-size: {scale(13)}px;
+                    padding: 0 {scale(10)}px;
+                    font-size: {scale(12)}px;
                     font-weight: 600;
-                    background-color: {COLORS['glass_bg']};
-                    border: 1px solid {COLORS['glass_border']};
+                    color: {COLORS['brown_text']};
+                    background-color: rgba(255, 255, 255, 0.58);
+                    border: 1px solid rgba(62, 39, 35, 0.14);
                     border-radius: {scale(15)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: rgba(255, 255, 255, 0.7);
+                    background-color: rgba(255, 255, 255, 0.85);
+                    border-color: rgba(62, 39, 35, 0.24);
                 }}
                 {get_tooltip_style()}
             """)
         else:
+            btn.setIcon(get_audit_icon("history", 14, "#9a3412"))
             btn.setStyleSheet(f"""
                 QPushButton {{
-                    padding: {scale(3)}px {scale(8)}px;
-                    font-size: {scale(13)}px;
+                    padding: 0 {scale(10)}px;
+                    font-size: {scale(12)}px;
                     font-weight: 700;
-                    background-color: rgba(243, 156, 18, 0.22);
-                    color: #d35400;
+                    background-color: rgba(243, 156, 18, 0.16);
+                    color: #9a3412;
                     border: 1px solid #f39c12;
                     border-radius: {scale(15)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: rgba(243, 156, 18, 0.32);
+                    background-color: rgba(243, 156, 18, 0.24);
                     border-color: #f39c12;
                 }}
                 {get_tooltip_style()}
@@ -10257,7 +11884,7 @@ class CreatorWindow(QMainWindow):
             "pos_prio": pos_prio_num,
         }
         move_item.setData(Qt.ItemDataRole.UserRole, data)
-        move_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        move_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         self.table_transpositions.setItem(r, 0, move_item)
 
         prio_item = QTableWidgetItem(prio_str)
@@ -10398,6 +12025,9 @@ class CreatorWindow(QMainWindow):
                 if saved_scroll is not None:
                     self.table_transpositions.verticalScrollBar().setValue(saved_scroll)
 
+                if hasattr(self, "transpos_view_stack"):
+                    self.transpos_view_stack.setCurrentIndex(0)
+                self._update_transpos_1move_btn()
                 self._adjust_transposition_table_columns()
                 return
 
@@ -10407,20 +12037,14 @@ class CreatorWindow(QMainWindow):
 
             # If completely empty (no current position transpositions and no global scan results)
             if current_pos_count == 0 and not global_items:
-                self.table_transpositions.setRowCount(1)
-                self.table_transpositions.setRowHeight(0, scale(54))
-                no_moves_text = (
-                    tr_ui("creator.transpositions_no_moves", "Keine direkten Überleitungen aus dieser Stellung")
-                    + "\n"
-                    + tr_ui("creator.transpositions_no_moves_sub", "(Tipp: 'Tiefensuche' für mehrzügige Überleitungen)")
-                )
-                item = QTableWidgetItem(no_moves_text)
-                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                item.setForeground(QColor(COLORS['light_text']))
-                self.table_transpositions.setItem(0, 0, item)
-                self.table_transpositions.setSpan(0, 0, 1, 5)
+                if hasattr(self, "transpos_view_stack"):
+                    self.transpos_view_stack.setCurrentIndex(1)
+                self._update_transpos_1move_btn()
                 self._adjust_transposition_table_columns()
                 return
+
+            if hasattr(self, "transpos_view_stack"):
+                self.transpos_view_stack.setCurrentIndex(0)
 
             curr_context = self._get_transposition_current_context() if outgoing_items else None
             # Insert direct outgoing items
@@ -10460,6 +12084,7 @@ class CreatorWindow(QMainWindow):
                 for h in global_items:
                     self._add_single_global_transpos_row(h)
 
+            self._update_transpos_1move_btn()
             self._adjust_transposition_table_columns()
         finally:
             self.table_transpositions.setUpdatesEnabled(True)
@@ -10479,7 +12104,7 @@ class CreatorWindow(QMainWindow):
         it_move = QTableWidgetItem(disp_move)
         it_move.setData(Qt.ItemDataRole.UserRole, fen)
         it_move.setData(Qt.ItemDataRole.UserRole + 10, h)
-        it_move.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        it_move.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         it_move.setToolTip(f"{disp_move}\n" + tr_ui("creator.tooltip_click_board", "Klicken, um Stellung auf dem Brett zu laden."))
         self.table_transpositions.setItem(r, 0, it_move)
 
@@ -10539,7 +12164,9 @@ class CreatorWindow(QMainWindow):
 
         self.table_transpositions.setUpdatesEnabled(False)
         try:
-            # If the placeholder is showing ("Keine direkten Überleitungen..."), remove it
+            if hasattr(self, "transpos_view_stack"):
+                self.transpos_view_stack.setCurrentIndex(0)
+            # If a legacy placeholder is showing, remove it
             if self.table_transpositions.rowCount() == 1:
                 it0 = self.table_transpositions.item(0, 0)
                 if it0 and it0.data(Qt.ItemDataRole.UserRole) is None and self.table_transpositions.columnSpan(0, 0) > 1:
@@ -10593,7 +12220,8 @@ class CreatorWindow(QMainWindow):
                 self.table_transpositions.setColumnHidden(3, False)
 
             if sep_row == -1:
-                self._adjust_transposition_table_columns()
+                self._update_transpos_1move_btn()
+            self._adjust_transposition_table_columns()
         finally:
             self.table_transpositions.setUpdatesEnabled(True)
 
@@ -10634,9 +12262,14 @@ class CreatorWindow(QMainWindow):
     def _update_deep_button_state(self):
         """Sync the deep search button label and enabled-state with current BFS state."""
         index_ready = getattr(self.backend, "_fen_index", None) is not None
+        empty_btn = getattr(self, "btn_empty_deep_transpos", None)
         if not index_ready:
             self.btn_deep_transpos.setEnabled(False)
-            self.btn_deep_transpos.setText(tr_ui("creator.transpositions_indexing", "⏳ Index wird aufgebaut…"))
+            self.btn_deep_transpos.setIcon(get_audit_icon("search", 14, "#78716c"))
+            self.btn_deep_transpos.setText(tr_ui("creator.transpos_btn_deep_indexing", "Index wird aufgebaut…"))
+            self.btn_deep_transpos.setStyleSheet(self._hole_ghost_btn_style(radius=15))
+            if empty_btn is not None:
+                empty_btn.setEnabled(False)
             self.lbl_transpos_status.setText(tr_ui("creator.transpositions_indexing_status", "FEN-Index wird aufgebaut…"))
             return
 
@@ -10647,16 +12280,28 @@ class CreatorWindow(QMainWindow):
         if self._bfs_running:
             depth = self._bfs_next_depth  # depth currently being searched
             self.btn_deep_transpos.setEnabled(True)
-            self.btn_deep_transpos.setText(tr_ui("creator.transpositions_btn_stop", "⏹ Tiefe {depth} — Stoppen", depth=depth))
+            self.btn_deep_transpos.setIcon(get_audit_icon("stop", 14, "#b91c1c"))
+            self.btn_deep_transpos.setText(tr_ui("creator.transpos_btn_deep_stop", "Tiefe {depth} — Stoppen", depth=depth))
+            self.btn_deep_transpos.setStyleSheet(self._hole_stop_btn_style(radius=15))
+            if empty_btn is not None:
+                empty_btn.setEnabled(True)
         elif self._bfs_start_fen is None:
             # Not yet started for this position
             self.btn_deep_transpos.setEnabled(True)
-            self.btn_deep_transpos.setText(tr_ui("creator.transpositions_btn_start", "🔍 Tiefensuche"))
+            self.btn_deep_transpos.setIcon(get_audit_icon("search", 14, "#5d4037"))
+            self.btn_deep_transpos.setText(tr_ui("creator.transpos_btn_deep_clean", "Tiefensuche"))
+            self.btn_deep_transpos.setStyleSheet(self._hole_ghost_btn_style(radius=15))
+            if empty_btn is not None:
+                empty_btn.setEnabled(True)
         else:
             # Completed at least one depth level
             next_d = self._bfs_next_depth
             self.btn_deep_transpos.setEnabled(True)
-            self.btn_deep_transpos.setText(tr_ui("creator.transpositions_btn_searching", "⬇ Tiefe {next_d} suchen", next_d=next_d))
+            self.btn_deep_transpos.setIcon(get_audit_icon("arrow_down", 14, "#5d4037"))
+            self.btn_deep_transpos.setText(tr_ui("creator.transpos_btn_deep_next", "Tiefe {next_d} suchen", next_d=next_d))
+            self.btn_deep_transpos.setStyleSheet(self._hole_ghost_btn_style(radius=15))
+            if empty_btn is not None:
+                empty_btn.setEnabled(True)
 
     def on_deep_transpos_button_clicked(self):
         """Handle deep search button: start, stop, or go one depth deeper."""
@@ -10763,7 +12408,7 @@ class CreatorWindow(QMainWindow):
         self._populate_deep_table(loading_paths)
         self.lbl_transpos_status.setText(tr_ui("creator.transpositions_engine_loading", "Tiefe {depth} fertig — {count} Pfad/Pfade gefunden. Engine lädt (0 / {total})…", depth=depth, count=n, total=n))
 
-        hash_val = int(self.config.get("engine_hash", "256"))
+        hash_val = min(resolve_engine_hash(self.config.get("engine_hash")), AUX_PATH_QUALITY_MAX_HASH_MB)
         pq = PathQualityEvalThread(
             raw_paths,
             self._bfs_start_fen,
@@ -11334,10 +12979,17 @@ class CreatorWindow(QMainWindow):
             return
 
         # 1. Collect candidate 1-move transpositions
-        # Prefer already-scanned items from _global_transpos_results if present; otherwise do a fast on-demand 1-move scan
+        # Prefer already-scanned global results, then visible local outgoing 1-move items, else on-demand 1-move scan
         candidates = []
         if hasattr(self, "_global_transpos_results") and self._global_transpos_results:
             candidates = [dict(h) for h in self._global_transpos_results if h.get("depth", 1) == 1]
+        elif hasattr(self, "_current_outgoing_items") and self._current_outgoing_items:
+            curr_fen = self.board_widget.board.fen() if (hasattr(self, "board_widget") and self.board_widget) else ""
+            for it in self._current_outgoing_items:
+                c = dict(it)
+                if not c.get("search_fen") and not c.get("fen") and curr_fen:
+                    c["search_fen"] = curr_fen
+                candidates.append(c)
 
         if not candidates:
             elo = self.combo_lichess_cat.currentText() if hasattr(self, "combo_lichess_cat") else "high"
@@ -11556,7 +13208,7 @@ class CreatorWindow(QMainWindow):
             btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
             if order == suggested_order:
-                btn.setText(f"⭐ + L{order}")
+                btn.setText(f"★ + L{order}")
                 btn.setToolTip(
                     tr_ui(
                         "creator.transpositions_tooltip_suggested",
@@ -11569,20 +13221,22 @@ class CreatorWindow(QMainWindow):
                 btn.setStyleSheet(
                     f"""
                     QPushButton {{
-                        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f39c12, stop:1 #e67e22);
-                        color: #111111;
-                        font-weight: bold;
+                        background-color: rgba(245, 158, 11, 0.18);
+                        color: #92400e;
+                        font-weight: 700;
                         font-size: {scale(10)}px;
-                        border-radius: {scale(11)}px;
-                        padding: 0 {scale(4)}px;
-                        border: 1px solid #f1c40f;
+                        border-radius: {max(6, scale(11) - 2)}px;
+                        padding: 0 {scale(6)}px;
+                        border: 1px solid rgba(217, 119, 6, 0.42);
                     }}
                     QPushButton:hover {{
-                        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f1c40f, stop:1 #f39c12);
+                        background-color: rgba(245, 158, 11, 0.28);
+                        border-color: rgba(217, 119, 6, 0.65);
                     }}
                     QPushButton:pressed {{
-                        background: #d35400;
+                        background-color: rgba(217, 119, 6, 0.34);
                     }}
+                    {get_tooltip_style()}
                     """
                 )
             else:
@@ -11602,7 +13256,7 @@ class CreatorWindow(QMainWindow):
                         color: {COLORS['brown_text']};
                         font-weight: bold;
                         font-size: {scale(10)}px;
-                        border-radius: {scale(11)}px;
+                        border-radius: {max(6, scale(11) - 2)}px;
                         padding: 0 {scale(4)}px;
                         border: 1px solid rgba(0, 0, 0, 0.18);
                     }}
@@ -11808,7 +13462,9 @@ class CreatorWindow(QMainWindow):
             self.global_transpos_thread.stop()
             self.global_transpos_thread.wait(500)
             self.global_transpos_thread = None
-            self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan", "🔎 Repertoire scannen"))
+            self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
+            self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 14, "#9a3412"))
+            self.btn_global_transpos_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
             self.btn_global_transpos_scan.setEnabled(True)
             self.lbl_global_transpos_status.setText(tr_ui("creator.transpositions_status_stopped", "Scan gestoppt."))
             self.lbl_global_transpos_status.setStyleSheet(
@@ -11825,6 +13481,8 @@ class CreatorWindow(QMainWindow):
                 depth_val = 25
 
         self.btn_global_transpos_scan.setText(tr_ui("creator.scanning", "Scannend..."))
+        self.btn_global_transpos_scan.setIcon(get_audit_icon("stop", 14, "#b91c1c"))
+        self.btn_global_transpos_scan.setStyleSheet(self._hole_stop_btn_style(radius=15))
         self.lbl_global_transpos_status.setText(
             tr_ui("creator.transpositions_scan_running_depth", f"Scan läuft... (Tiefe {depth_val})", depth=depth_val)
         )
@@ -11847,7 +13505,7 @@ class CreatorWindow(QMainWindow):
         btn_unadded = getattr(self, "btn_show_unadded", None) or getattr(self, "btn_recheck_unadded", None)
         recheck = btn_unadded.isChecked() if btn_unadded else bool(self.config.get("transpos_recheck_unadded", False))
 
-        hash_val = int(self.config.get("engine_hash", "256"))
+        hash_val = resolve_engine_hash(self.config.get("engine_hash"))
         self.global_transpos_thread = HoleFinderThread(
             self.backend.active_repo_name,
             self.backend.is_test,
@@ -11923,7 +13581,9 @@ class CreatorWindow(QMainWindow):
         if hasattr(self, "_flush_pending_global_transpositions"):
             self._flush_pending_global_transpositions()
 
-        self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan", "🔎 Repertoire scannen"))
+        self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
+        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 14, "#9a3412"))
+        self.btn_global_transpos_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
         self.btn_global_transpos_scan.setEnabled(True)
 
         final_list = list(holes or [])
@@ -12011,33 +13671,104 @@ class CreatorWindow(QMainWindow):
         self.update_ui_from_fen() # Refresh to show/hide checkmarks
 
     def _update_overhaul_ui_state(self):
+        badge_idle = f"""
+            background-color: rgba(62, 39, 35, 0.07);
+            color: {COLORS['light_text']};
+            border-radius: {scale(10)}px;
+            padding: {scale(3)}px {scale(10)}px;
+            font-size: {scale(11)}px;
+            font-weight: 600;
+        """
+        badge_active = f"""
+            background-color: rgba(22, 163, 74, 0.13);
+            color: #166534;
+            border-radius: {scale(10)}px;
+            padding: {scale(3)}px {scale(10)}px;
+            font-size: {scale(11)}px;
+            font-weight: 700;
+        """
+        badge_paused = f"""
+            background-color: #fef3c7;
+            color: #92400e;
+            border-radius: {scale(10)}px;
+            padding: {scale(3)}px {scale(10)}px;
+            font-size: {scale(11)}px;
+            font-weight: 700;
+        """
+
         if not self.overhaul_active:
-            self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_start", "▶ Session Starten"))
-            self.btn_overhaul_start.setStyleSheet(f"background-color: {COLORS['success_green']}; color: white; font-weight: bold;")
+            self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_start", "Session Starten"))
+            self.btn_overhaul_start.setIcon(get_audit_icon("play", 15))
+            self.btn_overhaul_start.setFixedHeight(scale(38))
+            self.btn_overhaul_start.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=19))
+            self.btn_overhaul_start.setVisible(True)
+
             self.btn_overhaul_pause.setVisible(False)
+            self.btn_overhaul_reset.setVisible(False)
             self.btn_overhaul_next.setEnabled(False)
-            self.lbl_overhaul_status.setText(tr_ui("creator.overhaul_status_no_session", "Keine aktive Session"))
+            self.btn_overhaul_next.setVisible(False)
+
+            self.lbl_overhaul_status.setText("● " + tr_ui("creator.overhaul_status_no_session", "Keine aktive Session"))
+            self.lbl_overhaul_status.setStyleSheet(badge_idle)
+            if hasattr(self, "lbl_overhaul_idle_hint"):
+                self.lbl_overhaul_idle_hint.setVisible(True)
             self.combo_overhaul_level.setEnabled(True)
             self.combo_overhaul_variation.setEnabled(True)
+            self.combo_overhaul_level.setToolTip("")
+            self.combo_overhaul_variation.setToolTip("")
         else:
+            if hasattr(self, "lbl_overhaul_idle_hint"):
+                self.lbl_overhaul_idle_hint.setVisible(False)
+            lock_tip = tr_ui("creator.overhaul_filters_locked_hint", "Filter sind während einer aktiven Session gesperrt.")
+            self.combo_overhaul_level.setToolTip(lock_tip)
+            self.combo_overhaul_variation.setToolTip(lock_tip)
+
             if self.overhaul_paused:
-                self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_resume", "▶ Session Fortsetzen"))
-                self.btn_overhaul_start.setStyleSheet(f"background-color: {COLORS['success_green']}; color: white; font-weight: bold;")
+                self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_resume", "Session Fortsetzen"))
+                self.btn_overhaul_start.setIcon(get_audit_icon("play", 15, color="#166534"))
+                self.btn_overhaul_start.setFixedHeight(scale(38))
+                self.btn_overhaul_start.setStyleSheet(self._overhaul_emerald_btn_style(radius=19))
+                self.btn_overhaul_start.setVisible(True)
+
                 self.btn_overhaul_pause.setVisible(False)
+                self.btn_overhaul_reset.setText(tr_ui("creator.overhaul_btn_reset", "Session beenden"))
+                self.btn_overhaul_reset.setFixedHeight(scale(38))
+                self.btn_overhaul_reset.setStyleSheet(self._hole_stop_btn_style(radius=19))
+                self.btn_overhaul_reset.setVisible(True)
+
                 self.btn_overhaul_next.setEnabled(False)
-                self.lbl_overhaul_status.setText(tr_ui("creator.overhaul_status_paused", "Session Pausiert (Start: {time})", time=self.overhaul_start.strftime('%H:%M:%S')))
+                self.btn_overhaul_next.setVisible(False)
+
+                self.lbl_overhaul_status.setText("● " + tr_ui("creator.overhaul_status_paused", "Session Pausiert (Start: {time})", time=self.overhaul_start.strftime('%H:%M')))
+                self.lbl_overhaul_status.setStyleSheet(badge_paused)
+                self.overhaul_controls_row.setStretchFactor(self.btn_overhaul_start, 2)
+                self.overhaul_controls_row.setStretchFactor(self.btn_overhaul_reset, 1)
             else:
-                self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_stop", "⏹ Session Stoppen"))
-                self.btn_overhaul_start.setStyleSheet(f"background-color: {COLORS['error_red']}; color: white; font-weight: bold;")
-                self.btn_overhaul_pause.setVisible(True)
-                self.btn_overhaul_pause.setText(tr_ui("creator.overhaul_btn_pause", "⏸ Pause"))
                 self.btn_overhaul_next.setEnabled(True)
-                self.lbl_overhaul_status.setText(tr_ui("creator.overhaul_status_active", "Session Aktiv (Seit: {time})", time=self.overhaul_start.strftime('%H:%M:%S')))
-            
+                self.btn_overhaul_next.setVisible(True)
+
+                self.btn_overhaul_pause.setVisible(True)
+                self.btn_overhaul_pause.setText(tr_ui("creator.overhaul_btn_pause", "Pause"))
+                self.btn_overhaul_pause.setFixedHeight(scale(32))
+                self.btn_overhaul_pause.setStyleSheet(self._hole_ghost_btn_style(radius=16))
+
+                self.btn_overhaul_start.setText(tr_ui("creator.overhaul_btn_stop", "Session beenden"))
+                self.btn_overhaul_start.setIcon(get_audit_icon("stop", 14))
+                self.btn_overhaul_start.setFixedHeight(scale(32))
+                self.btn_overhaul_start.setStyleSheet(self._hole_stop_btn_style(radius=16))
+                self.btn_overhaul_start.setVisible(True)
+
+                self.btn_overhaul_reset.setVisible(False)
+                self.overhaul_controls_row.setStretchFactor(self.btn_overhaul_pause, 1)
+                self.overhaul_controls_row.setStretchFactor(self.btn_overhaul_start, 1)
+
+                self.lbl_overhaul_status.setText("● " + tr_ui("creator.overhaul_status_active", "Session Aktiv (Seit: {time})", time=self.overhaul_start.strftime('%H:%M')))
+                self.lbl_overhaul_status.setStyleSheet(badge_active)
+
             # FILTERS REMAIN LOCKED AS LONG AS SESSION IS ACTIVE (including paused)
             self.combo_overhaul_level.setEnabled(False)
             self.combo_overhaul_variation.setEnabled(False)
-        
+
         self.repolish(self.btn_overhaul_start)
         self.update_overhaul_progress()
 
@@ -12060,7 +13791,7 @@ class CreatorWindow(QMainWindow):
 
         self.combo_overhaul_level.blockSignals(True)
         self.combo_overhaul_level.clear()
-        self.combo_overhaul_level.addItem("Alle Level (1-99)", userData=99)
+        self.combo_overhaul_level.addItem(tr_ui("creator.overhaul_level_all", "Alle Level (1–99)"), userData=99)
         levels = self.backend.get_repertoire_levels() if self.backend else []
         if not levels:
             self.combo_overhaul_level.addItem("Standard (Level 1)", userData=1)
@@ -12069,14 +13800,17 @@ class CreatorWindow(QMainWindow):
                 self.combo_overhaul_level.addItem(f"Level {lvl['order']} ({lvl['name']})", userData=lvl['order'])
         self.combo_overhaul_level.blockSignals(False)
         self.update_hole_level_combo()
+        if hasattr(self, "_refresh_hole_hub_level_availability"):
+            self._refresh_hole_hub_level_availability()
         
         # Overhaul V3: Hierarchical Variation Filter (Parent -> Child)
         self.combo_overhaul_variation.blockSignals(True)
         self.combo_overhaul_variation.clear()
-        self.combo_overhaul_variation.addItem("Alle Varianten", userData=None)
+        self.combo_overhaul_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
         
-        # Build tree structure
-        structure = self.backend.get_variation_structure() if self.backend else {}
+        # Build tree structure using localized variation names (prevents raw JSON like '{"en": "Owen Defence"}')
+        lang = self.get_notation_lang() if hasattr(self, "get_notation_lang") else None
+        structure = self.backend.get_variation_structure(lang=lang) if self.backend else {}
         for v1, v2_list in structure.items():
             # Add Parent
             self.combo_overhaul_variation.addItem(v1, userData=(v1, None))
@@ -12112,19 +13846,50 @@ class CreatorWindow(QMainWindow):
             self.combo_overhaul_level.setCurrentIndex(0)
         self.combo_overhaul_level.blockSignals(False)
         
-        # Restore Variation index
+        # Restore Variation index (json.loads decodes arrays as list, while combo itemData stores tuple)
         self.combo_overhaul_variation.blockSignals(True)
         try:
-            target_data = json.loads(saved_var_json) if saved_var_json != "All" else None
+            raw_target = json.loads(saved_var_json) if saved_var_json not in (None, "", "All") else None
+            if isinstance(raw_target, list):
+                target_data = tuple(raw_target)
+            elif isinstance(raw_target, str):
+                target_data = (raw_target, None)
+            else:
+                target_data = raw_target
+
+            def _normalize_var_part(val):
+                if not isinstance(val, str):
+                    return val
+                s = val.strip()
+                if s.startswith("{") and s.endswith("}"):
+                    try:
+                        from opening_fenix.core.utils import parse_variation_name
+                        return parse_variation_name(s, lang=lang)
+                    except Exception:
+                        try:
+                            d = json.loads(s)
+                            if isinstance(d, dict) and d:
+                                return d.get(lang) or d.get("en") or next(iter(d.values()))
+                        except Exception:
+                            pass
+                return val
+
+            norm_target = (
+                tuple(_normalize_var_part(p) for p in target_data)
+                if isinstance(target_data, tuple)
+                else target_data
+            )
+
             matched_var = False
             for i in range(self.combo_overhaul_variation.count()):
-                if self.combo_overhaul_variation.itemData(i) == target_data:
+                item_d = self.combo_overhaul_variation.itemData(i)
+                if item_d == target_data or item_d == norm_target:
                     self.combo_overhaul_variation.setCurrentIndex(i)
                     matched_var = True
                     break
             if not matched_var:
                 self.combo_overhaul_variation.setCurrentIndex(0)
-        except:
+        except Exception:
             self.combo_overhaul_variation.setCurrentIndex(0)
         self.combo_overhaul_variation.blockSignals(False)
         
@@ -12162,27 +13927,26 @@ class CreatorWindow(QMainWindow):
         else:
             level = None
 
+        if hasattr(self, "hole_stack") and self.hole_stack:
+            self.hole_stack.setCurrentIndex(1)
+        self._hole_filters_dirty = False
+        if hasattr(self, "_hide_hole_undo_bar"):
+            self._hide_hole_undo_bar()
+
         self.btn_hole_scan.setEnabled(True)
-        self.btn_hole_scan.setText(tr_ui("creator.hole_btn_stop", "⏹ Abbrechen"))
+        self.btn_hole_scan.setText(tr_ui("creator.hole_btn_stop", "Abbrechen"))
+        self.btn_hole_scan.setIcon(get_audit_icon("stop", 14))
         self.btn_hole_scan.setToolTip(tr_ui("creator.hole_btn_stop_tooltip", "Laufende Suche abbrechen"))
-        self.btn_hole_scan.setStyleSheet(f"""
-            QPushButton {{
-                background-color: rgba(231, 76, 60, 0.15);
-                color: {COLORS['error_red']};
-                border: 1px solid {COLORS['error_red']};
-                border-radius: {scale(15)}px;
-                font-weight: bold;
-            }}
-            QPushButton:hover {{
-                background-color: rgba(231, 76, 60, 0.25);
-            }}
-        """)
+        if hasattr(self, "_hole_stop_btn_style"):
+            self.btn_hole_scan.setStyleSheet(self._hole_stop_btn_style(radius=15))
         self._hole_dots = 0
         self.hole_anim_timer.start(500)
         self.lbl_hole_scan_res.setText(tr_ui("creator.scan_running", "Scan läuft..."))
         
         # Pre-set headers and reset rows immediately so streaming items populate correctly
         self._set_hole_table_headers_for_mode(mode)
+        if hasattr(self, "_set_hole_empty_state"):
+            self._set_hole_empty_state("scanning")
 
         # Elo category and engine parameters
         elo = self.combo_lichess_cat.currentText()
@@ -12213,7 +13977,7 @@ class CreatorWindow(QMainWindow):
         var_filter = self.combo_hole_variation.currentData() if hasattr(self, "combo_hole_variation") and self.combo_hole_variation else None
         max_ply = self.combo_hole_max_ply.currentData() if hasattr(self, "combo_hole_max_ply") and self.combo_hole_max_ply else None
 
-        hash_val = int(self.config.get("engine_hash", "256"))
+        hash_val = resolve_engine_hash(self.config.get("engine_hash"))
         self.hole_thread = HoleFinderThread(
             self.backend.active_repo_name,
             self.backend.is_test,
@@ -12244,6 +14008,8 @@ class CreatorWindow(QMainWindow):
                 self.lbl_hole_scan_res.setText(f"{tr_ui('creator.scan_running_base', 'Scan läuft')}{dots}")
 
     def _add_hole_row(self, h, mode, cached_levels=None, cached_rules=None, row=None):
+        if hasattr(self, "hole_table_stack") and self.hole_table_stack:
+            self.hole_table_stack.setCurrentWidget(self.table_holes)
         if row is None:
             row = self.table_holes.rowCount()
             self.table_holes.insertRow(row)
@@ -12273,14 +14039,17 @@ class CreatorWindow(QMainWindow):
             if loss is not None:
                 loss_text = f"+{loss:.2f}" if loss > 0 else f"{loss:.2f}"
                 it_loss = QTableWidgetItem(loss_text)
+                lf = it_loss.font()
+                lf.setBold(True)
+                it_loss.setFont(lf)
                 if loss <= 0.20:
-                    it_loss.setForeground(QBrush(QColor(COLORS['success_green'])))
+                    it_loss.setForeground(QBrush(QColor("#15803d")))
                 elif loss <= 0.60:
-                    it_loss.setForeground(QBrush(QColor("#f1c40f")))
+                    it_loss.setForeground(QBrush(QColor("#b45309")))
                 elif loss <= 1.50:
-                    it_loss.setForeground(QBrush(QColor("#e67e22")))
+                    it_loss.setForeground(QBrush(QColor("#c2410c")))
                 else:
-                    it_loss.setForeground(QBrush(QColor(COLORS['error_red'])))
+                    it_loss.setForeground(QBrush(QColor("#b91c1c")))
             else:
                 it_loss = QTableWidgetItem("—")
                 it_loss.setForeground(QBrush(QColor(COLORS['light_text'])))
@@ -12307,29 +14076,44 @@ class CreatorWindow(QMainWindow):
                 it_last_move.setData(Qt.ItemDataRole.UserRole + 1, h['last_move_san'])
             self.table_holes.setItem(row, 0, it_last_move)
 
-            btn_answer = QPushButton(tr_ui("creator.btn_find_answer", "🎯 Antwort finden"))
+            btn_answer = QPushButton(tr_ui("creator.btn_find_answer", "Antwort finden →"))
             btn_answer.setFixedHeight(scale(26))
             btn_answer.setCursor(Qt.CursorShape.PointingHandCursor)
             btn_answer.setStyleSheet(f"""
                 QPushButton {{
-                    background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['burnt_orange']}, stop:1 #e67e22);
-                    color: white;
-                    font-weight: bold;
+                    background-color: rgba(211, 84, 0, 0.12);
+                    color: #9a3412;
+                    font-weight: 600;
                     font-size: {scale(11)}px;
-                    border-radius: {scale(13)}px;
-                    padding: 0 {scale(10)}px;
-                    border: none;
+                    border-radius: {max(6, scale(13) - 2)}px;
+                    padding: 0 {scale(12)}px;
+                    border: 1px solid rgba(211, 84, 0, 0.36);
                 }}
                 QPushButton:hover {{
-                    background: #d35400;
+                    background-color: rgba(211, 84, 0, 0.20);
+                    border-color: rgba(211, 84, 0, 0.60);
                 }}
             """)
             btn_answer.clicked.connect(lambda checked, d=h: self.go_to_unanswered_hole(d))
+
+            btn_ignore = QPushButton()
+            btn_ignore.setIcon(get_audit_icon("close", 12))
+            btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+            btn_ignore.setFixedSize(scale(22), scale(22))
+            btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+            btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+            btn_ignore.clicked.connect(lambda checked, d=h: self.exempt_hole_row(d))
+
             container = QWidget()
+            container.setStyleSheet("background: transparent;")
             c_layout = QHBoxLayout(container)
-            c_layout.setContentsMargins(scale(4), scale(2), scale(4), scale(2))
-            c_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            c_layout.setContentsMargins(scale(6), scale(2), scale(6), scale(2))
+            c_layout.setSpacing(scale(6))
+            c_layout.addStretch(1)
             c_layout.addWidget(btn_answer)
+            c_layout.addStretch(1)
+            c_layout.addWidget(btn_ignore)
             self.table_holes.setCellWidget(row, 1, container)
 
         elif h.get('type') in ('transposition_1', 'transposition_2'):
@@ -12501,6 +14285,14 @@ class CreatorWindow(QMainWindow):
             self._hole_cached_rules = None
 
             count = self.table_holes.rowCount()
+            if hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts[mode] = count
+                if hasattr(self, "_refresh_hole_hub_badges"):
+                    self._refresh_hole_hub_badges()
+
+            if hasattr(self, "_set_hole_empty_state"):
+                self._set_hole_empty_state("table" if count > 0 else "clean")
+
             if mode == "transpositions":
                 has_deep_transpos = any(
                     h.get('depth', 1) > 1 for h in holes if isinstance(h, dict) and h.get('type') in ('transposition_1', 'transposition_2')
@@ -12510,15 +14302,19 @@ class CreatorWindow(QMainWindow):
                 self._save_cached_transpositions(holes, merge=True)
             elif mode == "unanswered":
                 self.lbl_hole_scan_res.setText(tr_ui("creator.unanswered_found_count", f"✓ {count} unbeantwortete Stellung(en) gefunden.", count=count))
+            elif mode in ("priority", "level_down") and count > 0:
+                base_msg = tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count)
+                hint_msg = tr_ui("creator.hole_footer_level_hint", "Klick zeigt Stellung auf dem Brett")
+                self.lbl_hole_scan_res.setText(f"{base_msg} · {hint_msg}")
             else:
                 self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
         finally:
             self.btn_hole_scan.setEnabled(True)
-            self.btn_hole_scan.setText(tr_ui("creator.hole_btn_scan", "🔎 Suchen"))
+            self.btn_hole_scan.setText(tr_ui("creator.hole_btn_scan", "Suchen"))
+            self.btn_hole_scan.setIcon(get_audit_icon("search", 14))
             self.btn_hole_scan.setToolTip("")
-            self.btn_hole_scan.setStyleSheet("")
-            self.btn_hole_scan.setProperty("class", "GlassPill")
-            self.repolish(self.btn_hole_scan)
+            if hasattr(self, "_hole_primary_btn_style"):
+                self.btn_hole_scan.setStyleSheet(self._hole_primary_btn_style(dirty=getattr(self, "_hole_filters_dirty", False), radius=15))
 
     def on_hole_click(self, item):
         self._handle_hole_item_activated(item)
@@ -12811,43 +14607,48 @@ class CreatorWindow(QMainWindow):
             min_reach_level=min_reach_level,
         )
 
+        lvl_rad = max(6, scale(12) - 2)
         style_suggested = f"""
             QPushButton {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f39c12, stop:1 #e67e22);
-                color: #111111;
-                font-weight: bold;
+                background-color: rgba(245, 158, 11, 0.18);
+                color: #92400e;
+                font-weight: 700;
                 font-size: {scale(10)}px;
-                border-radius: {scale(12)}px;
-                padding: 0 {scale(6)}px;
-                border: 1px solid #f1c40f;
+                border-radius: {lvl_rad}px;
+                padding: 0 {scale(8)}px;
+                border: 1px solid rgba(217, 119, 6, 0.42);
             }}
             QPushButton:hover {{
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f1c40f, stop:1 #f39c12);
+                background-color: rgba(245, 158, 11, 0.28);
+                border-color: rgba(217, 119, 6, 0.65);
             }}
             QPushButton:pressed {{
-                background: #d35400;
+                background-color: rgba(217, 119, 6, 0.34);
             }}
+            {get_tooltip_style()}
         """
         style_normal = f"""
             QPushButton {{
-                background-color: rgba(0, 0, 0, 0.07);
-                color: {COLORS['brown_text']};
-                font-weight: bold;
+                background-color: rgba(255, 255, 255, 0.78);
+                color: {COLORS['light_text']};
+                font-weight: 600;
                 font-size: {scale(10)}px;
-                border-radius: {scale(12)}px;
-                padding: 0 {scale(6)}px;
-                border: 1px solid rgba(0, 0, 0, 0.18);
+                border-radius: {lvl_rad}px;
+                padding: 0 {scale(8)}px;
+                border: 1px solid rgba(62, 39, 35, 0.16);
             }}
             QPushButton:hover {{
-                background-color: rgba(0, 0, 0, 0.14);
-                color: #000000;
-                border-color: rgba(0, 0, 0, 0.35);
+                background-color: #ffffff;
+                color: {COLORS['brown_text']};
+                border-color: rgba(211, 84, 0, 0.42);
             }}
             QPushButton:pressed {{
-                background-color: rgba(0, 0, 0, 0.22);
+                background-color: #fde8d3;
             }}
+            {get_tooltip_style()}
         """
 
+        layout.addStretch(1)
         for lvl in sorted(available_levels, key=lambda x: x.get("order", 1)):
             order = lvl.get("order", 1)
             name = lvl.get("name", f"Level {order}")
@@ -12857,7 +14658,7 @@ class CreatorWindow(QMainWindow):
             btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
             if order == suggested_order:
-                btn.setText(f"⭐ + L{order}")
+                btn.setText(f"★ + L{order}")
                 btn.setToolTip(
                     tr_ui(
                         "creator.hole_tooltip_suggested",
@@ -12884,6 +14685,17 @@ class CreatorWindow(QMainWindow):
             btn.setMinimumWidth(btn_min_w)
             btn.clicked.connect(lambda checked, d=data, o=order: self.add_unanalyzed_move_to_level(d, o))
             layout.addWidget(btn)
+
+        layout.addStretch(1)
+        btn_ignore = QPushButton()
+        btn_ignore.setIcon(get_audit_icon("close", 12))
+        btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+        btn_ignore.setFixedSize(scale(22), scale(22))
+        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+        btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+        btn_ignore.clicked.connect(lambda checked, d=data: self.exempt_hole_row(d))
+        layout.addWidget(btn_ignore)
 
         return container
 
@@ -12937,8 +14749,14 @@ class CreatorWindow(QMainWindow):
                         self.table_holes.removeRow(r)
                         break
             count = self.table_holes.rowCount()
+            if hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts["holes"] = count
+                if hasattr(self, "_refresh_hole_hub_badges"):
+                    self._refresh_hole_hub_badges()
+            if count == 0 and hasattr(self, "_set_hole_empty_state"):
+                self._set_hole_empty_state("clean")
             if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
-                self.lbl_hole_scan_res.setText(f"✓ {count} Ergebnisse gefunden.")
+                self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
 
         if target_fen:
             self.set_board_to_fen(target_fen)
@@ -12995,13 +14813,93 @@ class CreatorWindow(QMainWindow):
         else:
             self.tabs.setCurrentWidget(self.tab_analysis)
 
+    def _hide_hole_undo_bar(self):
+        if hasattr(self, "hole_undo_bar") and self.hole_undo_bar:
+            self.hole_undo_bar.setVisible(False)
+        self._last_ignored_hole = None
+
+    def _undo_last_hole_exemption(self):
+        info = getattr(self, "_last_ignored_hole", None)
+        if not info or not self.backend:
+            self._hide_hole_undo_bar()
+            return
+        fen = info.get("fen")
+        data = info.get("data")
+        orig_mode = info.get("mode")
+        if fen:
+            self.backend.set_position_hole_exempt(fen, False)
+        if hasattr(self, "_hole_undo_timer") and self._hole_undo_timer.isActive():
+            self._hole_undo_timer.stop()
+        self._hide_hole_undo_bar()
+
+        curr_mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        if data and orig_mode == curr_mode and hasattr(self, "table_holes") and self.table_holes:
+            self._add_hole_row(data, orig_mode)
+            count = self.table_holes.rowCount()
+            if hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts[orig_mode] = count
+                self._refresh_hole_hub_badges()
+            if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
+                self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
+        self._refresh_hole_exemption_ui()
+
+    def exempt_hole_row(self, data: dict):
+        if not data or not self.backend:
+            return
+        fen = data.get("fen")
+        if not fen:
+            return
+        self.backend.set_position_hole_exempt(fen, True)
+
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        removed_row = -1
+        if hasattr(self, "table_holes") and self.table_holes:
+            for r in range(self.table_holes.rowCount()):
+                it0 = self.table_holes.item(r, 0)
+                if not it0:
+                    continue
+                d = it0.data(Qt.ItemDataRole.UserRole + 10)
+                if (isinstance(d, dict) and d is data) or (it0.data(Qt.ItemDataRole.UserRole) == fen and (not isinstance(d, dict) or d.get("move_san") == data.get("move_san"))):
+                    removed_row = r
+                    self.table_holes.removeRow(r)
+                    break
+
+            count = self.table_holes.rowCount()
+            if mode and hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts[mode] = count
+                self._refresh_hole_hub_badges()
+            if count == 0 and hasattr(self, "_set_hole_empty_state"):
+                self._set_hole_empty_state("clean")
+            if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
+                self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
+
+        raw_move = data.get("move_san") or data.get("last_move_san") or "—"
+        disp_move = format_move_notation(fen, raw_move, ply_depth=data.get("ply_depth")) if raw_move != "—" else "—"
+        self._last_ignored_hole = {"fen": fen, "data": data, "mode": mode, "row": removed_row}
+        if hasattr(self, "lbl_hole_undo_text") and self.lbl_hole_undo_text:
+            self.lbl_hole_undo_text.setText(tr_ui("creator.hole_undo_ignored", "Stellung {move} ignoriert", move=disp_move))
+        if hasattr(self, "hole_undo_bar") and self.hole_undo_bar:
+            self.hole_undo_bar.setVisible(True)
+        if hasattr(self, "_hole_undo_timer"):
+            self._hole_undo_timer.start(5000)
+        self._refresh_hole_exemption_ui()
+
     def exempt_selected_hole(self):
         row = self.table_holes.currentRow()
-        if row < 0: return
-        fen = self.table_holes.item(row, 0).data(Qt.ItemDataRole.UserRole)
+        if row < 0:
+            return
+        it0 = self.table_holes.item(row, 0)
+        if not it0:
+            return
+        data = it0.data(Qt.ItemDataRole.UserRole + 10)
+        if isinstance(data, dict):
+            self.exempt_hole_row(data)
+            return
+        fen = it0.data(Qt.ItemDataRole.UserRole)
         if fen:
             self.backend.set_position_hole_exempt(fen, True)
             self.table_holes.removeRow(row)
+            self._refresh_hole_exemption_ui()
 
     def clear_all_hole_exemptions(self):
         reply = QMessageBox.question(
@@ -13015,6 +14913,10 @@ class CreatorWindow(QMainWindow):
             return
 
         count = self.backend.reset_hole_exemptions()
+        if hasattr(self, "_hide_hole_undo_bar"):
+            self._hide_hole_undo_bar()
+        if hasattr(self, "_refresh_hole_exemption_ui"):
+            self._refresh_hole_exemption_ui()
         if count > 0:
             QMessageBox.information(
                 self,
@@ -13044,6 +14946,8 @@ class CreatorWindow(QMainWindow):
             self.backend.save_overhaul_session_start(self.overhaul_start)
             self.backend.save_overhaul_session_level(lvl)
             self.backend.set_meta("overhaul_selected_level", lvl)
+            cur_var = self.combo_overhaul_variation.currentData()
+            self.backend.set_meta("overhaul_selected_variation_v2", json.dumps(list(cur_var)) if cur_var is not None else "All")
             
             # Mark current if valid
             f = self.board_widget.board.fen()
@@ -13054,7 +14958,7 @@ class CreatorWindow(QMainWindow):
                 self.overhaul_paused = False
             else:
                 # STOP/CLOSE SESSION
-                if QMessageBox.question(self, tr_ui("creator.dlg_end_session_title", "Session beenden"), "Möchtest du diese Session wirklich endgültig beenden?") == QMessageBox.StandardButton.No:
+                if QMessageBox.question(self, tr_ui("creator.dlg_end_session_title", "Session beenden"), tr_ui("creator.overhaul_dlg_end_confirm", "Möchtest du diese Session wirklich beenden?")) == QMessageBox.StandardButton.No:
                     return
                 self.overhaul_active = False
                 self.overhaul_paused = False
@@ -13075,7 +14979,7 @@ class CreatorWindow(QMainWindow):
             self._update_overhaul_ui_state()
             return
 
-        if QMessageBox.question(self, tr_ui("creator.dlg_end_session_title", "Session beenden"), "Möchtest du die aktuelle Session wirklich beenden?\nDies ermöglicht es dir, die Filter neu zu setzen.") == QMessageBox.StandardButton.Yes:
+        if QMessageBox.question(self, tr_ui("creator.dlg_end_session_title", "Session beenden"), tr_ui("creator.overhaul_dlg_reset_confirm", "Möchtest du die aktuelle Session wirklich beenden?\nDies ermöglicht es dir, die Filter neu zu setzen.")) == QMessageBox.StandardButton.Yes:
             self.overhaul_active = False
             self.overhaul_paused = False
             self.overhaul_start = None
@@ -13085,28 +14989,186 @@ class CreatorWindow(QMainWindow):
             self.update_ui_from_fen()
 
     def update_overhaul_progress(self):
-        if not self.overhaul_start: 
-            # If no active session, calculate total reachable for current filter
-            lvl = self.combo_overhaul_level.currentData()
-            var = self.combo_overhaul_variation.currentData()
-            res = self.backend.get_overhaul_stats(lvl, var)
-            if isinstance(res, (tuple, list)) and len(res) == 2:
-                _, total = res
-            else:
-                _, total = 0, 1
-            self.pb_overhaul.setMaximum(total)
-            self.pb_overhaul.setValue(0)
-            return
-            
         lvl = self.combo_overhaul_level.currentData()
         var = self.combo_overhaul_variation.currentData()
-        res = self.backend.get_overhaul_stats(lvl, var, self.overhaul_start)
-        if isinstance(res, (tuple, list)) and len(res) == 2:
-            checked, total = res
+        if not self.overhaul_start:
+            res = self.backend.get_overhaul_stats(lvl, var) if self.backend else (0, 0)
+            total = res[1] if (isinstance(res, (tuple, list)) and len(res) == 2) else 0
+            checked = 0
         else:
-            checked, total = 0, 1
-        self.pb_overhaul.setMaximum(total)
-        self.pb_overhaul.setValue(checked)
+            res = self.backend.get_overhaul_stats(lvl, var, self.overhaul_start) if self.backend else (0, 0)
+            if isinstance(res, (tuple, list)) and len(res) == 2:
+                checked, total = res
+            else:
+                checked, total = 0, 0
+
+        self.pb_overhaul.setMaximum(max(1, total) if total > 0 else 1)
+        self.pb_overhaul.setValue(min(checked, total) if total > 0 else 0)
+        pct = int(round((checked / total) * 100)) if total > 0 else 0
+        left = max(0, total - checked)
+        completed = (total > 0 and checked >= total)
+        if hasattr(self, "_overhaul_progress_style"):
+            self.pb_overhaul.setStyleSheet(self._overhaul_progress_style(completed=completed))
+        if hasattr(self, "lbl_overhaul_count") and self.lbl_overhaul_count:
+            self.lbl_overhaul_count.setText(tr_ui("creator.overhaul_progress_count", "{checked} / {total} Stellungen", checked=checked, total=total))
+        if hasattr(self, "lbl_overhaul_left") and self.lbl_overhaul_left:
+            if total > 0 and left > 0 and self.overhaul_active:
+                self.lbl_overhaul_left.setText("· " + tr_ui("creator.overhaul_progress_left", "{left} offen", left=left))
+                self.lbl_overhaul_left.setVisible(True)
+            else:
+                self.lbl_overhaul_left.setVisible(False)
+        if hasattr(self, "lbl_overhaul_pct") and self.lbl_overhaul_pct:
+            pct_col = "#166534" if completed else COLORS['brown_text']
+            self.lbl_overhaul_pct.setStyleSheet(f"font-size: {scale(13)}px; color: {pct_col}; font-weight: 700; background: transparent;")
+            self.lbl_overhaul_pct.setText(f"{pct}%")
+
+        self._update_overhaul_current_pos_badge()
+        self._update_overhaul_breakdown()
+
+    def _update_overhaul_current_pos_badge(self):
+        lbl = getattr(self, "lbl_overhaul_pos_status", None)
+        if lbl is None:
+            return
+        if not self.overhaul_active or not self.overhaul_start or not self.backend or not hasattr(self, "board_widget"):
+            lbl.setVisible(False)
+            return
+        fen = self.board_widget.board.fen()
+        reviewed = self.backend.is_position_reviewed_in_session(fen, self.overhaul_start)
+        if reviewed is None:
+            lbl.setVisible(False)
+            return
+        if reviewed:
+            lbl.setText(tr_ui("creator.overhaul_pos_reviewed", "✓ Stellung geprüft"))
+            lbl.setStyleSheet(f"""
+                background-color: rgba(22, 163, 74, 0.11);
+                color: #166534;
+                border-radius: {scale(10)}px;
+                padding: {scale(3)}px {scale(8)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            """)
+        else:
+            lbl.setText(tr_ui("creator.overhaul_pos_unchecked", "○ Stellung ungeprüft"))
+            lbl.setStyleSheet(f"""
+                background-color: rgba(62, 39, 35, 0.06);
+                color: {COLORS['light_text']};
+                border-radius: {scale(10)}px;
+                padding: {scale(3)}px {scale(8)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            """)
+        lbl.setVisible(True)
+
+    def _update_overhaul_breakdown(self):
+        card = getattr(self, "overhaul_breakdown_card", None)
+        list_l = getattr(self, "overhaul_breakdown_list_layout", None)
+        if card is None or list_l is None or not self.backend:
+            return
+
+        lvl = self.combo_overhaul_level.currentData()
+        var = self.combo_overhaul_variation.currentData()
+        lang = self.get_notation_lang() if hasattr(self, "get_notation_lang") else None
+        items = self.backend.get_overhaul_variation_breakdown(
+            level=lvl,
+            variation_filter=var,
+            session_start=self.overhaul_start if self.overhaul_active else None,
+            lang=lang,
+        )
+
+        # Clear existing rows immediately (hide + detach before deleteLater to prevent ghost overlap)
+        while list_l.count():
+            child = list_l.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+
+        if not items:
+            card.setVisible(False)
+            return
+
+        is_sub = bool(isinstance(var, (tuple, list)) and len(var) >= 1 and var[0])
+        if hasattr(self, "lbl_overhaul_bd_title"):
+            self.lbl_overhaul_bd_title.setText(
+                tr_ui("creator.overhaul_breakdown_sub_title", "Fortschritt nach Untervariante")
+                if is_sub
+                else tr_ui("creator.overhaul_breakdown_title", "Fortschritt nach Variante")
+            )
+        if hasattr(self, "lbl_overhaul_bd_hint"):
+            if self.overhaul_active and not self.overhaul_paused:
+                self.lbl_overhaul_bd_hint.setText(tr_ui("creator.overhaul_breakdown_hint_jump", "Klick springt zur nächsten ungeprüften Stellung"))
+                self.lbl_overhaul_bd_hint.setVisible(True)
+            elif not self.overhaul_active:
+                self.lbl_overhaul_bd_hint.setText(tr_ui("creator.overhaul_breakdown_hint_filter", "Klick wählt Variante als Filter"))
+                self.lbl_overhaul_bd_hint.setVisible(True)
+            else:
+                self.lbl_overhaul_bd_hint.setVisible(False)
+
+        row_qss = f"""
+            QFrame#OverhaulBdRow {{
+                background: transparent;
+                border: none;
+                border-radius: {scale(7)}px;
+            }}
+            QFrame#OverhaulBdRow:hover {{
+                background-color: rgba(211, 84, 0, 0.06);
+            }}
+        """
+
+        for entry in items:
+            row_f = _ClickableAuditFrame()
+            row_f.setObjectName("OverhaulBdRow")
+            row_f.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            row_f.setStyleSheet(row_qss)
+            row_f.clicked.connect(lambda f=entry["filter"]: self._on_overhaul_breakdown_row_clicked(f))
+
+            rl = QHBoxLayout(row_f)
+            rl.setContentsMargins(scale(6), scale(4), scale(6), scale(4))
+            rl.setSpacing(scale(8))
+
+            checked = entry["checked"]
+            total = entry["total"]
+            done = (total > 0 and checked >= total and self.overhaul_active)
+
+            lbl_name = QLabel(entry["name"])
+            lbl_name.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {'#166534' if done else COLORS['brown_text']}; background: transparent;")
+            rl.addWidget(lbl_name, 1)
+
+            mini_pb = QProgressBar()
+            mini_pb.setMaximum(max(1, total))
+            mini_pb.setValue(min(checked, total))
+            mini_pb.setTextVisible(False)
+            mini_pb.setFixedSize(scale(68), scale(6))
+            chunk_c = "#16a34a" if done else COLORS['burnt_orange']
+            mini_pb.setStyleSheet(f"""
+                QProgressBar {{ border: none; border-radius: {scale(3)}px; background-color: rgba(62, 39, 35, 0.09); }}
+                QProgressBar::chunk {{ background-color: {chunk_c}; border-radius: {scale(3)}px; }}
+            """)
+            rl.addWidget(mini_pb)
+
+            cnt_txt = f"✓ {checked} / {total}" if done else f"{checked} / {total}"
+            lbl_cnt = QLabel(cnt_txt)
+            lbl_cnt.setMinimumWidth(scale(56))
+            lbl_cnt.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            lbl_cnt.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 600; color: {'#166534' if done else COLORS['light_text']}; background: transparent;")
+            rl.addWidget(lbl_cnt)
+
+            list_l.addWidget(row_f)
+
+        card.setVisible(True)
+
+    def _on_overhaul_breakdown_row_clicked(self, var_filter):
+        if self.overhaul_active and not self.overhaul_paused and self.overhaul_start:
+            lvl = self.combo_overhaul_level.currentData()
+            next_fen = self.backend.find_nearest_unreviewed(self.board_widget.board.fen(), lvl, var_filter, self.overhaul_start)
+            if next_fen:
+                self.set_board_to_fen(next_fen)
+        elif not self.overhaul_active:
+            for i in range(self.combo_overhaul_variation.count()):
+                if self.combo_overhaul_variation.itemData(i) == var_filter:
+                    self.combo_overhaul_variation.setCurrentIndex(i)
+                    break
 
     def jump_to_next_unchecked(self):
         if not self.overhaul_active or not self.overhaul_start or self.overhaul_paused: return
@@ -13120,9 +15182,11 @@ class CreatorWindow(QMainWindow):
         if next_fen:
             self.set_board_to_fen(next_fen)
         else:
-            msg = "Glückwunsch! Alle Stellungen wurden in der aktuellen Session geprüft."
             if variation_filter:
-                msg = f"Glückwunsch! Alle Stellungen der Variante '{variation_filter}' wurden geprüft."
+                var_label = " → ".join([v for v in variation_filter if v]) if isinstance(variation_filter, (tuple, list)) else str(variation_filter)
+                msg = tr_ui("creator.overhaul_dlg_var_checked", "Glückwunsch! Alle Stellungen der Variante '{variation}' wurden geprüft.", variation=var_label)
+            else:
+                msg = tr_ui("creator.overhaul_dlg_all_checked", "Glückwunsch! Alle Stellungen wurden in der aktuellen Session geprüft.")
             
             QMessageBox.information(self, tr_ui("creator.dlg_done", "Fertig!"), msg)
             if not variation_filter:
@@ -13142,6 +15206,12 @@ class CreatorWindow(QMainWindow):
             app = QApplication.instance()
             if app:
                 app.removeEventFilter(self)
+                if getattr(self, "_app_state_connected", False):
+                    try:
+                        app.applicationStateChanged.disconnect(self._on_application_state_changed)
+                    except Exception:
+                        pass
+                    self._app_state_connected = False
         except Exception:
             pass
         for w in list(QApplication.topLevelWidgets()):

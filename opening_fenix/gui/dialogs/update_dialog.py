@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QDesktopServices, QAction, QColor
 
-from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.scaling import scale, scaler
 from opening_fenix.gui.styles import COLORS, set_consistent_icon
 from opening_fenix.gui.native_close_filter import (
     install_taskbar_close_filter,
@@ -73,7 +73,7 @@ class UpdateDialog(QDialog):
         self.txt_notes = QTextBrowser()
         self.txt_notes.setOpenExternalLinks(True)
         body_text = self.release_info.get("body", "").strip() or tr_ui("update.no_notes", "Keine Versionshinweise angegeben.")
-        rendered_html = markdown_to_github_html(body_text)
+        rendered_html = markdown_to_github_html(body_text, font_scale=scaler.factor)
         self.txt_notes.setHtml(rendered_html)
         self.txt_notes.setStyleSheet(f"""
             QTextBrowser {{

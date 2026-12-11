@@ -1,4 +1,5 @@
 import os
+from PyQt6.QtCore import QObject, QEvent
 from PyQt6.QtGui import QIcon, QPalette, QColor
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
@@ -7,6 +8,22 @@ from opening_fenix.gui.scaling import scale
 from opening_fenix.core.logger import logger
 
 _cached_icon = None
+
+
+class _GlobalTooltipFixFilter(QObject):
+    """Ensures every Qt QTipLabel renders with an explicit light-mode background on Windows,
+    preventing blacked-out tooltips when triggered from widgets with inline setStyleSheet()."""
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Show:
+            try:
+                if obj.objectName() == "qtooltip_label" or type(obj).__name__ == "QTipLabel":
+                    css = get_tooltip_style()
+                    if obj.styleSheet() != css:
+                        obj.setStyleSheet(css)
+            except Exception:
+                pass
+        return False
 
 def setup_light_palette(app):
     """Enforces standard Qt Light Mode palette across the entire application to prevent OS dark mode bleed."""
@@ -45,6 +62,15 @@ def setup_light_palette(app):
             app.setStyleSheet(get_tooltip_style())
         except Exception as e:
             logger.debug(f"Could not set baseline tooltip style: {e}")
+
+    # Install app-wide QTipLabel filter so widgets with inline setStyleSheet() never spawn black tooltips
+    if hasattr(app, "installEventFilter") and not getattr(app, "_tooltip_fix_filter", None):
+        try:
+            flt = _GlobalTooltipFixFilter(app)
+            app.installEventFilter(flt)
+            app._tooltip_fix_filter = flt
+        except Exception as e:
+            logger.debug(f"Could not install global tooltip fix filter: {e}")
 
 
 def set_consistent_icon(window):
@@ -249,6 +275,160 @@ def get_cloud_sync_icon(state: str = "synced", size: int = 20, color: str = None
 
     svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{body}</svg>'
     px_size = max(16, scale(size))
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    icon = QIcon()
+    for dpr in (1, 2, 3):
+        pixmap = QPixmap(px_size * dpr, px_size * dpr)
+        pixmap.fill(Qt.GlobalColor.transparent)
+        pixmap.setDevicePixelRatio(dpr)
+        painter = QPainter(pixmap)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        renderer.render(painter, QRectF(0, 0, px_size, px_size))
+        painter.end()
+        icon.addPixmap(pixmap)
+    return icon
+
+
+def get_audit_icon(kind: str, size: int = 16, color: str = None) -> QIcon:
+    """Renders crisp HiDPI vector SVG icons for the Repertoire Audit Hub and results workspace."""
+    from PyQt6.QtCore import Qt, QByteArray, QRectF
+    from PyQt6.QtGui import QPixmap, QPainter
+    from PyQt6.QtSvg import QSvgRenderer
+
+    default_colors = {
+        "knight": "#3e2723",
+        "search_plus": "#5d4037",
+        "target": "#5d4037",
+        "arrow_up": "#15803d",
+        "arrow_down": "#b45309",
+        "shield_check": "#5d4037",
+        "search": "#9a3412",
+        "stop": "#b91c1c",
+        "arrow_left": "#5d4037",
+        "close": "#78716c",
+        "check_circle": "#15803d",
+        "play": "#9a3412",
+        "pause": "#5d4037",
+        "skip_next": "#9a3412",
+        "globe": "#9a3412",
+        "history": "#5d4037",
+        "sparkles": "#166534",
+        "info": "#5d4037",
+        "shuffle": "#78716c",
+    }
+    stroke = color or default_colors.get(kind, "#5d4037")
+
+    if kind == "knight":
+        body = (
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+            f'd="M7 20h10M8 20l1.5-5.5C9 12.5 7 11.5 7 9.5c0-2 1.8-3.8 4.2-4.8L12 3l2.2 1.7c2.4.7 3.8 2.6 3.8 5.1 '
+            f'0 2.7-1.6 4.7-2.6 5.6L16 20M10.5 9.2h.01"/>'
+        )
+    elif kind == "search_plus":
+        body = (
+            f'<circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="{stroke}" stroke-width="1.9"/>'
+            f'<line x1="15.3" y1="15.3" x2="20" y2="20" stroke="{stroke}" stroke-width="1.9" stroke-linecap="round"/>'
+            f'<line x1="10.5" y1="7.8" x2="10.5" y2="13.2" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round"/>'
+            f'<line x1="7.8" y1="10.5" x2="13.2" y2="10.5" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round"/>'
+        )
+    elif kind == "target":
+        body = (
+            f'<circle cx="12" cy="12" r="8.5" fill="none" stroke="{stroke}" stroke-width="1.8"/>'
+            f'<circle cx="12" cy="12" r="4.5" fill="none" stroke="{stroke}" stroke-width="1.8"/>'
+            f'<circle cx="12" cy="12" r="1.4" fill="{stroke}"/>'
+        )
+    elif kind == "arrow_up":
+        body = (
+            f'<line x1="12" y1="18.5" x2="12" y2="5.5" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="6.5 11 12 5.5 17.5 11"/>'
+        )
+    elif kind == "arrow_down":
+        body = (
+            f'<line x1="12" y1="5.5" x2="12" y2="18.5" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="6.5 13 12 18.5 17.5 13"/>'
+        )
+    elif kind == "shield_check":
+        body = (
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" '
+            f'd="M12 3.2l7 2.8v5.5c0 4.6-3 8.4-7 9.7-4-1.3-7-5.1-7-9.7V6l7-2.8z"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" points="9.2 12.2 11.2 14.2 15.2 10"/>'
+        )
+    elif kind == "search":
+        body = (
+            f'<circle cx="11" cy="11" r="6.5" fill="none" stroke="{stroke}" stroke-width="2"/>'
+            f'<line x1="15.8" y1="15.8" x2="20" y2="20" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+        )
+    elif kind == "stop":
+        body = (
+            f'<rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="none" stroke="{stroke}" stroke-width="2"/>'
+        )
+    elif kind == "arrow_left":
+        body = (
+            f'<line x1="18.5" y1="12" x2="5.5" y2="12" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="11 6.5 5.5 12 11 17.5"/>'
+        )
+    elif kind == "close":
+        body = (
+            f'<line x1="6.5" y1="6.5" x2="17.5" y2="17.5" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+            f'<line x1="17.5" y1="6.5" x2="6.5" y2="17.5" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+        )
+    elif kind == "play":
+        body = (
+            f'<polygon points="7.5,5.5 18.5,12 7.5,18.5" fill="none" stroke="{stroke}" stroke-width="2" stroke-linejoin="round"/>'
+        )
+    elif kind == "pause":
+        body = (
+            f'<line x1="9" y1="6" x2="9" y2="18" stroke="{stroke}" stroke-width="2.2" stroke-linecap="round"/>'
+            f'<line x1="15" y1="6" x2="15" y2="18" stroke="{stroke}" stroke-width="2.2" stroke-linecap="round"/>'
+        )
+    elif kind == "skip_next":
+        body = (
+            f'<polygon points="6,6.5 14.5,12 6,17.5" fill="none" stroke="{stroke}" stroke-width="1.9" stroke-linejoin="round"/>'
+            f'<line x1="18" y1="6.5" x2="18" y2="17.5" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+        )
+    elif kind == "globe":
+        body = (
+            f'<circle cx="12" cy="12" r="8.5" fill="none" stroke="{stroke}" stroke-width="1.8"/>'
+            f'<ellipse cx="12" cy="12" rx="3.8" ry="8.5" fill="none" stroke="{stroke}" stroke-width="1.6"/>'
+            f'<line x1="3.8" y1="12" x2="20.2" y2="12" stroke="{stroke}" stroke-width="1.6"/>'
+        )
+    elif kind == "history":
+        body = (
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" '
+            f'd="M4.5 12a7.5 7.5 0 1 0 2.2-5.3L4.5 9"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" points="4.5 4.8 4.5 9 8.7 9"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" points="12 8.2 12 12 14.8 13.8"/>'
+        )
+    elif kind == "sparkles":
+        body = (
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" '
+            f'd="M12 3.5l1.7 5.3 5.3 1.7-5.3 1.7-1.7 5.3-1.7-5.3-5.3-1.7 5.3-1.7z"/>'
+            f'<line x1="18.5" y1="16" x2="18.5" y2="20" stroke="{stroke}" stroke-width="1.7" stroke-linecap="round"/>'
+            f'<line x1="16.5" y1="18" x2="20.5" y2="18" stroke="{stroke}" stroke-width="1.7" stroke-linecap="round"/>'
+        )
+    elif kind == "info":
+        body = (
+            f'<circle cx="12" cy="12" r="8.5" fill="none" stroke="{stroke}" stroke-width="1.8"/>'
+            f'<line x1="12" y1="11" x2="12" y2="16" stroke="{stroke}" stroke-width="2" stroke-linecap="round"/>'
+            f'<circle cx="12" cy="8.2" r="1" fill="{stroke}"/>'
+        )
+    elif kind == "shuffle":
+        body = (
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" points="16 4.5 19.5 8 16 11.5"/>'
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" d="M4.5 16h3.2c2.2 0 3.3-2.5 4.3-4s2.1-4 4.3-4h3.2"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" points="16 12.5 19.5 16 16 19.5"/>'
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" d="M4.5 8h3.2c1.2 0 2.1.7 2.8 1.7"/>'
+            f'<path fill="none" stroke="{stroke}" stroke-width="1.85" stroke-linecap="round" d="M13.5 14.3c.7 1 1.6 1.7 2.8 1.7h3.2"/>'
+        )
+    else:  # check_circle
+        body = (
+            f'<circle cx="12" cy="12" r="9" fill="none" stroke="{stroke}" stroke-width="1.85"/>'
+            f'<polyline fill="none" stroke="{stroke}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="8.5 12.2 11 14.7 15.8 9.6"/>'
+        )
+
+    svg = f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">{body}</svg>'
+    px_size = max(12, scale(size))
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
     icon = QIcon()
     for dpr in (1, 2, 3):

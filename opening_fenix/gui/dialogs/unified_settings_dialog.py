@@ -32,7 +32,8 @@ from opening_fenix.core.data_tools import (
 from opening_fenix.core.utils import (
     get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
     get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain
+    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
+    ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
 )
 from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
 from opening_fenix.core.services.repertoire_core_service import (
@@ -1620,8 +1621,10 @@ _PAGE_ATTR_MAP = {
     "volume_slider": "page_appearance",
     "slider_vol": "page_appearance",
     # page_engine
+    "btn_check_stockfish_update": "page_engine",
     "chk_lockout_enabled": "page_engine",
     "chk_lockout_use_token": "page_engine",
+    "chk_stockfish_auto_update": "page_engine",
     "combo_engine_hash": "page_engine",
     "combo_engine_threads": "page_engine",
     "lbl_global_token_status": "page_engine",
@@ -2064,9 +2067,27 @@ class UnifiedSettingsDialog(QDialog):
                 background: transparent;
                 border: none;
             }}
-            QScrollArea#TrainerCardsScroll, QWidget#qt_scrollarea_viewport {{
+            QScrollArea#TrainerCardsScroll, QScrollArea#TrainerCardsScroll QWidget#qt_scrollarea_viewport {{
                 border: none;
                 background-color: #ffffff;
+            }}
+            QTableWidget#BackupsTable::item {{
+                padding: {scale(6)}px {scale(8)}px;
+            }}
+            QTableWidget#BackupsTable QScrollBar:vertical {{
+                width: {scale(12)}px;
+                background: #f8fafc;
+                border-left: 1px solid #e2e8f0;
+                margin: 0px;
+                padding: {scale(2)}px;
+            }}
+            QTableWidget#BackupsTable QScrollBar::handle:vertical {{
+                background: #94a3b8;
+                border-radius: {scale(4)}px;
+                min-height: {scale(30)}px;
+            }}
+            QTableWidget#BackupsTable QScrollBar::handle:vertical:hover {{
+                background: #64748b;
             }}
             QLabel#PageHeaderTitle {{
                 font-size: {scale(20)}px;
@@ -3622,19 +3643,63 @@ class UnifiedSettingsDialog(QDialog):
             self.combo_engine_threads
         ))
 
+        cfg = self.get_config()
+        if migrate_legacy_engine_hash(cfg):
+            self.set_setting("engine_hash", cfg.get("engine_hash", "auto"))
+            self.set_setting("engine_hash_auto_migrated", True)
+
+        default_hash = get_default_engine_hash()
         self.combo_engine_hash = NoWheelComboBox()
-        self.combo_engine_hash.setMinimumWidth(scale(140))
-        for h_mb in [64, 128, 256, 512, 1024, 2048, 4096]:
+        self.combo_engine_hash.setMinimumWidth(scale(160))
+        self.combo_engine_hash.addItem(
+            tr_ui("settings.engine_hash_auto", "Auto ({hash_mb} MB)", hash_mb=default_hash),
+            "auto",
+        )
+        for h_mb in ENGINE_HASH_OPTIONS:
             self.combo_engine_hash.addItem(f"{h_mb} MB", h_mb)
-        curr_hash = int(self.get_config().get("engine_hash", 256))
-        idx_h = self.combo_engine_hash.findData(curr_hash)
-        if idx_h >= 0: self.combo_engine_hash.setCurrentIndex(idx_h)
+
+        raw_hash = cfg.get("engine_hash", "auto")
+        if raw_hash is None or str(raw_hash).strip().lower() in ("", "auto", "0"):
+            self.combo_engine_hash.setCurrentIndex(0)
+        else:
+            try:
+                idx_h = self.combo_engine_hash.findData(int(raw_hash))
+                self.combo_engine_hash.setCurrentIndex(idx_h if idx_h >= 0 else 0)
+            except (ValueError, TypeError):
+                self.combo_engine_hash.setCurrentIndex(0)
+
         self.combo_engine_hash.currentIndexChanged.connect(lambda: self.set_setting("engine_hash", self.combo_engine_hash.currentData()))
         v_engine.addWidget(self._make_hairline_row(
             tr_ui("settings.engine_hash", "Hash-Größe (RAM):"),
-            tr_ui("settings.engine_hash_sub", "Arbeitsspeicher für die Engine-Transpositionstabelle (Empfehlung: 256–512 MB)."),
+            tr_ui(
+                "settings.engine_hash_sub",
+                "Arbeitsspeicher für die Engine-Transpositionstabelle (Auto: ~5 % RAM = {default_hash} MB; wird bei Inaktivität und im Hintergrund freigegeben).",
+                default_hash=default_hash,
+            ),
             self.combo_engine_hash,
-            is_last=True
+        ))
+
+        self.chk_stockfish_auto_update = QCheckBox(
+            tr_widget("settings.stockfish_auto_update_chk", "Automatisch nach Stockfish-Updates suchen")
+        )
+        self.chk_stockfish_auto_update.setChecked(self.get_config().get("stockfish_auto_check_updates", True))
+        self.chk_stockfish_auto_update.toggled.connect(self._on_stockfish_auto_update_toggled)
+        v_engine.addWidget(self._make_hairline_row(
+            tr_ui("settings.stockfish_auto_update_title", "Automatische Stockfish-Updates:"),
+            tr_ui("settings.stockfish_auto_update_sub", "Beim Start prüfen, ob eine neue offizielle Stockfish-Version auf GitHub verfügbar ist (gilt nur für Stockfish)."),
+            self.chk_stockfish_auto_update,
+        ))
+
+        self.btn_check_stockfish_update = QPushButton(
+            tr_widget("settings.btn_check_stockfish_update", "🔄 Nach Stockfish-Updates suchen")
+        )
+        self.btn_check_stockfish_update.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_check_stockfish_update.clicked.connect(self.run_manual_stockfish_update_check)
+        v_engine.addWidget(self._make_hairline_row(
+            tr_ui("settings.stockfish_manual_check_title", "Stockfish-Version prüfen:"),
+            tr_ui("settings.stockfish_manual_check_sub", "Prüft sofort, ob deine konfigurierte Stockfish-Engine aktuell ist."),
+            self.btn_check_stockfish_update,
+            is_last=True,
         ))
 
         layout.addWidget(g_engine)
@@ -3744,6 +3809,79 @@ class UnifiedSettingsDialog(QDialog):
         if dl_dlg.exec() == QDialog.DialogCode.Accepted and dl_dlg.engine_path:
             self.txt_engine_path.setText(dl_dlg.engine_path)
             self.set_setting("engine_path", dl_dlg.engine_path)
+
+    def _on_stockfish_auto_update_toggled(self, checked: bool):
+        from opening_fenix.core.services.stockfish_update_service import set_stockfish_auto_check
+        set_stockfish_auto_check(checked)
+        self.set_setting("stockfish_auto_check_updates", checked)
+
+    def run_manual_stockfish_update_check(self):
+        from opening_fenix.core.services.stockfish_update_service import StockfishUpdateCheckWorker
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+
+        self.btn_check_stockfish_update.setEnabled(False)
+        self.btn_check_stockfish_update.setText(
+            tr_widget("settings.checking_stockfish_updates", "Suche läuft...")
+        )
+
+        def _restore_btn():
+            self.btn_check_stockfish_update.setEnabled(True)
+            self.btn_check_stockfish_update.setText(
+                tr_widget("settings.btn_check_stockfish_update", "🔄 Nach Stockfish-Updates suchen")
+            )
+
+        def _on_found(release_info: dict):
+            _restore_btn()
+            dlg = StockfishUpdateDialog(release_info, self)
+            dlg.exec()
+            if dlg.updated_engine_path:
+                self.txt_engine_path.blockSignals(True)
+                self.txt_engine_path.setText(dlg.updated_engine_path)
+                self.txt_engine_path.blockSignals(False)
+                self.set_setting("engine_path", dlg.updated_engine_path)
+            if hasattr(self, "chk_stockfish_auto_update") and self.chk_stockfish_auto_update:
+                self.chk_stockfish_auto_update.blockSignals(True)
+                self.chk_stockfish_auto_update.setChecked(
+                    bool(self.get_config().get("stockfish_auto_check_updates", True))
+                )
+                self.chk_stockfish_auto_update.blockSignals(False)
+
+        def _on_none(info: dict):
+            _restore_btn()
+            reason = (info or {}).get("reason", "up_to_date")
+            if reason == "no_engine":
+                QMessageBox.information(
+                    self,
+                    tr_ui("settings.stockfish_no_engine_title", "Keine Engine eingerichtet"),
+                    tr_ui("settings.stockfish_no_engine_msg", "Bitte wähle zuerst eine Stockfish-Engine aus oder lade sie herunter."),
+                )
+            elif reason == "not_stockfish":
+                QMessageBox.information(
+                    self,
+                    tr_ui("settings.stockfish_not_stockfish_title", "Benutzerdefinierte Engine"),
+                    tr_ui("settings.stockfish_not_stockfish_msg", "Die konfigurierte Engine ist keine offizielle stabile Stockfish-Version. Automatische Stockfish-Updates sind nur für offizielle Stockfish-Releases verfügbar."),
+                )
+            else:
+                local_name = (info or {}).get("local_name") or "Stockfish"
+                QMessageBox.information(
+                    self,
+                    tr_ui("settings.stockfish_up_to_date_title", "Stockfish ist aktuell"),
+                    tr_ui("settings.stockfish_up_to_date_msg", "Du nutzt bereits die aktuellste Stockfish-Version ({version}).", version=local_name),
+                )
+
+        def _on_error(err: str):
+            _restore_btn()
+            QMessageBox.warning(
+                self,
+                tr_ui("settings.stockfish_update_error_title", "Fehler bei Stockfish-Update-Prüfung"),
+                str(err),
+            )
+
+        self.stockfish_update_worker = StockfishUpdateCheckWorker(manual=True, parent=self)
+        self.stockfish_update_worker.update_found.connect(_on_found)
+        self.stockfish_update_worker.no_update_found.connect(_on_none)
+        self.stockfish_update_worker.check_error.connect(_on_error)
+        self.stockfish_update_worker.start()
 
     # ─── PAGE 1.3: Storage & Data (Global) ──────────────────────────────────
 
@@ -4535,15 +4673,22 @@ class UnifiedSettingsDialog(QDialog):
 
         from opening_fenix.gui.dialogs.faq_dialog import FAQItem, get_faq_items
         scroll = QScrollArea()
+        scroll.setObjectName("FaqScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        c_w = QWidget(); c_lay = QVBoxLayout(c_w)
-        c_lay.setContentsMargins(0, 0, scale(14), 0)
+        scroll.setStyleSheet("QScrollArea#FaqScroll { background: transparent; border: none; }")
+        scroll.viewport().setStyleSheet("background: transparent;")
+        c_w = QWidget()
+        c_w.setObjectName("FaqScrollContent")
+        c_w.setStyleSheet("QWidget#FaqScrollContent { background: transparent; }")
+        c_lay = QVBoxLayout(c_w)
+        c_lay.setContentsMargins(0, 0, scale(10), 0)
         c_lay.setSpacing(scale(10))
         for q, a in get_faq_items():
             c_lay.addWidget(FAQItem(q, a))
         c_lay.addStretch()
         scroll.setWidget(c_w)
+        c_w.setAutoFillBackground(False)
         layout.addWidget(scroll, 1)
 
     def init_page_about(self, page):
@@ -4558,8 +4703,10 @@ class UnifiedSettingsDialog(QDialog):
         ))
 
         card = QFrame()
-        card.setStyleSheet(f"background: #ffffff; border: 1px solid #e2e8f0; border-radius: {scale(12)}px; padding: {scale(22)}px;")
+        card.setObjectName("AboutCard")
+        card.setStyleSheet(f"QFrame#AboutCard {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {scale(12)}px; }}")
         v_card = QVBoxLayout(card)
+        v_card.setContentsMargins(scale(24), scale(22), scale(24), scale(22))
         v_card.setSpacing(scale(12))
 
         lbl_h = QLabel(f"Opening Fenix v{APP_VERSION}")
@@ -7237,6 +7384,8 @@ class UnifiedSettingsDialog(QDialog):
         layout.addLayout(h_bar)
 
         self.tbl_backups = QTableWidget()
+        self.tbl_backups.setObjectName("BackupsTable")
+        self.tbl_backups.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.tbl_backups.setColumnCount(4)
         self.tbl_backups.setHorizontalHeaderLabels([
             tr_ui("repo_settings.col_backup_date", "Datum & Uhrzeit"),
@@ -7280,9 +7429,10 @@ class UnifiedSettingsDialog(QDialog):
         self._last_backups_col1_w = col1_w
         min_row_h = getattr(self, "_backups_min_row_h", scale(85))
         tbl.resizeRowsToContents()
+        pad_v = scale(12)
         for r in range(tbl.rowCount()):
-            if tbl.rowHeight(r) < min_row_h:
-                tbl.setRowHeight(r, min_row_h)
+            target_h = max(tbl.rowHeight(r) + pad_v, min_row_h)
+            tbl.setRowHeight(r, target_h)
 
     def refresh_backups_list(self):
         backend = self.ensure_backend_for_active_repo()
@@ -8723,8 +8873,8 @@ class UnifiedSettingsDialog(QDialog):
         workers = [getattr(self, 'stats_loader', None), getattr(self, 'creator_stats_loader', None),
                    getattr(self, 'stats_worker', None), getattr(self, 'w_eng', None),
                    getattr(self, 'w_lich', None), getattr(self, 'm_thread', None),
-                   getattr(self, 'update_worker', None), getattr(self, '_book_export_thread', None),
-                   getattr(self, '_global_token_worker', None)]
+                   getattr(self, 'update_worker', None), getattr(self, 'stockfish_update_worker', None),
+                   getattr(self, '_book_export_thread', None), getattr(self, '_global_token_worker', None)]
         for w in workers:
             if w and not (isinstance(w, sip.simplewrapper) and sip.isdeleted(w)) and w.isRunning():
                 try: w.disconnect()

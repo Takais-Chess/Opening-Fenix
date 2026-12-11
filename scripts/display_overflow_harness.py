@@ -341,6 +341,8 @@ class DisplayOverflowHarness:
 
     def run_audit(self) -> List[Dict[str, Any]]:
         """Executes full audit matrix across all components and display profiles."""
+        from opening_fenix.core.services.training_service import TrainingManager
+
         catalog = self.get_component_catalog()
         self.results = []
 
@@ -351,54 +353,65 @@ class DisplayOverflowHarness:
         print(f"Total Components to Audit: {len(catalog)}")
         print("=" * 70)
 
-        for prof_key in self.test_profiles:
-            set_emulation_profile(prof_key)
-            avail_w, avail_h = get_available_geometry()
-            prof_meta = DISPLAY_PROFILES.get(prof_key, {})
-            prof_name = prof_meta.get("name", prof_key)
+        orig_get_setting = TrainingManager.get_setting
+        TrainingManager.get_setting = lambda mgr, k, *a, **kw: (
+            self.lang_code if k == "ui_language"
+            else (True if k in ("creator_guide_shown", "trainer_guide_shown") else orig_get_setting(mgr, k, *a, **kw))
+        )
 
-            print(f"\n>>> AUDITING DISPLAY PROFILE: [{prof_name}]")
-            print(f"    Available Viewport: {avail_w}x{avail_h}px | Scale Factor: {scaler.factor:.3f}")
-            print("-" * 70)
+        try:
+            for prof_key in self.test_profiles:
+                set_emulation_profile(prof_key)
+                avail_w, avail_h = get_available_geometry()
+                prof_meta = DISPLAY_PROFILES.get(prof_key, {})
+                prof_name = prof_meta.get("name", prof_key)
 
-            for comp_key, comp_title, factory in catalog:
-                try:
-                    # Invalidate scale cache and re-render under emulated profile
-                    scaler._scale_factor = None
-                    inst = factory()
-                    res = self.inspect_widget(inst, comp_key, comp_title, prof_key, avail_w, avail_h)
-                    self.results.append(res)
-                    
-                    # Print CLI summary per component
-                    status_badge = f"[{res['severity']}]"
-                    if res['severity'] == "PASS":
-                        print(f"  OK   {comp_title:<36} Size: {res['cur_w']}x{res['cur_h']} | Min: {res['min_w']}x{res['min_h']}")
-                    elif res['severity'] == "WARNING":
-                        print(f"  WARN {comp_title:<36} {status_badge} ({len(res['issues'])} warnings)")
-                        for iss in res['issues']:
-                            print(f"        -> {iss['msg']}")
-                    else:
-                        print(f"  FAIL {comp_title:<36} {status_badge} ({len(res['issues'])} issues)")
-                        for iss in res['issues']:
-                            print(f"        -> [CRITICAL] {iss['msg']}")
+                print(f"\n>>> AUDITING DISPLAY PROFILE: [{prof_name}]")
+                print(f"    Available Viewport: {avail_w}x{avail_h}px | Scale Factor: {scaler.factor:.3f}")
+                print("-" * 70)
 
-                    inst.close()
-                    inst.deleteLater()
-                    self.app.processEvents()
+                for comp_key, comp_title, factory in catalog:
+                    try:
+                        # Lock active language before each component so MainWindow cannot drift it
+                        translator.load_language(self.lang_code)
+                        # Invalidate scale cache and re-render under emulated profile
+                        scaler._scale_factor = None
+                        inst = factory()
+                        res = self.inspect_widget(inst, comp_key, comp_title, prof_key, avail_w, avail_h)
+                        self.results.append(res)
+                        
+                        # Print CLI summary per component
+                        status_badge = f"[{res['severity']}]"
+                        if res['severity'] == "PASS":
+                            print(f"  OK   {comp_title:<36} Size: {res['cur_w']}x{res['cur_h']} | Min: {res['min_w']}x{res['min_h']}")
+                        elif res['severity'] == "WARNING":
+                            print(f"  WARN {comp_title:<36} {status_badge} ({len(res['issues'])} warnings)")
+                            for iss in res['issues']:
+                                print(f"        -> {iss['msg']}")
+                        else:
+                            print(f"  FAIL {comp_title:<36} {status_badge} ({len(res['issues'])} issues)")
+                            for iss in res['issues']:
+                                print(f"        -> [CRITICAL] {iss['msg']}")
 
-                except Exception as e:
-                    print(f"  ERR  {comp_title:<36} Exception during audit: {e}")
-                    self.results.append({
-                        "key": comp_key,
-                        "title": comp_title,
-                        "profile": prof_key,
-                        "severity": "CRITICAL",
-                        "issues": [{"type": "EXCEPTION", "severity": "CRITICAL", "msg": str(e)}],
-                        "available_w": avail_w,
-                        "available_h": avail_h,
-                    })
+                        inst.close()
+                        inst.deleteLater()
+                        self.app.processEvents()
 
-        reset_emulation()
+                    except Exception as e:
+                        print(f"  ERR  {comp_title:<36} Exception during audit: {e}")
+                        self.results.append({
+                            "key": comp_key,
+                            "title": comp_title,
+                            "profile": prof_key,
+                            "severity": "CRITICAL",
+                            "issues": [{"type": "EXCEPTION", "severity": "CRITICAL", "msg": str(e)}],
+                            "available_w": avail_w,
+                            "available_h": avail_h,
+                        })
+        finally:
+            TrainingManager.get_setting = orig_get_setting
+            reset_emulation()
+
         return self.results
 
     def generate_html_report(self, output_path: Optional[str] = None) -> str:

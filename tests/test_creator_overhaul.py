@@ -204,3 +204,146 @@ def test_repertoire_switch_isolates_sessions_and_levels(qapp, mock_user_dir):
 
     win.close()
 
+
+def test_overhaul_variation_persists_across_restart_and_localizes_json(qapp, mock_user_dir):
+    """Variation dropdown must display localized names (not raw JSON) and remember selection after restart."""
+    import json
+    import chess
+    from opening_fenix.core.utils import get_repertoire_db_path
+    from opening_fenix.core.db.database import DatabaseManager
+    from opening_fenix.core.models import RepertoireLevel, Position, Move, RepertoireMove
+
+    repo_name = "VarPersistRepo"
+    db_path = get_repertoire_db_path(repo_name)
+    db = DatabaseManager(db_path)
+    sess = db.get_session()
+    sess.add(RepertoireLevel(order=1, name="Basics", target_elo=1600))
+    b0 = chess.Board()
+    b1 = chess.Board()
+    b1.push_san("e4")
+    p0 = Position(fen=" ".join(b0.fen().split()[:4]))
+    p1 = Position(
+        fen=" ".join(b1.fen().split()[:4]),
+        variation_1=json.dumps({"en": "Owen Defence", "de": "Owen-Verteidigung"}),
+        cached_v1=json.dumps({"en": "Owen Defence", "de": "Owen-Verteidigung"}),
+    )
+    sess.add_all([p0, p1])
+    sess.flush()
+    m1 = Move(from_position_id=p0.id, to_position_id=p1.id, uci="e2e4", san="e4")
+    sess.add(m1)
+    sess.flush()
+    sess.add(RepertoireMove(move_id=m1.id, level=1, is_active=True))
+    sess.commit()
+    sess.close()
+    db.close()
+
+    # 1. Open window, verify clean localized variation name (not raw JSON), select it & start session
+    win1 = CreatorWindow(repo_name)
+    win1.show()
+    qapp.processEvents()
+
+    var_texts = [win1.combo_overhaul_variation.itemText(i) for i in range(win1.combo_overhaul_variation.count())]
+    assert not any("{" in t for t in var_texts), f"Raw JSON leaked into dropdown: {var_texts}"
+    assert len(var_texts) >= 2
+
+    win1.combo_overhaul_variation.setCurrentIndex(1)
+    qapp.processEvents()
+    chosen_var = win1.combo_overhaul_variation.currentData()
+    assert chosen_var is not None
+
+    win1.toggle_overhaul_session()
+    qapp.processEvents()
+    assert win1.overhaul_active is True
+    win1.close()
+
+    # 2. Simulate program restart with a brand new CreatorWindow instance
+    win2 = CreatorWindow(repo_name)
+    win2.show()
+    qapp.processEvents()
+
+    assert win2.overhaul_active is True
+    assert win2.overhaul_paused is True
+    assert win2.combo_overhaul_variation.currentData() == chosen_var
+    assert win2.combo_overhaul_variation.currentIndex() == 1
+    win2.close()
+
+
+def test_overhaul_breakdown_remaining_and_pos_badge(qapp, mock_user_dir):
+    """Breakdown card, remaining count, and current-position reviewed pill update accurately."""
+    import json
+    import chess
+    from opening_fenix.core.utils import get_repertoire_db_path
+    from opening_fenix.core.db.database import DatabaseManager
+    from opening_fenix.core.models import RepertoireLevel, Position, Move, RepertoireMove
+
+    repo_name = "BreakdownRepo"
+    db_path = get_repertoire_db_path(repo_name)
+    db = DatabaseManager(db_path)
+    sess = db.get_session()
+    sess.add(RepertoireLevel(order=1, name="Basics", target_elo=1600))
+    b0 = chess.Board()
+    b1 = chess.Board()
+    b1.push_san("e4")
+    b2a = b1.copy(); b2a.push_san("c5")
+    b2b = b1.copy(); b2b.push_san("e6")
+
+    p0 = Position(fen=" ".join(b0.fen().split()[:4]))
+    p1 = Position(fen=" ".join(b1.fen().split()[:4]))
+    p2a = Position(
+        fen=" ".join(b2a.fen().split()[:4]),
+        variation_1=json.dumps({"en": "Sicilian", "de": "Sizilianisch"}),
+        cached_v1=json.dumps({"en": "Sicilian", "de": "Sizilianisch"}),
+    )
+    p2b = Position(
+        fen=" ".join(b2b.fen().split()[:4]),
+        variation_1=json.dumps({"en": "French", "de": "Französisch"}),
+        cached_v1=json.dumps({"en": "French", "de": "Französisch"}),
+    )
+    sess.add_all([p0, p1, p2a, p2b])
+    sess.flush()
+
+    m1 = Move(from_position_id=p0.id, to_position_id=p1.id, uci="e2e4", san="e4")
+    m2a = Move(from_position_id=p1.id, to_position_id=p2a.id, uci="c7c5", san="c5")
+    m2b = Move(from_position_id=p1.id, to_position_id=p2b.id, uci="e7e6", san="e6")
+    sess.add_all([m1, m2a, m2b])
+    sess.flush()
+    sess.add_all([
+        RepertoireMove(move_id=m1.id, level=1, is_active=True),
+        RepertoireMove(move_id=m2a.id, level=1, is_active=True),
+        RepertoireMove(move_id=m2b.id, level=1, is_active=True),
+    ])
+    sess.commit()
+    sess.close()
+    db.close()
+
+    win = CreatorWindow(repo_name)
+    win.show()
+    qapp.processEvents()
+
+    # Backend breakdown returns localized variation names (no raw JSON)
+    bd = win.backend.get_overhaul_variation_breakdown(level=1, variation_filter=None, session_start=None, lang="en")
+    names = [entry["name"] for entry in bd]
+    assert "Sicilian" in names and "French" in names
+    assert not any("{" in n for n in names)
+
+    # Idle: breakdown card is visible and clicking a row filters the variation combo
+    assert win.overhaul_breakdown_card.isVisibleTo(win.tab_kontrolle) is True
+    sicilian_filter = next(e["filter"] for e in bd if e["name"] == "Sicilian")
+    win._on_overhaul_breakdown_row_clicked(sicilian_filter)
+    qapp.processEvents()
+    assert win.combo_overhaul_variation.currentData() == sicilian_filter
+
+    # Reset to All Variations and start session -> remaining count & pos status badge appear
+    win.combo_overhaul_variation.setCurrentIndex(0)
+    qapp.processEvents()
+    win.toggle_overhaul_session()
+    qapp.processEvents()
+
+    assert win.lbl_overhaul_left.isVisibleTo(win.overhaul_status_card) is True
+    assert win.lbl_overhaul_pos_status.isVisibleTo(win.overhaul_status_card) is True
+    assert win.combo_overhaul_level.isEnabled() is False
+    assert win.combo_overhaul_variation.isEnabled() is False
+    win.close()
+
+
+

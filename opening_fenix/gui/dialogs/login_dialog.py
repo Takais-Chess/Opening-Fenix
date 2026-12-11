@@ -802,6 +802,8 @@ class LoginDialog(QDialog):
             return
         from opening_fenix.core.services.update_service import start_session_update_check
         start_session_update_check(self, self._on_update_found)
+        from opening_fenix.core.services.stockfish_update_service import start_session_stockfish_update_check
+        start_session_stockfish_update_check(self, self._on_stockfish_update_found)
 
     def _on_update_found(self, release_info: dict):
         from PyQt6 import sip
@@ -819,6 +821,23 @@ class LoginDialog(QDialog):
             return
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
         UpdateDialog(release_info, self).exec()
+
+    def _on_stockfish_update_found(self, release_info: dict):
+        from PyQt6 import sip
+        if sip.isdeleted(self) or not self.isVisible() or not self.isEnabled():
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, "login_in_progress", False) or getattr(self, "open_creator_requested", False):
+            return
+        if QApplication.activeModalWidget() not in (None, self):
+            QTimer.singleShot(1000, lambda info=release_info: self._on_stockfish_update_found(info))
+            return
+        from opening_fenix.core.services.stockfish_update_service import consume_session_stockfish_update_prompt
+        if not consume_session_stockfish_update_prompt():
+            return
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+        StockfishUpdateDialog(release_info, self).exec()
 
     def show_loading_state(self, profile_name):
         """Displays a loading message and disables interaction."""

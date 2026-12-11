@@ -79,3 +79,14 @@ def test_markdown_escaping():
     assert "dev_dx &lt; 0" in html
     assert "&gt; 95%" in html
     assert "vector&lt;int&gt;" in html
+
+
+def test_markdown_font_scale():
+    md = "# Release\n- Item\n\nParagraph"
+    html_default = markdown_to_github_html(md)
+    assert "font-size: 18px;" in html_default
+    assert "font-size: 13px;" in html_default
+
+    html_scaled = markdown_to_github_html(md, font_scale=1.5)
+    assert "font-size: 27px;" in html_scaled
+    assert "font-size: 20px;" in html_scaled

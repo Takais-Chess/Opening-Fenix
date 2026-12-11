@@ -737,19 +737,154 @@ def _update_lichess_delay_config(delay_value):
     except IOError:
         print("ERROR: Could not write to config.json.")
 
-def get_configured_engine_hash(default: int = 256) -> int:
-    """Reads engine_hash from config.json, returning configured MB (default 256)."""
+ENGINE_HASH_OPTIONS = (64, 128, 256, 512, 1024, 2048, 4096)
+DEFAULT_ENGINE_HASH_FALLBACK = 256
+AUX_INSTANT_MULTIPV_MAX_HASH_MB = 128
+AUX_PATH_QUALITY_MAX_HASH_MB = 64
+
+
+def _query_windows_memory_status():
+    """Returns (total_mb, avail_mb) using Windows GlobalMemoryStatusEx, or (None, None)."""
+    import ctypes
+
+    class _MEMORYSTATUSEX(ctypes.Structure):
+        _fields_ = [
+            ("dwLength", ctypes.c_ulong),
+            ("dwMemoryLoad", ctypes.c_ulong),
+            ("ullTotalPhys", ctypes.c_ulonglong),
+            ("ullAvailPhys", ctypes.c_ulonglong),
+            ("ullTotalPageFile", ctypes.c_ulonglong),
+            ("ullAvailPageFile", ctypes.c_ulonglong),
+            ("ullTotalVirtual", ctypes.c_ulonglong),
+            ("ullAvailVirtual", ctypes.c_ulonglong),
+            ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+        ]
+
+    mem = _MEMORYSTATUSEX()
+    mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+        return None, None
+    total_mb = int(mem.ullTotalPhys // (1024 * 1024)) if mem.ullTotalPhys > 0 else None
+    avail_mb = int(mem.ullAvailPhys // (1024 * 1024)) if mem.ullAvailPhys > 0 else None
+    return total_mb, avail_mb
+
+
+def get_system_ram_mb() -> Optional[int]:
+    """Returns total physical system RAM in MB, or None if unavailable."""
+    try:
+        if sys.platform == "win32":
+            total_mb, _ = _query_windows_memory_status()
+            return total_mb
+        if hasattr(os, "sysconf"):
+            try:
+                page_size = os.sysconf("SC_PAGE_SIZE")
+                phys_pages = os.sysconf("SC_PHYS_PAGES")
+                if isinstance(page_size, int) and isinstance(phys_pages, int) and page_size > 0 and phys_pages > 0:
+                    return int((page_size * phys_pages) // (1024 * 1024))
+            except (ValueError, OSError, AttributeError):
+                pass
+        if os.path.exists("/proc/meminfo"):
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemTotal:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            return max(1, int(parts[1]) // 1024)
+    except Exception:
+        pass
+    return None
+
+
+def get_available_ram_mb() -> Optional[int]:
+    """Returns currently available physical RAM in MB, or None if unavailable."""
+    try:
+        if sys.platform == "win32":
+            _, avail_mb = _query_windows_memory_status()
+            return avail_mb
+        if os.path.exists("/proc/meminfo"):
+            mem_free = None
+            with open("/proc/meminfo", "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("MemAvailable:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            return max(1, int(parts[1]) // 1024)
+                    elif line.startswith("MemFree:"):
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            mem_free = max(1, int(parts[1]) // 1024)
+            return mem_free
+    except Exception:
+        pass
+    return None
+
+
+def get_default_engine_hash(ram_mb: Optional[int] = None) -> int:
+    """Returns the default engine hash in MB (~5% of total system RAM snapped to dropdown options)."""
+    if ram_mb is None:
+        ram_mb = get_system_ram_mb()
+    if not isinstance(ram_mb, (int, float)) or ram_mb <= 0:
+        return DEFAULT_ENGINE_HASH_FALLBACK
+    target = float(ram_mb) * 0.05
+    return min(ENGINE_HASH_OPTIONS, key=lambda opt: (abs(opt - target), opt))
+
+
+def resolve_engine_hash(raw_value: Any, ram_mb: Optional[int] = None) -> int:
+    """Resolves an engine_hash config value ('auto', None, 0, or int/str MB) into concrete MB."""
+    if raw_value is None:
+        return get_default_engine_hash(ram_mb)
+    if isinstance(raw_value, str) and raw_value.strip().lower() in ("", "auto", "0"):
+        return get_default_engine_hash(ram_mb)
+    try:
+        val = int(raw_value)
+        if val <= 0:
+            return get_default_engine_hash(ram_mb)
+        return max(16, val)
+    except (ValueError, TypeError):
+        return get_default_engine_hash(ram_mb)
+
+
+def clamp_engine_hash_to_available_ram(requested_mb: int, avail_ram_mb: Optional[int] = None) -> int:
+    """Clamps requested engine hash so it never exceeds ~25% of currently free physical RAM."""
+    requested = max(16, int(requested_mb))
+    if avail_ram_mb is None:
+        avail_ram_mb = get_available_ram_mb()
+    if not isinstance(avail_ram_mb, (int, float)) or avail_ram_mb <= 0:
+        return requested
+    budget = int(avail_ram_mb * 0.25)
+    if requested <= budget:
+        return requested
+    floor_budget = max(16, budget)
+    candidates = [opt for opt in ((16,) + ENGINE_HASH_OPTIONS) if opt <= floor_budget and opt <= requested]
+    return max(candidates) if candidates else 16
+
+
+def migrate_legacy_engine_hash(config: dict) -> bool:
+    """One-time migration of legacy implicit '256' / missing engine_hash to 'auto'."""
+    if not isinstance(config, dict) or config.get("engine_hash_auto_migrated"):
+        return False
+    raw = config.get("engine_hash")
+    if raw is None or str(raw).strip() == "256":
+        config["engine_hash"] = "auto"
+    config["engine_hash_auto_migrated"] = True
+    return True
+
+
+def get_configured_engine_hash(default: Optional[int] = None) -> int:
+    """Reads engine_hash from config.json, returning configured MB or system-RAM ~5% default."""
     try:
         config_path = os.path.join(get_user_dir(), "config.json")
         if os.path.exists(config_path):
             with open(config_path, "r", encoding="utf-8") as f:
                 cfg = json.load(f)
                 val = cfg.get("engine_hash")
-                if val is not None:
-                    return max(16, int(val))
+                if val is not None and not (isinstance(val, str) and val.strip().lower() in ("", "auto", "0")):
+                    parsed = int(val)
+                    if parsed > 0:
+                        return max(16, parsed)
     except Exception:
         pass
-    return default
+    return default if default is not None else get_default_engine_hash()
 
 def normalize_fen(board):
     return " ".join(board.fen().split(" ")[:4])

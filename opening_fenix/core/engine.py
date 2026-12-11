@@ -7,6 +7,7 @@ import time
 import threading
 from PyQt6.QtCore import QThread, pyqtSignal, QElapsedTimer
 from opening_fenix.core.logger import logger
+from opening_fenix.core.utils import resolve_engine_hash, clamp_engine_hash_to_available_ram
 
 
 def disable_windows_power_throttling(pid: int) -> bool:
@@ -31,6 +32,18 @@ def disable_windows_power_throttling(pid: int) -> bool:
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
 
         kernel32 = ctypes.windll.kernel32
+        kernel32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+        kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel32.SetProcessInformation.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.LPVOID,
+            ctypes.wintypes.DWORD,
+        ]
+        kernel32.SetProcessInformation.restype = ctypes.wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+
         handle = kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, pid)
         if not handle:
             return False
@@ -54,19 +67,31 @@ def disable_windows_power_throttling(pid: int) -> bool:
         return False
 
 
+def disable_engine_power_throttling(engine) -> bool:
+    """Extracts the UCI engine transport PID and disables Windows EcoQoS power throttling."""
+    try:
+        transport = getattr(engine, "transport", None)
+        pid = transport.get_pid() if transport is not None and hasattr(transport, "get_pid") else None
+        if isinstance(pid, int) and pid > 0:
+            return disable_windows_power_throttling(pid)
+    except Exception:
+        pass
+    return False
+
+
 class EngineThread(QThread):
     info_signal = pyqtSignal(object) # Can be list of strings (status) or list of dicts (analysis)
     db_update_signal = pyqtSignal(str, int, int) # fen, depth, eval (cp)
     analysis_finished_signal = pyqtSignal(str, int, list) # fen, depth, lines_data
 
-    def __init__(self, engine_path, threads=4, depth=20, use_depth_limit=True, multipv=3, hash_size=256):
+    def __init__(self, engine_path, threads=4, depth=20, use_depth_limit=True, multipv=3, hash_size=None):
         super().__init__()
         self.engine_path = engine_path
         self.threads = threads
         self.target_depth = depth
         self.use_depth_limit = use_depth_limit
         self.multipv = multipv
-        self.hash_size = hash_size
+        self.hash_size = resolve_engine_hash(hash_size)
         self.engine = None
         self.board = None
         self.running = False
@@ -76,6 +101,7 @@ class EngineThread(QThread):
         # MultiPV Iteration synchronization state
         self.current_iter_depth = 0
         self.current_iter_lines = {}
+        self._pending_depth_lines = {}
         self.completed_lines = {}
         self._completed_depth = 0
         self._last_emitted_depth = 0
@@ -92,13 +118,88 @@ class EngineThread(QThread):
         self._is_analyzing = False
         self._active_analysis = None
         self._config_dirty = False
-        self._idle_shutdown_seconds = 120.0
+        self._force_restart = False
+        self._applied_threads = None
+        self._applied_hash = None
+
+        # Smart ucinewgame state (prevents stale TT / 32-search generation8 wraparound)
+        self._game_token = object()
+        self._searches_since_reset = 0
+        self._max_searches_before_reset = 24
+        self._last_analyzed_board = None
+        self._last_hashfull = 0
+        self._force_new_game = False
+
+        # Idle & background RAM release state
+        self._idle_shutdown_seconds = 45.0
+        self._finished_idle_shutdown_seconds = 60.0
+        self._background_idle_shutdown_seconds = 10.0
+        self._is_background = False
+        self._release_when_idle = False
         self._idle_since = None
         
         # Throttling
         self._throttle_timer = QElapsedTimer()
         self._throttle_timer.start()
         self._emit_interval = 40  # ms
+
+    def reset_game_state(self):
+        """Marks the next search to issue ucinewgame (e.g. on repertoire switch)."""
+        with self._lock:
+            self._force_new_game = True
+            self._last_hashfull = 0
+
+    def set_background_mode(self, is_background: bool, release_immediately_if_idle: bool = False):
+        """Notifies the engine thread whether the app is in the background or minimized."""
+        with self._lock:
+            self._is_background = bool(is_background)
+            if self._is_background:
+                if release_immediately_if_idle:
+                    self._release_when_idle = True
+                if self._idle_since is None and not self._is_analyzing and self.engine is not None:
+                    self._idle_since = time.monotonic()
+            else:
+                self._release_when_idle = False
+            self._wake_cond.notify_all()
+
+    @staticmethod
+    def _should_reset_game(prev_board, new_board, searches_since_reset: int, last_hashfull: int, max_searches: int = 24) -> bool:
+        """
+        Determines whether ucinewgame should be sent before analyzing new_board.
+        Preserves warm TT across single-line navigation, while resetting on unrelated
+        jumps, after max_searches searches (avoiding Stockfish's 32-search generation8
+        wraparound), or when TT is saturated on a non-direct jump.
+        """
+        if prev_board is None or new_board is None:
+            return False
+        if searches_since_reset >= max_searches:
+            return True
+        if prev_board.board_fen() == new_board.board_fen() and prev_board.turn == new_board.turn:
+            return False
+
+        prev_map = prev_board.piece_map()
+        new_map = new_board.piece_map()
+        piece_count_delta = abs(len(prev_map) - len(new_map))
+        diff_squares = sum(1 for sq in (set(prev_map) | set(new_map)) if prev_map.get(sq) != new_map.get(sq))
+
+        is_direct_continuation = (diff_squares <= 4 and piece_count_delta <= 1)
+        is_nearby_line = (diff_squares <= 8 and piece_count_delta <= 3)
+
+        if not is_nearby_line:
+            return True
+        if last_hashfull >= 950 and not is_direct_continuation:
+            return True
+        return False
+
+    def _get_idle_timeout_seconds(self) -> float:
+        """Returns the active idle shutdown threshold in seconds (must be called under self._lock)."""
+        if self._is_background and self._release_when_idle:
+            return 0.0
+        if self._is_background:
+            return float(self._background_idle_shutdown_seconds)
+        if self.is_active:
+            return float(self._finished_idle_shutdown_seconds)
+        return float(self._idle_shutdown_seconds)
 
     def start_engine(self):
         if not self.engine:
@@ -122,10 +223,18 @@ class EngineThread(QThread):
                     if "Threads" in self.engine.options:
                         config["Threads"] = threads_val
                     if "Hash" in self.engine.options:
-                        config["Hash"] = hash_val
+                        config["Hash"] = clamp_engine_hash_to_available_ram(hash_val)
                         
                     if config:
                         self.engine.configure(config)
+                    with self._lock:
+                        self._applied_threads = threads_val
+                        self._applied_hash = hash_val
+                        if self.threads == threads_val and self.hash_size == hash_val:
+                            self._config_dirty = False
+                        self._searches_since_reset = 0
+                        self._last_analyzed_board = None
+                        self._last_hashfull = 0
                 except Exception as e:
                     logger.warning(f"Engine configuration warning: {e}")
                     self.info_signal.emit([f"Config Warning: {e}"])
@@ -139,6 +248,11 @@ class EngineThread(QThread):
         with self._lock:
             eng = self.engine
             self.engine = None
+            self._applied_threads = None
+            self._applied_hash = None
+            self._searches_since_reset = 0
+            self._last_analyzed_board = None
+            self._last_hashfull = 0
         if eng:
             try:
                 eng.quit()
@@ -182,6 +296,8 @@ class EngineThread(QThread):
                 
             self._target_fen = fen
             self.board = chess.Board(fen)
+            if force_restart:
+                self._force_restart = True
             self._wake_cond.notify_all()
         self._interrupt_active_analysis()
 
@@ -204,7 +320,8 @@ class EngineThread(QThread):
 
     def update_config(self, threads, depth, use_depth_limit, multipv, hash_size=None):
         with self._lock:
-            opts_changed = (self.threads != threads) or (hash_size is not None and self.hash_size != hash_size)
+            resolved_hash = resolve_engine_hash(hash_size) if hash_size is not None else None
+            opts_changed = (self.threads != threads) or (resolved_hash is not None and self.hash_size != resolved_hash)
             search_changed = (
                 opts_changed
                 or (self.multipv != multipv)
@@ -216,8 +333,8 @@ class EngineThread(QThread):
             self.target_depth = depth
             self.use_depth_limit = use_depth_limit
             self.multipv = multipv
-            if hash_size is not None:
-                self.hash_size = hash_size
+            if resolved_hash is not None:
+                self.hash_size = resolved_hash
 
             eng = self.engine
             is_analyzing_now = self._active_analysis is not None
@@ -236,10 +353,13 @@ class EngineThread(QThread):
                 if "Threads" in eng.options:
                     config["Threads"] = threads_val
                 if "Hash" in eng.options:
-                    config["Hash"] = hash_val
+                    config["Hash"] = clamp_engine_hash_to_available_ram(hash_val)
 
                 if config:
                     eng.configure(config)
+                with self._lock:
+                    self._applied_threads = threads_val
+                    self._applied_hash = hash_val
             except Exception as e:
                 logger.warning(f"Error updating engine configuration: {e}")
                 self.info_signal.emit([f"Update Config Error: {e}"])
@@ -258,19 +378,7 @@ class EngineThread(QThread):
         
         while self.running:
             if self.is_active and self.board:
-                self._idle_since = None
-                # LAZY START: Only start the process when actually analyzing
-                if not self.engine:
-                    self.start_engine()
-                    current_threads = None
-                    current_hash_size = None
-                
-                if not self.engine: # Failed to start
-                    with self._lock:
-                        self._wake_cond.wait(timeout=1.0)
-                    continue
-
-                # Check if we need to start a new analysis
+                # Check if we need to start a new analysis BEFORE lazily spawning Stockfish
                 with self._lock:
                     settings_changed = (
                         (self.multipv != current_multipv)
@@ -281,6 +389,11 @@ class EngineThread(QThread):
                         or self._config_dirty
                     )
                     position_changed = (self._target_fen != current_board_fen)
+                    force_restart = self._force_restart
+                    needs_search = position_changed or settings_changed or force_restart
+                    if needs_search:
+                        self._idle_since = None
+                        self._force_restart = False
                     target_fen = self._target_fen
                     target_multipv = self.multipv
                     target_depth = self.target_depth
@@ -290,10 +403,19 @@ class EngineThread(QThread):
                     config_dirty = self._config_dirty
                     board_snapshot = self.board.copy() if self.board else None
                 
-                if position_changed or settings_changed:
+                if needs_search:
+                    # LAZY START: Only start the process when a search is actually needed
+                    if not self.engine:
+                        self.start_engine()
+                    
+                    if not self.engine: # Failed to start
+                        with self._lock:
+                            self._wake_cond.wait(timeout=1.0)
+                        continue
+
                     if config_dirty or (
-                        current_threads is not None
-                        and (target_threads != current_threads or target_hash != current_hash_size)
+                        self._applied_threads is not None
+                        and (target_threads != self._applied_threads or target_hash != self._applied_hash)
                     ):
                         try:
                             cfg = {}
@@ -302,9 +424,12 @@ class EngineThread(QThread):
                                 if "Threads" in opts:
                                     cfg["Threads"] = target_threads
                                 if "Hash" in opts:
-                                    cfg["Hash"] = target_hash
+                                    cfg["Hash"] = clamp_engine_hash_to_available_ram(target_hash)
                             if cfg:
                                 self.engine.configure(cfg)
+                            with self._lock:
+                                self._applied_threads = target_threads
+                                self._applied_hash = target_hash
                         except Exception as cfg_err:
                             logger.warning(f"Error updating engine configuration: {cfg_err}")
                             self.info_signal.emit([f"Update Config Error: {cfg_err}"])
@@ -321,6 +446,7 @@ class EngineThread(QThread):
                     self.lines_cache = {}
                     self.current_iter_depth = 0
                     self.current_iter_lines = {}
+                    self._pending_depth_lines = {}
                     self.completed_lines = {}
                     self._completed_depth = 0
                     self._last_emitted_depth = 0
@@ -343,16 +469,40 @@ class EngineThread(QThread):
                         continue
                         
                     actual_multipv = max(1, min(target_multipv, legal_moves_count))
+
+                    # Smart ucinewgame decision: keep warm TT on nearby moves, reset on jumps or >=24 searches
+                    with self._lock:
+                        should_reset = self._force_new_game or self._should_reset_game(
+                            self._last_analyzed_board,
+                            board_snapshot,
+                            self._searches_since_reset,
+                            self._last_hashfull,
+                            self._max_searches_before_reset,
+                        )
+                        if should_reset:
+                            self._game_token = object()
+                            self._searches_since_reset = 0
+                            self._force_new_game = False
+                            self._last_hashfull = 0
+                        game_token = self._game_token
                     
                     try:
-                        self._is_analyzing = True
-                        with self.engine.analysis(board_snapshot, limit, multipv=actual_multipv, info=info_flags) as analysis:
+                        with self._lock:
+                            self._is_analyzing = True
+                        with self.engine.analysis(
+                            board_snapshot,
+                            limit,
+                            multipv=actual_multipv,
+                            info=info_flags,
+                            game=game_token,
+                        ) as analysis:
                             with self._lock:
                                 self._active_analysis = analysis
                                 if (
                                     not self.running
                                     or not self.is_active
                                     or self._target_fen != current_board_fen
+                                    or self._force_restart
                                     or self.multipv != current_multipv
                                     or self.target_depth != current_depth
                                     or self.use_depth_limit != current_use_depth_limit
@@ -368,7 +518,7 @@ class EngineThread(QThread):
                                 # FAST ABORT CHECKS
                                 if not self.running or not self.is_active:
                                     break
-                                if self._target_fen != current_board_fen:
+                                if self._target_fen != current_board_fen or self._force_restart:
                                     break
                                 if (
                                     self.multipv != current_multipv
@@ -382,9 +532,13 @@ class EngineThread(QThread):
                                 
                                 # Process the info packet directly
                                 self.process_info(info, board_snapshot, actual_multipv=actual_multipv)
+
+                        with self._lock:
+                            self._searches_since_reset += 1
+                            self._last_analyzed_board = board_snapshot
                                 
                         # One final flush to ensure the UI gets the very last evaluation
-                        if self._target_fen == current_board_fen and self.is_active:
+                        if self._target_fen == current_board_fen and self.is_active and not self._force_restart:
                             if self.completed_lines:
                                 self.lines_cache.update(self.completed_lines)
                             if self._completed_depth > self._last_emitted_depth or self._last_emitted_depth == 0:
@@ -394,6 +548,7 @@ class EngineThread(QThread):
 
                         # If analysis reached target_depth without being aborted by moves or settings changes:
                         if (self._target_fen == current_board_fen and 
+                            not self._force_restart and
                             self.running and self.is_active and 
                             self.multipv == current_multipv and 
                             self.target_depth == current_depth and
@@ -409,11 +564,8 @@ class EngineThread(QThread):
                             ]
                             if final_lines:
                                 self.analysis_finished_signal.emit(current_board_fen, current_depth, final_lines)
-
-                        self._is_analyzing = False
                         
                     except Exception as e:
-                        self._is_analyzing = False
                         logger.error(f"Analysis error at {current_board_fen}: {e}")
                         self.info_signal.emit([f"Analysis Error: {e}"])
                         
@@ -428,38 +580,65 @@ class EngineThread(QThread):
                     finally:
                         with self._lock:
                             self._active_analysis = None
+                            self._is_analyzing = False
                 else:
+                    # Active, already finished target_depth on current_board_fen and sitting idle.
+                    # Release Hash RAM after foreground/background idle grace period without clearing
+                    # current_board_fen so we do not re-analyze the already-finished position.
+                    should_release = False
+                    if self.engine is not None:
+                        with self._lock:
+                            now = time.monotonic()
+                            if self._idle_since is None:
+                                self._idle_since = now
+                            idle_limit = self._get_idle_timeout_seconds()
+                            should_release = (now - self._idle_since) >= idle_limit
+                    if should_release:
+                        self._close_engine_process()
+                        with self._lock:
+                            self._idle_since = None
+
                     with self._lock:
                         if (
                             self.running
                             and self.is_active
                             and self._target_fen == current_board_fen
+                            and not self._force_restart
                             and self.multipv == current_multipv
                             and self.target_depth == current_depth
                             and self.use_depth_limit == current_use_depth_limit
                             and self.threads == current_threads
                             and self.hash_size == current_hash_size
                             and not self._config_dirty
+                            and not (self.engine is not None and self._is_background and self._release_when_idle)
                         ):
                             self._wake_cond.wait(timeout=0.2)
             else:
                 current_board_fen = None 
-                # Keep warm for _idle_shutdown_seconds across quick Stop/Start toggles;
-                # release RAM once idle grace period expires.
-                if self.engine:
-                    now = time.monotonic()
-                    if self._idle_since is None:
-                        self._idle_since = now
-                    elif (now - self._idle_since) >= self._idle_shutdown_seconds:
-                        self._close_engine_process()
+                # Keep warm briefly across quick Stop/Start toggles; release RAM faster in background.
+                should_release = False
+                if self.engine is not None:
+                    with self._lock:
+                        now = time.monotonic()
+                        if self._idle_since is None:
+                            self._idle_since = now
+                        idle_limit = self._get_idle_timeout_seconds()
+                        should_release = (now - self._idle_since) >= idle_limit
+                if should_release:
+                    self._close_engine_process()
+                    with self._lock:
                         self._idle_since = None
-                        current_multipv = None
-                        current_depth = None
-                        current_use_depth_limit = None
-                        current_threads = None
-                        current_hash_size = None
+                    current_multipv = None
+                    current_depth = None
+                    current_use_depth_limit = None
+                    current_threads = None
+                    current_hash_size = None
                 with self._lock:
-                    if self.running and not (self.is_active and self.board):
+                    if (
+                        self.running
+                        and not (self.is_active and self.board)
+                        and not (self.engine is not None and self._is_background and self._release_when_idle)
+                    ):
                         self._wake_cond.wait(timeout=0.5)
                 
         self.stop_engine()
@@ -467,6 +646,10 @@ class EngineThread(QThread):
     def process_info(self, info, board, actual_multipv=None):
         if actual_multipv is None:
             actual_multipv = self.multipv
+
+        hashfull = info.get("hashfull")
+        if isinstance(hashfull, int):
+            self._last_hashfull = hashfull
 
         is_bound = bool(info.get("upperbound") or info.get("lowerbound"))
         # Only cache the raw data quickly (one shallow snapshot per info packet)
@@ -486,22 +669,28 @@ class EngineThread(QThread):
             elif depth == self.current_iter_depth:
                 self.current_iter_lines[idx] = info_snap
 
-            # When all active MultiPV lines have reached the current depth iteration:
-            if len(self.current_iter_lines) >= actual_multipv:
-                self.completed_lines = dict(self.current_iter_lines)
-                self._completed_depth = depth
-                if (
-                    self._force_first_emit
-                    or (depth >= 18 and depth > self._last_emitted_depth)
-                    or self._throttle_timer.hasExpired(self._emit_interval)
-                ):
-                    self.lines_cache.update(self.completed_lines)
-                    self._emit_current_cache(board)
-                    self._last_emitted_depth = depth
-                    self._force_first_emit = False
-                    self._throttle_timer.restart()
-                    self._last_emit_time.restart()
-                    return
+            if depth > self._completed_depth:
+                bucket = self._pending_depth_lines.setdefault(depth, {})
+                bucket[idx] = info_snap
+                # When all active MultiPV lines have reached this depth iteration:
+                if len(bucket) >= actual_multipv:
+                    self.completed_lines = dict(bucket)
+                    self._completed_depth = depth
+                    self._pending_depth_lines = {
+                        d: b for d, b in self._pending_depth_lines.items() if d > depth
+                    }
+                    if (
+                        self._force_first_emit
+                        or (depth >= 18 and depth > self._last_emitted_depth)
+                        or self._throttle_timer.hasExpired(self._emit_interval)
+                    ):
+                        self.lines_cache.update(self.completed_lines)
+                        self._emit_current_cache(board)
+                        self._last_emitted_depth = depth
+                        self._force_first_emit = False
+                        self._throttle_timer.restart()
+                        self._last_emit_time.restart()
+                        return
 
         # Fallback: flush an un-emitted completed depth, or partial pre-completion lines
         if self._throttle_timer.hasExpired(self._emit_interval):

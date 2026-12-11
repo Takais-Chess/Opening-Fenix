@@ -2,6 +2,18 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.7] - 2026-12-11
+
+### Added & Improved
+- **Automatic Stockfish Update Notifications & In-App Updater**: Added `stockfish_update_service.py` and `StockfishUpdateDialog` to check official Stockfish GitHub releases, detect the local engine version via UCI, download and atomically replace binaries (`select_stockfish_windows_asset` / `StockfishDownloaderWorker`) while safely releasing running engines, with snooze, permanent opt-out, manual check in `UnifiedSettingsDialog`, and session-wide coordination across `LoginDialog`, `MainWindow`, and `CreatorWindow`.
+- **Creator Audit Hub & Overhaul Breakdown**: Redesigned the Creator Hole Finder / Audit workflow with a dedicated Hub page, settings popovers for Hole Finder and Transpositions, inline exemption controls with an undo bar, responsive audit layouts, and an Overhaul variation breakdown with per-session review badges.
+- **Engine Background Lifecycle & Power Management**: Added `disable_engine_power_throttling` and automatic background/minimized engine state syncing (`_sync_engine_background_state`, `_on_application_state_changed`) across `EngineThread` and `CreatorWindow`.
+- **UI & Rendering Polish**: Added `font_scale` support to `markdown_to_github_html`, custom audit icons (`get_audit_icon`), `_GlobalTooltipFixFilter` in `styles.py`, and full DE/EN localization updates.
+
+### Fixed
+- **Trainer Alternate-Move Button & Repertoire Reload**: Fixed `btn_smart` remaining enabled/orange when playing an alternate move after a wrong move, and preserved training state when reloading the active repertoire (`_reload_active_repertoire_preserving_training`).
+- **Creator Session Recovery**: Ensured reopening Creator at the current position reconnects cleanly when the backend database session was closed.
+
 ## [1.4.6] - 2026-12-08
 
 ### Added & Improved

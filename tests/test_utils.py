@@ -173,3 +173,72 @@ def test_get_ssl_context_and_safe_urlopen():
         assert resp == mock_resp
         assert call_count == 2
 
+
+def test_get_default_engine_hash_scales_with_ram():
+    from opening_fenix.core.utils import get_default_engine_hash
+
+    assert get_default_engine_hash(1024) == 64
+    assert get_default_engine_hash(2048) == 128
+    assert get_default_engine_hash(4096) == 256
+    assert get_default_engine_hash(8192) == 512
+    assert get_default_engine_hash(12288) == 512
+    assert get_default_engine_hash(16384) == 1024
+    assert get_default_engine_hash(24576) == 1024
+    assert get_default_engine_hash(32768) == 2048
+    assert get_default_engine_hash(65536) == 4096
+    assert get_default_engine_hash(131072) == 4096
+    assert get_default_engine_hash(0) == 256
+    assert get_default_engine_hash(-512) == 256
+
+
+def test_resolve_engine_hash_and_configured_hash(mock_user_dir, monkeypatch):
+    from opening_fenix.core import utils as utils_mod
+
+    monkeypatch.setattr(utils_mod, "get_system_ram_mb", lambda: 16384)
+    assert utils_mod.resolve_engine_hash(None) == 1024
+    assert utils_mod.resolve_engine_hash("auto") == 1024
+    assert utils_mod.resolve_engine_hash("") == 1024
+    assert utils_mod.resolve_engine_hash("0") == 1024
+    assert utils_mod.resolve_engine_hash(512) == 512
+    assert utils_mod.resolve_engine_hash("2048") == 2048
+    assert utils_mod.resolve_engine_hash(8) == 16
+
+    cfg_path = os.path.join(mock_user_dir, "config.json")
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump({"engine_hash": "auto"}, f)
+    assert utils_mod.get_configured_engine_hash() == 1024
+
+    with open(cfg_path, "w", encoding="utf-8") as f:
+        json.dump({"engine_hash": 512}, f)
+    assert utils_mod.get_configured_engine_hash() == 512
+
+
+def test_clamp_engine_hash_to_available_ram():
+    from opening_fenix.core.utils import clamp_engine_hash_to_available_ram
+
+    assert clamp_engine_hash_to_available_ram(2048, avail_ram_mb=16384) == 2048
+    assert clamp_engine_hash_to_available_ram(2048, avail_ram_mb=2048) == 512
+    assert clamp_engine_hash_to_available_ram(2048, avail_ram_mb=400) == 64
+    assert clamp_engine_hash_to_available_ram(2048, avail_ram_mb=32) == 16
+    assert clamp_engine_hash_to_available_ram(1024, avail_ram_mb=0) == 1024
+
+
+def test_migrate_legacy_engine_hash():
+    from opening_fenix.core.utils import migrate_legacy_engine_hash
+
+    cfg_legacy = {"engine_hash": "256"}
+    assert migrate_legacy_engine_hash(cfg_legacy) is True
+    assert cfg_legacy["engine_hash"] == "auto"
+    assert cfg_legacy["engine_hash_auto_migrated"] is True
+    assert migrate_legacy_engine_hash(cfg_legacy) is False
+
+    cfg_missing = {}
+    assert migrate_legacy_engine_hash(cfg_missing) is True
+    assert cfg_missing["engine_hash"] == "auto"
+
+    cfg_explicit = {"engine_hash": "1024"}
+    assert migrate_legacy_engine_hash(cfg_explicit) is True
+    assert cfg_explicit["engine_hash"] == "1024"
+    assert cfg_explicit["engine_hash_auto_migrated"] is True
+
+

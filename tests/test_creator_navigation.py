@@ -24,7 +24,9 @@ def test_creator_arrow_navigation(qapp, monkeypatch):
     without relying on Qt's headless focus state.
     """
     # Mock heavy backend components
-    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", MagicMock())
+    mock_backend_cls = MagicMock()
+    mock_backend_cls.return_value.get_hole_exemption_count.return_value = 0
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", mock_backend_cls)
     monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
     # Block dialogs from firing via QTimer
     monkeypatch.setattr(
@@ -64,7 +66,9 @@ def test_creator_arrow_navigation(qapp, monkeypatch):
 
 def test_creator_horizontal_navigation(qapp, monkeypatch):
     """Test Left/Right arrow navigation."""
-    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", MagicMock())
+    mock_backend_cls = MagicMock()
+    mock_backend_cls.return_value.get_hole_exemption_count.return_value = 0
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", mock_backend_cls)
     monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
     monkeypatch.setattr(
         "opening_fenix.creator.creator_window.CreatorWindow.new_repertoire_dialog",

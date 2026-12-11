@@ -46,7 +46,7 @@ class ExportDialog(QDialog):
     def init_ui(self, parent):
         layout = QVBoxLayout(self)
         
-        lbl_title = QLabel(tr_ui("export.title", "Repertoire Exportieren"))
+        lbl_title = QLabel(tr_ui("export.title", "Repertoire exportieren"))
         lbl_title.setStyleSheet(f"font-size: {scale(20)}px; font-weight: bold; color: {COLORS['brown_text']}; margin-bottom: {scale(10)}px;")
         lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 

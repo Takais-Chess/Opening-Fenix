@@ -297,6 +297,8 @@ class MainWindow(QMainWindow):
             if not self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
                 from opening_fenix.core.services.update_service import start_session_update_check
                 start_session_update_check(self, self.on_update_found)
+                from opening_fenix.core.services.stockfish_update_service import start_session_stockfish_update_check
+                start_session_stockfish_update_check(self, self.on_stockfish_update_found)
             if hasattr(self, 'backup_worker') and self.backup_worker and not self.backup_worker.isRunning():
                 logger.info("MainWindow: Starting background AutoBackupThread...")
                 self.backup_worker.start(QThread.Priority.IdlePriority)
@@ -319,6 +321,23 @@ class MainWindow(QMainWindow):
             return
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
         UpdateDialog(release_info, self).exec()
+
+    def on_stockfish_update_found(self, release_info: dict):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtWidgets import QApplication
+        if sip.isdeleted(self) or not self.isVisible() or self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
+            QTimer.singleShot(500, lambda info=release_info: self.on_stockfish_update_found(info))
+            return
+        if QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(1000, lambda info=release_info: self.on_stockfish_update_found(info))
+            return
+        from opening_fenix.core.services.stockfish_update_service import consume_session_stockfish_update_prompt
+        if not consume_session_stockfish_update_prompt():
+            return
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+        StockfishUpdateDialog(release_info, self).exec()
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1506,7 +1525,7 @@ class MainWindow(QMainWindow):
             self.start_animation(path_to_animate or [], anim_ctx=anim_ctx)
             if not self.board_widget.is_animating:
                 reveal = (self.training_mode == 'new')
-                self.update_notation_display(reveal_move=reveal)
+                self.update_notation_display(reveal_move=reveal, highlight_last=not reveal)
         else:
             self.btn_smart.setText(tr_ui("main_window.btn_done", "🎉 FERTIG!"))
             self.btn_smart.setEnabled(False)
@@ -1563,16 +1582,130 @@ class MainWindow(QMainWindow):
             self.creator_window.showMaximized()
 
     def on_creator_closed(self):
-        # Reset cached sorted repo names and update the UI buttons
+        # Reset cached sorted repo names
         self.sorted_repo_names = None
-        self.refresh_repertoire_buttons()
         # If the active repertoire changed in the creator, switch to it
         if self.creator_window and not sip.isdeleted(self.creator_window):
             creator_repo = self.creator_window.backend.active_repo_name
-            if creator_repo and creator_repo != self.repertoire_manager.active_repertoire_name:
+            active_repo = self.repertoire_manager.active_repertoire_name
+            if creator_repo and creator_repo != active_repo:
                 self.change_repertoire(creator_repo, clear_persistent_stats=True)
+            elif active_repo:
+                self._reload_active_repertoire_preserving_training(active_repo)
             else:
-                self.change_repertoire(self.repertoire_manager.active_repertoire_name, clear_persistent_stats=True)
+                self.change_repertoire(None, clear_persistent_stats=True)
+        else:
+            self.refresh_repertoire_buttons()
+
+    def _reload_active_repertoire_preserving_training(self, repo_name):
+        """
+        Reloads the active repertoire DB session and invalidates caches after Creator closes,
+        while preserving the active variation filter and current training position/challenge
+        whenever they are still valid in the updated database.
+        """
+        if getattr(self, "_filter_popover", None) is not None and self._filter_popover.isVisible():
+            self._filter_popover.hide()
+        self._cancel_auto_continue()
+        self._flush_pending_stats()
+
+        was_animating = bool(getattr(self.board_widget, 'is_animating', False) or getattr(self, 'animation_moves', None))
+        self.animation_moves = []
+        self._turbo_leadup_remaining = 0
+        self._preloaded_challenge = None
+        self._preloaded_start_challenge = None
+        self._cached_anim_history = None
+        if hasattr(self.board_widget, 'abort_piece_slide'):
+            self.board_widget.abort_piece_slide()
+
+        # Snapshot current training state before reopening the SQLAlchemy session
+        saved_filter = self.active_variation_filter
+        saved_move_id = getattr(self.current_move_obj, 'id', None)
+        saved_button_state = getattr(self, 'button_state', 'start')
+
+        self._repo_preload_gen += 1
+        self._challenge_preload_gen += 1
+        self._flush_db_commits()
+        with self._preload_lock:
+            pass
+
+        try:
+            self.repertoire_manager.set_active_repertoire(repo_name)
+        except DatabaseCorruptedException:
+            self.change_repertoire(repo_name, clear_persistent_stats=True)
+            return
+
+        self.training_manager.on_repertoire_changed(clear_persistent_stats=True)
+
+        is_player_white = self.repertoire_manager.get_repertoire_color() == 'w'
+        self.board_widget.flipped = not is_player_white
+        self.update_settings_from_manager()
+
+        # Validate whether the active variation filter still exists after Creator edits
+        filter_valid = True
+        entry_fen = None
+        if saved_filter:
+            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(saved_filter)
+            if not entry_fen:
+                filter_valid = False
+                self.active_variation_filter = None
+                self.active_variation_entry_fen = None
+                self.btn_filter.setText(tr_ui("main_window.filter_label", "Filter ▾"))
+            else:
+                self.active_variation_filter = saved_filter
+                self.active_variation_entry_fen = entry_fen
+
+        # Re-fetch current_move_obj from the fresh DB session so we never hold stale/detached ORM state
+        restored_move = None
+        if filter_valid and saved_move_id is not None and self.repertoire_manager.repo_session is not None:
+            from opening_fenix.core.db.models import Move
+            candidate = self.repertoire_manager.repo_session.query(Move).filter_by(id=saved_move_id).first()
+            if candidate is not None and candidate.from_position is not None and candidate.to_position is not None:
+                restored_move = candidate
+
+        if not filter_valid:
+            # Filtered variation was removed/renamed in Creator: reset to unfiltered starting state
+            self.board_widget.set_fen(chess.STARTING_FEN)
+            self.txt_notation.clear()
+            self.current_move_obj = None
+            self.set_button_state('start')
+        elif restored_move is not None and saved_button_state in ('waiting_for_move', 'show_solution_prompt'):
+            # Stay on the exact active challenge, refreshing notation/arrows from the updated DB
+            self.current_move_obj = restored_move
+            if was_animating:
+                self.board_widget.set_fen(restored_move.from_position.fen)
+                self.set_button_state('waiting_for_move')
+            if self.training_mode == 'new' and self.button_state == 'waiting_for_move':
+                self.board_widget.solution_arrow = chess.Move.from_uci(restored_move.uci)
+            self.board_widget.update()
+            reveal = (self.training_mode == 'new')
+            self.update_notation_display(reveal_move=reveal, highlight_last=not reveal)
+        elif saved_move_id is not None and restored_move is None:
+            # The active move was deleted in Creator: keep the filter (if any) and reset board to entry/start
+            self.current_move_obj = None
+            if entry_fen:
+                self.board_widget.set_fen(entry_fen)
+                hist = self.repertoire_manager.get_history_for_fen(
+                    entry_fen,
+                    variation_name=self.active_variation_filter,
+                    training_manager=self.training_manager,
+                )
+                self.update_notation_display(temp_hist=hist, reveal_move=True)
+            else:
+                self.board_widget.set_fen(chess.STARTING_FEN)
+                self.txt_notation.clear()
+            self.set_button_state('start')
+        else:
+            # No active challenge (e.g. stopped at variation end or idle with filter): keep board & filter
+            self.current_move_obj = None
+            if saved_button_state == 'correct' or not self.btn_smart.isEnabled():
+                self.set_button_state('start')
+            self.board_widget.update()
+
+        self._do_update_stats_display(allow_stale_cache=False)
+        self.refresh_repertoire_buttons()
+
+        self._checked_integrity_repos.discard(repo_name)
+        self._schedule_repertoire_preload()
 
 
 
@@ -1624,6 +1757,7 @@ class MainWindow(QMainWindow):
         if self.button_state == 'start':
             self.load_next_challenge()
         elif self.button_state == 'show_solution_prompt':
+            self._alt_feedback_gen = getattr(self, '_alt_feedback_gen', 0) + 1
             # Once the user peeks at the solution arrow, mouse-slip undo is no longer allowed
             self._last_mistake_snapshot = None
             self._mistake_penalty_applied = False
@@ -1640,6 +1774,7 @@ class MainWindow(QMainWindow):
         snapshot = getattr(self, '_last_mistake_snapshot', None)
         penalty_applied = getattr(self, '_mistake_penalty_applied', False)
         self._pending_fail_gen = getattr(self, '_pending_fail_gen', 0) + 1
+        self._alt_feedback_gen = getattr(self, '_alt_feedback_gen', 0) + 1
         self._last_mistake_snapshot = None
         self._mistake_penalty_applied = False
 
@@ -1664,6 +1799,7 @@ class MainWindow(QMainWindow):
         if self.button_state not in ['waiting_for_move', 'show_solution_prompt'] or not self.current_move_obj: return
         self._challenge_preload_gen += 1
         if move.uci() == self.current_move_obj.uci:
+            self._alt_feedback_gen = getattr(self, '_alt_feedback_gen', 0) + 1
             is_cap = self.board_widget.board.is_capture(move)
             self.play_sound("capture" if is_cap else "move")
             self.board_widget.board.push(move)
@@ -1730,13 +1866,25 @@ class MainWindow(QMainWindow):
                     self.btn_smart.setText(tr_ui("main_window.btn_alt_repertoire", "GUTER ZUG (ANDERER REPERTOIRE-WEG)"))
                 else:
                     self.btn_smart.setText(tr_ui("main_window.btn_alt_not_repertoire", "GUTER ZUG (NICHT IM REPERTOIRE)"))
+                # Match the standard alternate-move disabled grey button appearance even after a wrong move
+                self.btn_smart.setEnabled(False)
                 
                 if alt_policy == "keep_box":
                     self._had_alternate_attempt = True
 
                 # Visual snap-back of incorrect piece
                 self.board_widget.update()
-                QTimer.singleShot(1500, lambda: self.set_button_state(self.button_state))
+                self._alt_feedback_gen = getattr(self, '_alt_feedback_gen', 0) + 1
+                alt_gen = self._alt_feedback_gen
+                def _restore_after_alt(gen=alt_gen):
+                    if getattr(self, '_alt_feedback_gen', 0) != gen:
+                        return
+                    self.set_button_state(self.button_state)
+                    if self.button_state == 'show_solution_prompt' and self.board_widget.solution_arrow is not None:
+                        self.btn_smart.setEnabled(False)
+                        if hasattr(self, 'btn_mouse_slip') and self.btn_mouse_slip:
+                            self.btn_mouse_slip.setVisible(False)
+                QTimer.singleShot(1500, _restore_after_alt)
                 return
 
             self.play_sound("error")
@@ -1816,7 +1964,7 @@ class MainWindow(QMainWindow):
             active_level=active_level,
         )
 
-    def update_notation_display(self, temp_hist=None, reveal_move=False):
+    def update_notation_display(self, temp_hist=None, reveal_move=False, highlight_last=True):
         hist = temp_hist or self.repertoire_manager.get_history_for_move(self.current_move_obj, variation_name=self.active_variation_filter, training_manager=self.training_manager)
         if not hist:
             self.txt_notation.clear()
@@ -1852,7 +2000,7 @@ class MainWindow(QMainWindow):
             elif idx_for_calc % 2 == 0:
                 html += f"<b>{move_num}.</b> "
                 
-            if is_last and reveal_move:
+            if is_last and reveal_move and highlight_last:
                 style = (
                     f"text-decoration:none; background-color: {COLORS['selection_soft_hover_bg']}; "
                     f"color: {COLORS['selection_soft_text']}; font-weight:bold; "
@@ -2265,7 +2413,12 @@ class MainWindow(QMainWindow):
         self._cached_anim_history = None
         if cached and self.current_move_obj and cached[0] == getattr(self.current_move_obj, 'id', None) and cached[1] == self.active_variation_filter:
             cached_hist = cached[2]
-        self.update_notation_display(temp_hist=cached_hist, reveal_move=(self.training_mode == 'new'))
+        is_learning_new = (self.training_mode == 'new')
+        self.update_notation_display(
+            temp_hist=cached_hist,
+            reveal_move=is_learning_new,
+            highlight_last=not is_learning_new,
+        )
         
         # Preload the next challenge in the background while user is thinking
         self._preloaded_challenge = None

@@ -108,7 +108,9 @@ def test_translate_chess_comment_mocked(monkeypatch):
 
 
 def test_creator_window_symbol_and_compact_dual_mode(qapp, monkeypatch):
-    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", MagicMock())
+    mock_backend_cls = MagicMock()
+    mock_backend_cls.return_value.get_hole_exemption_count.return_value = 0
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", mock_backend_cls)
     monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
     monkeypatch.setattr(
         "opening_fenix.creator.creator_window.CreatorWindow.new_repertoire_dialog",
@@ -187,7 +189,9 @@ def test_creator_window_symbol_and_compact_dual_mode(qapp, monkeypatch):
 def test_swap_dual_comment_languages(qapp, monkeypatch):
     from unittest.mock import MagicMock
     from opening_fenix.creator.creator_window import CreatorWindow
-    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", MagicMock())
+    mock_backend_cls = MagicMock()
+    mock_backend_cls.return_value.get_hole_exemption_count.return_value = 0
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorBackend", mock_backend_cls)
     monkeypatch.setattr("opening_fenix.creator.creator_window.EngineThread", MagicMock())
     monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.new_repertoire_dialog", lambda self: None)
     monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.load_repertoire_dialog", lambda self: None)
@@ -264,6 +268,7 @@ def test_eval_symbol_does_not_bleed_to_other_positions(qapp, monkeypatch):
     mock_backend.get_candidate_moves.return_value = []
     mock_backend.get_lichess_common_moves.return_value = []
     mock_backend._get_pos_prio.return_value = 0.0
+    mock_backend.get_hole_exemption_count.return_value = 0
     mock_backend.get_position_data.return_value = {
         "id": 2,
         "comment": "",
