@@ -1,5 +1,7 @@
-from PyQt6.QtWidgets import QTextBrowser, QFrame, QSizePolicy
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtWidgets import QTextBrowser, QFrame, QSizePolicy, QPushButton, QStyleOptionButton, QStyle
+from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
+from PyQt6.QtGui import QPainter, QFontMetrics, QFont, QPalette, QColor, QPen
+from opening_fenix.gui.scaling import scale
 import os
 
 
@@ -53,9 +55,200 @@ class AspectRatioFrame(QFrame):
         return QSize(600, 600)
 
 
-from PyQt6.QtWidgets import QPushButton, QStyleOptionButton, QStyle
-from PyQt6.QtGui import QPainter, QFontMetrics, QFont, QPalette
-from opening_fenix.gui.scaling import scale
+class BoardCornerResizeController:
+    """
+    Coordinates bottom-right corner drag resizing for ChessBoardWidget inside
+    a horizontal QSplitter while keeping 1:1 square board proportions.
+    """
+
+    def __init__(
+        self,
+        window,
+        board_container,
+        board_panel,
+        board_widget,
+        main_splitter,
+        adjust_callback=None,
+        min_side: int | None = None,
+        min_panel_width: int | None = None,
+    ):
+        self.window = window
+        self.board_container = board_container
+        self.board_panel = board_panel
+        self.board_widget = board_widget
+        self.main_splitter = main_splitter
+        self.adjust_callback = adjust_callback
+        self.min_side = int(min_side) if min_side is not None else scale(320)
+        self.min_panel_width = int(min_panel_width) if min_panel_width is not None else scale(280)
+        self.custom_size: int | None = None
+        self._drag_start_side: int | None = None
+
+        if self.board_widget is not None:
+            self.board_widget.corner_resize_enabled = True
+            self.board_widget.corner_resize_started.connect(self.on_drag_started)
+            self.board_widget.corner_resize_delta.connect(self.on_drag_delta)
+            self.board_widget.corner_resize_reset.connect(self.reset)
+
+    def _container_margins(self) -> tuple[int, int]:
+        layout = self.board_container.layout() if self.board_container is not None else None
+        if layout is None:
+            return 0, 0
+        m = layout.contentsMargins()
+        return m.left() + m.right(), m.top() + m.bottom()
+
+    def _splitter_handle_width(self) -> int:
+        if self.main_splitter is not None and self.main_splitter.count() > 1:
+            handle = self.main_splitter.handle(1)
+            if handle is not None:
+                return max(0, handle.width())
+        return scale(5)
+
+    def on_drag_started(self):
+        if self.custom_size is not None:
+            self._drag_start_side = int(self.custom_size)
+            return
+        w = self.board_panel.width() if self.board_panel is not None else 0
+        h = self.board_panel.height() if self.board_panel is not None else 0
+        measured = min(w, h) if (w > 0 and h > 0) else max(w, h)
+        self._drag_start_side = max(self.min_side, int(measured or self.min_side))
+
+    def on_drag_delta(self, delta: int):
+        if self._drag_start_side is None:
+            self.on_drag_started()
+        target_side = max(self.min_side, int(self._drag_start_side + delta))
+        self._grow_unmaximized_window_if_needed(target_side)
+        self.apply_custom_size(target_side)
+
+    def _grow_unmaximized_window_if_needed(self, target_side: int):
+        win = self.window
+        if win is None or self.main_splitter is None:
+            return
+        if win.isMaximized() or win.isFullScreen():
+            return
+        splitter_w = self.main_splitter.width()
+        splitter_h = self.main_splitter.height()
+        if splitter_w <= 50 or splitter_h <= 50:
+            return
+
+        margin_x, margin_y = self._container_margins()
+        handle_w = self._splitter_handle_width()
+        extra_h = max(0, (target_side + margin_y) - splitter_h)
+        extra_w = max(0, (target_side + margin_x + self.min_panel_width) - (splitter_w - handle_w))
+        if extra_w <= 0 and extra_h <= 0:
+            return
+
+        avail = None
+        if hasattr(win, 'screen') and win.screen() is not None:
+            avail = win.screen().availableGeometry()
+        new_w = win.width() + extra_w
+        new_h = win.height() + extra_h
+        if avail is not None:
+            max_win_w = max(win.width(), avail.right() - win.x() + 1)
+            max_win_h = max(win.height(), avail.bottom() - win.y() + 1)
+            new_w = min(new_w, max_win_w)
+            new_h = min(new_h, max_win_h)
+        if new_w > win.width() or new_h > win.height():
+            win.resize(int(new_w), int(new_h))
+            if win.layout() is not None:
+                win.layout().activate()
+
+    def apply_custom_size(self, target_side: int):
+        if self.board_panel is None or self.main_splitter is None:
+            return
+        margin_x, margin_y = self._container_margins()
+        handle_w = self._splitter_handle_width()
+        splitter_w = self.main_splitter.width()
+        splitter_h = self.main_splitter.height()
+
+        if splitter_w > 50 and splitter_h > 50:
+            max_by_h = max(self.min_side, splitter_h - margin_y)
+            max_by_w = max(self.min_side, splitter_w - handle_w - margin_x - self.min_panel_width)
+            clamped = max(self.min_side, min(int(target_side), max_by_h, max_by_w))
+        else:
+            clamped = max(self.min_side, int(target_side))
+
+        self.custom_size = clamped
+        if self.window is not None:
+            setattr(self.window, '_auto_size_board', False)
+
+        self.board_panel.setFixedSize(clamped, clamped)
+        layout = self.board_container.layout() if self.board_container is not None else None
+        if layout is not None:
+            layout.setAlignment(self.board_panel, Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+
+        if splitter_w > 50 and self.main_splitter.count() >= 2:
+            board_col_w = clamped + margin_x
+            avail_w = max(0, splitter_w - handle_w)
+            side_col_w = max(self.min_panel_width, avail_w - board_col_w)
+            self.main_splitter.setStretchFactor(0, 0)
+            self.main_splitter.setStretchFactor(1, 1)
+            self.main_splitter.blockSignals(True)
+            self.main_splitter.setSizes([int(board_col_w), int(side_col_w)])
+            self.main_splitter.blockSignals(False)
+
+        self.board_panel.adjust_size()
+        if self.board_widget is not None:
+            self.board_widget.update()
+
+    def apply_clamped_if_active(self) -> bool:
+        if self.custom_size is None:
+            return False
+        self.apply_custom_size(self.custom_size)
+        return True
+
+    def clear_custom_size(self, restore_auto: bool = False):
+        self.custom_size = None
+        self._drag_start_side = None
+        if self.board_panel is not None:
+            self.board_panel.setMinimumSize(0, 0)
+            self.board_panel.setMaximumSize(16777215, 16777215)
+        layout = self.board_container.layout() if self.board_container is not None else None
+        if layout is not None and self.board_panel is not None:
+            layout.setAlignment(self.board_panel, Qt.AlignmentFlag(0))
+        if restore_auto:
+            if self.window is not None:
+                setattr(self.window, '_auto_size_board', True)
+            if self.main_splitter is not None and self.main_splitter.count() >= 2:
+                self.main_splitter.setStretchFactor(0, 1)
+                self.main_splitter.setStretchFactor(1, 1)
+            if callable(self.adjust_callback):
+                self.adjust_callback()
+
+    def reset(self):
+        self.clear_custom_size(restore_auto=True)
+
+
+def paint_corner_resize_grip(painter: QPainter, rx: float, by: float, pad: float, active: bool = False):
+    """Paints a crisp 3-stripe diagonal resize indicator near the bottom-right corner (rx, by)."""
+    if pad <= 0:
+        return
+    corner_x = rx + pad
+    corner_y = by + pad
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    if active:
+        bg_rect = QRectF(rx + scale(1), by + scale(1), pad + scale(2), pad + scale(2))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(59, 130, 246, 36))
+        painter.drawRoundedRect(bg_rect, scale(4), scale(4))
+
+    line_color = QColor(37, 99, 235, 235) if active else QColor(125, 120, 112, 185)
+    hi_color = QColor(255, 255, 255, 140 if active else 95)
+    stroke_w = max(1.3, float(scale(1.8 if active else 1.5)))
+    step = max(3.0, pad * 0.28)
+
+    for mult in (1.0, 2.0, 3.0):
+        d = mult * step
+        if d > pad + scale(1):
+            break
+        p1 = QPointF(corner_x - d, corner_y)
+        p2 = QPointF(corner_x, corner_y - d)
+        painter.setPen(QPen(hi_color, stroke_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(p1.x() + 0.8, p1.y() + 0.8), QPointF(p2.x() + 0.8, p2.y() + 0.8))
+        painter.setPen(QPen(line_color, stroke_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(p1, p2)
+    painter.restore()
 
 
 class AutoAdjustButton(QPushButton):
@@ -368,17 +561,28 @@ class WindowArrowKeyFilter(QObject):
         self._on_arrow_key = on_arrow_key
         self._watch_window = watch_window
         self._watched_widget = None
-        self._active = True
+        self._active = False
         self._dispatching = False
 
-        if watch_window:
-            target_window.installEventFilter(self)
         target_window.destroyed.connect(self.detach)
+        self.attach()
 
+    def attach(self):
+        """Attach (or reattach after detach()) focus tracking and event filters."""
+        if not _is_qt_alive(self._window):
+            return
+        if not self._active:
+            self._active = True
+            if self._watch_window:
+                self._window.installEventFilter(self)
+            app = QApplication.instance()
+            if app is not None:
+                app.focusChanged.connect(self._on_focus_changed)
         app = QApplication.instance()
-        if app is not None:
-            app.focusChanged.connect(self._on_focus_changed)
-            self._sync_watched_widget(app.focusWidget())
+        focus_w = self._window.focusWidget()
+        if focus_w is None and app is not None:
+            focus_w = app.focusWidget()
+        self._sync_watched_widget(focus_w)
 
     def _on_focus_changed(self, _old, new):
         if self._active:

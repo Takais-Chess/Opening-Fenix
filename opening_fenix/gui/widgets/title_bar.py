@@ -4,6 +4,7 @@ from PyQt6.QtGui import QIcon, QPixmap, QPainter
 from PyQt6.QtSvg import QSvgRenderer
 
 from opening_fenix.core.translation import tr_ui
+from opening_fenix.gui.display_utils import start_window_system_move
 from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.scaling import scale
 
@@ -125,6 +126,7 @@ class CustomTitleBar(QWidget):
         
         self.start_pos = None
         self.press_pos = None
+        self._drag_offset = None
         self.is_dragging = False
 
     def showEvent(self, event):
@@ -142,6 +144,10 @@ class CustomTitleBar(QWidget):
         if event.button() == Qt.MouseButton.LeftButton:
             self.start_pos = event.globalPosition().toPoint()
             self.press_pos = event.position().toPoint()
+            if self.parent_window is not None:
+                self._drag_offset = self.start_pos - self.parent_window.frameGeometry().topLeft()
+            else:
+                self._drag_offset = None
             self.is_dragging = True
 
     def mouseMoveEvent(self, event):
@@ -149,10 +155,12 @@ class CustomTitleBar(QWidget):
             return
 
         current_global = event.globalPosition().toPoint()
+        drag_threshold = max(4, QApplication.startDragDistance())
+        if (current_global - self.start_pos).manhattanLength() < drag_threshold:
+            return
 
-        # If maximized, restore when dragging down
+        # If maximized, restore once dragged past threshold and hand off to native move
         if self.parent_window.isMaximized():
-            # Determine screen under current cursor
             screen = QApplication.screenAt(current_global) or self.parent_window.screen()
             screen_avail = screen.availableGeometry() if screen else QRect(0, 0, 1920, 1080)
 
@@ -164,28 +172,48 @@ class CustomTitleBar(QWidget):
 
             target_w = min(scale(1400), max(800, screen_avail.width() - scale(100)))
             target_h = min(scale(900), max(600, screen_avail.height() - scale(100)))
-            self.parent_window.resize(target_w, target_h)
 
             click_y_offset = self.press_pos.y() if self.press_pos else scale(15)
             new_x = int(current_global.x() - grab_ratio * target_w)
             new_y = int(current_global.y() - click_y_offset)
 
-            # Clamp so title bar stays on screen
-            new_x = max(screen_avail.left(), min(new_x, screen_avail.right() - target_w))
-            new_y = max(screen_avail.top(), min(new_y, screen_avail.bottom() - target_h))
+            # Keep title bar reachable inside the active screen vertically while preserving grab anchor
+            new_x = max(screen_avail.left(), min(new_x, screen_avail.right() - target_w + 1))
+            new_y = max(screen_avail.top(), min(new_y, screen_avail.bottom() - target_h + 1))
 
-            self.parent_window.move(new_x, new_y)
+            self.parent_window.setGeometry(new_x, new_y, target_w, target_h)
+            self._drag_offset = current_global - QPoint(new_x, new_y)
             self.start_pos = current_global
             self.update_maximize_button()
+
+            if start_window_system_move(self.parent_window):
+                self.is_dragging = False
+                self.start_pos = None
+                self.press_pos = None
+                self._drag_offset = None
             return
 
-        delta = current_global - self.start_pos
-        self.parent_window.move(self.parent_window.pos() + delta)
+        # Hand off normal dragging to OS-native window move (handles multi-monitor seams,
+        # mixed resolutions/DPI scaling, and Windows Aero Snap without cursor drift or jumps).
+        if start_window_system_move(self.parent_window):
+            self.is_dragging = False
+            self.start_pos = None
+            self.press_pos = None
+            self._drag_offset = None
+            return
+
+        # Fallback if OS native move is unavailable (e.g., headless tests)
+        if self._drag_offset is not None:
+            self.parent_window.move(current_global - self._drag_offset)
+        else:
+            delta = current_global - self.start_pos
+            self.parent_window.move(self.parent_window.pos() + delta)
         self.start_pos = current_global
 
     def mouseReleaseEvent(self, event):
         self.start_pos = None
         self.press_pos = None
+        self._drag_offset = None
         self.is_dragging = False
         
     def mouseDoubleClickEvent(self, event):

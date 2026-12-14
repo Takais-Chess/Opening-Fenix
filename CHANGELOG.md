@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.8] - 2026-12-14
+
+### Added & Improved
+- **Chess-Aware Comment Translation Pipeline**: Added `chess_translator.py` and `chess_glossary.json` to translate repertoire comments between German and English while preserving ChessBase tags (`[%cal ...]`, `[%csl ...]`), masking SAN notation/squares, converting piece letters, and applying chess terminology/grammar cleanup.
+- **Customizable Board Drawings & Live Settings Previews**: Added configurable arrow styles (`build_lichess_arrow_path`, `paint_styled_arrow`), drawing color palettes, thickness scaling, custom drawing keybindings (`get_drawing_keybindings`), and interactive resizable board previews in `UnifiedSettingsDialog` (`LiveBoardPreviewWidget`, `SolutionArrowPreviewWidget`, `CreatorDrawingsPreviewWidget`).
+- **Multi-Monitor Display Placement & Persistence**: Added `display_utils.py` to resolve and persist the preferred/last-used monitor across `LoginDialog`, `MainWindow`, `CreatorWindow`, and `WindowManager`.
+- **Read-Only Repertoire Inspection & Local UI Cache**: Added `local_ui_cache.py` with `connect_sqlite_readonly` so repertoire metadata/UI inspection never mutates `.db` files or triggers spurious cloud sync writes.
+
+### Fixed
+- **Board Animation, Resize & Navigation**: Fixed animation dirty-rect ghosting artifacts on `ChessBoardWidget`, improved corner-resize behavior, notation auto-scrolling, and Creator navigation stability.
+
 ## [1.4.7] - 2026-12-11
 
 ### Added & Improved

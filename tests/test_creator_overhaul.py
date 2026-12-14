@@ -333,6 +333,11 @@ def test_overhaul_breakdown_remaining_and_pos_badge(qapp, mock_user_dir):
     qapp.processEvents()
     assert win.combo_overhaul_variation.currentData() == sicilian_filter
 
+    # Selecting a localized multilingual JSON variation must return > 0 positions (not 0)
+    checked_v, total_v = win.backend.get_overhaul_stats(level=1, variation_filter=sicilian_filter)
+    assert total_v >= 1, f"Expected >= 1 position for localized variation {sicilian_filter}, got {total_v}"
+    assert "0 / 0" not in win.lbl_overhaul_count.text()
+
     # Reset to All Variations and start session -> remaining count & pos status badge appear
     win.combo_overhaul_variation.setCurrentIndex(0)
     qapp.processEvents()

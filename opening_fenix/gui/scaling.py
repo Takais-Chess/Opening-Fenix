@@ -112,7 +112,26 @@ class ScaleManager:
             cls._instance = super(ScaleManager, cls).__new__(cls)
             cls._instance._scale_factor = None # Lazy init
             cls._instance._emulated_profile: Optional[Dict[str, Any]] = None
+            cls._instance._target_screen = None
         return cls._instance
+
+    def set_target_screen(self, screen):
+        """Sets the preferred startup/active screen used for scaling calculations."""
+        self._target_screen = screen
+        if not self.is_emulating:
+            self._scale_factor = None
+
+    def _get_active_screen(self):
+        """Returns the configured target screen (if still connected) or the primary screen."""
+        target = getattr(self, "_target_screen", None)
+        if target is not None:
+            try:
+                screens = QGuiApplication.screens()
+                if not screens or target in screens:
+                    return target
+            except Exception:
+                pass
+        return QGuiApplication.primaryScreen()
 
     def _check_env_emulation(self) -> Optional[Dict[str, Any]]:
         """Checks for OPENING_FENIX_EMULATE_SCREEN environment variable."""
@@ -214,7 +233,7 @@ class ScaleManager:
         
         app = QApplication.instance()
         if app:
-            screen = QGuiApplication.primaryScreen()
+            screen = self._get_active_screen()
             if screen:
                 geom = screen.availableGeometry()
                 return geom.width(), geom.height()
@@ -230,7 +249,7 @@ class ScaleManager:
         
         app = QApplication.instance()
         if app:
-            screen = QGuiApplication.primaryScreen()
+            screen = self._get_active_screen()
             if screen:
                 geom = screen.geometry()
                 return geom.width(), geom.height()
@@ -255,7 +274,7 @@ class ScaleManager:
             # Don't cache yet, we need an app instance to detect screen height
             return 1.0
 
-        screen = QGuiApplication.primaryScreen()
+        screen = self._get_active_screen()
         if not screen:
             return 1.0
 
@@ -317,4 +336,7 @@ def get_available_geometry():
 
 def get_screen_geometry():
     return scaler.get_screen_geometry()
+
+def set_target_screen(screen):
+    return scaler.set_target_screen(screen)
 

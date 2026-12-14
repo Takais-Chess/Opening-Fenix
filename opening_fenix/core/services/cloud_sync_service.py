@@ -66,6 +66,22 @@ PORTABLE_CONFIG_KEYS = (
     "stockfish_auto_check_updates",
     "show_coordinates",
     "show_legal_moves",
+    "solution_arrow_color",
+    "solution_arrow_opacity",
+    "solution_arrow_outline",
+    "solution_arrow_thickness",
+    "solution_arrow_style",
+    "drawing_palette",
+    "drawing_custom_colors",
+    "drawing_highlight_style",
+    "drawing_frame_fill_enabled",
+    "drawing_frame_fill_opacity",
+    "drawing_arrow_opacity",
+    "drawing_highlight_opacity",
+    "drawing_arrow_thickness",
+    "drawing_arrow_style",
+    "show_drawings_learn_new",
+    "show_drawings_review_end",
     "lockout_enabled",
     "lockout_use_token",
     "lockout_usernames",
@@ -225,6 +241,18 @@ def _safe_extract_zip(zip_path: str, dst_dir: str) -> Tuple[bool, str]:
         return False, f"Invalid or incomplete zip archive: {e}"
     except Exception as e:
         return False, str(e)
+
+
+def _has_valid_sqlite_header(db_path: str) -> bool:
+    """Fast O(1) check that a SQLite file exists, is >= 100 bytes, and has the SQLite 3 magic header."""
+    if not db_path or not os.path.exists(db_path):
+        return False
+    try:
+        with open(db_path, "rb") as f:
+            hdr = f.read(100)
+        return len(hdr) >= 100 and hdr[:16] == b"SQLite format 3\x00"
+    except OSError:
+        return False
 
 
 def verify_sqlite_db(db_path: str) -> bool:
@@ -2527,8 +2555,17 @@ class CloudSyncService:
                         l_db_path = os.path.join(l_repo_path, f"{repo_name}.db")
                         l_info = local_state.get("repertoires", {}).get(repo_name)
 
-                        local_exists_and_valid = os.path.exists(l_db_path) and verify_sqlite_db(l_db_path)
                         cloud_changed = (l_info is None) or (l_info.get("synced_snapshot_sha256") != cloud_sha)
+                        if not cloud_changed and l_info is not None and os.path.exists(l_db_path):
+                            cur_fp = _compute_repo_local_fingerprint(l_repo_path, repo_name)
+                            if (
+                                cur_fp
+                                and cur_fp == l_info.get("local_fingerprint")
+                                and _has_valid_sqlite_header(l_db_path)
+                            ):
+                                continue
+
+                        local_exists_and_valid = os.path.exists(l_db_path) and verify_sqlite_db(l_db_path)
 
                         if not local_exists_and_valid or cloud_changed:
                             _report(f"Pulling repertoire: {repo_name}", step_idx, max(total_steps, step_idx))
@@ -2590,8 +2627,17 @@ class CloudSyncService:
                         l_db_path = os.path.join(local_profs_dir, f"{prof_name}.db")
                         l_info = local_state.get("profiles", {}).get(prof_name)
 
-                        local_exists_and_valid = os.path.exists(l_db_path) and verify_sqlite_db(l_db_path)
                         cloud_changed = (l_info is None) or (l_info.get("synced_snapshot_sha256") != cloud_sha)
+                        if not cloud_changed and l_info is not None and os.path.exists(l_db_path):
+                            cur_fp = _compute_profile_local_fingerprint(local_profs_dir, prof_name)
+                            if (
+                                cur_fp
+                                and cur_fp == l_info.get("local_fingerprint")
+                                and _has_valid_sqlite_header(l_db_path)
+                            ):
+                                continue
+
+                        local_exists_and_valid = os.path.exists(l_db_path) and verify_sqlite_db(l_db_path)
 
                         if not local_exists_and_valid or cloud_changed:
                             _report(f"Pulling profile: {prof_name}", step_idx, max(total_steps, step_idx))

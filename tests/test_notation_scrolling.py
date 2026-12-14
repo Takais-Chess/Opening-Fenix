@@ -45,3 +45,58 @@ def test_notation_auto_scrolling_to_bottom(qtbot, main_window):
         f"Notation scrollbar should be at the bottom. "
         f"Value: {sb.value()}, Maximum: {sb.maximum()}"
     )
+
+
+def test_notation_first_comment_has_consistent_spacing(qtbot):
+    """
+    Regression test: Qt's QTextHtmlParser applies <body style='line-height: ...'>
+    only to the first block before the first <p>, causing an extra line gap
+    between the initial moves and the first comment compared to subsequent ones.
+    """
+    from types import SimpleNamespace
+    from PyQt6.QtWidgets import QTextBrowser
+
+    tb = QTextBrowser()
+    qtbot.add_widget(tb)
+    tb.resize(600, 400)
+
+    dummy = SimpleNamespace(
+        repertoire_manager=SimpleNamespace(
+            get_repertoire_start_move=lambda: 1,
+            repo_session=None,
+        ),
+        training_manager=SimpleNamespace(get_setting=lambda _key: "en"),
+        get_effective_comment_language=lambda: "de",
+        txt_notation=tb,
+        _scroll_notation_to_bottom=lambda: None,
+    )
+
+    hist = [
+        {"san": "e4", "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1", "comment": ""},
+        {"san": "e5", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2", "comment": ""},
+        {"san": "Bc4", "fen": "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3", "comment": "First comment."},
+        {"san": "Nf6", "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4", "comment": "Second comment."},
+        {"san": "d3", "fen": "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R b KQkq - 0 4", "comment": "Third comment."},
+    ]
+
+    MainWindow.update_notation_display(dummy, temp_hist=hist, reveal_move=True)
+
+    doc = tb.document()
+    doc.setTextWidth(580)
+    layout = doc.documentLayout()
+    layout.documentSize()
+
+    blocks = []
+    blk = doc.begin()
+    while blk.isValid():
+        blocks.append((blk, blk.blockFormat(), layout.blockBoundingRect(blk)))
+        blk = blk.next()
+
+    assert len(blocks) == 6  # moves1, comment1, moves2, comment2, moves3, comment3
+    gap_first = blocks[1][2].y() - (blocks[0][2].y() + blocks[0][2].height())
+    gap_second = blocks[3][2].y() - (blocks[2][2].y() + blocks[2][2].height())
+    gap_third = blocks[5][2].y() - (blocks[4][2].y() + blocks[4][2].height())
+
+    assert gap_first == pytest.approx(gap_second, abs=0.5)
+    assert gap_first == pytest.approx(gap_third, abs=0.5)
+    assert blocks[0][1].lineHeight() == blocks[2][1].lineHeight()

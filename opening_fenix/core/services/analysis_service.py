@@ -628,25 +628,113 @@ def _resolve_status(status_key: str) -> str:
             return tr_ui("analysis.depth", "Tiefe: {depth}", depth=m.group(1))
     return status_key
 
+_ORIG_GET_META = get_meta
+_ORIG_DATABASE_MANAGER = DatabaseManager
+
+
 def get_repertoire_analysis_status(repo_name: str, session: Optional[Session] = None) -> str:
+    from opening_fenix.core.services.local_ui_cache import (
+        connect_sqlite_readonly,
+        get_local_ui_cache_section,
+        set_local_ui_cache_section,
+    )
+
+    db_path = get_repertoire_db_path(repo_name) if repo_name else ""
+    abs_db_path = os.path.abspath(db_path) if db_path and os.path.exists(db_path) else ""
+
+    def _sig_for(p: str):
+        if not p:
+            return (0, 0, 0, 0)
+        try:
+            st = os.stat(p)
+            db_m, db_s = st.st_mtime_ns, st.st_size
+        except OSError:
+            return (0, 0, 0, 0)
+        try:
+            wst = os.stat(p + "-wal")
+            wm, ws = wst.st_mtime_ns, wst.st_size
+        except OSError:
+            wm, ws = 0, 0
+        return (db_m, db_s, wm, ws)
+
+    sig = _sig_for(abs_db_path)
+
+    if session is None and get_meta is _ORIG_GET_META and DatabaseManager is _ORIG_DATABASE_MANAGER:
+        if not abs_db_path:
+            return _resolve_status("repo_not_found")
+        local_ana = get_local_ui_cache_section(abs_db_path, sig, "analysis_status")
+        if isinstance(local_ana, dict) and local_ana.get("status_key"):
+            return _resolve_status(str(local_ana["status_key"]))
+        conn = None
+        try:
+            conn = connect_sqlite_readonly(abs_db_path, timeout=5)
+            cur = conn.cursor()
+            cur.execute("SELECT key, value FROM metadata WHERE key IN ('color', 'ana_cache_count', 'ana_cache_status')")
+            meta = dict(cur.fetchall())
+            player_color = meta.get("color", "w")
+            total_p = cur.execute("SELECT COUNT(id) FROM positions").fetchone()[0] or 0
+            cached_count = meta.get("ana_cache_count", "-1")
+            cached_status = meta.get("ana_cache_status", "")
+            if str(total_p) == str(cached_count) and cached_status:
+                set_local_ui_cache_section(abs_db_path, sig, "analysis_status", {"total_pos": total_p, "status_key": cached_status})
+                return _resolve_status(cached_status)
+
+            stats = cur.execute(
+                "SELECT COUNT(id), COUNT(analysis_depth), MIN(analysis_depth), MAX(analysis_depth) "
+                "FROM positions WHERE fen LIKE ?",
+                (f"% {player_color} %",),
+            ).fetchone()
+            total_player_pos, analyzed_count, min_depth, max_depth = stats
+            if not total_player_pos or total_player_pos == 0:
+                status_key = "no_player_moves"
+            elif not analyzed_count or analyzed_count == 0:
+                status_key = "not_analyzed"
+            elif analyzed_count < total_player_pos:
+                status_key = "partially_analyzed"
+            elif min_depth == max_depth:
+                status_key = f"depth:{min_depth}"
+            else:
+                status_key = f"depth_range:{min_depth}:{max_depth}"
+            set_local_ui_cache_section(abs_db_path, sig, "analysis_status", {"total_pos": total_p, "status_key": status_key})
+            return _resolve_status(status_key)
+        except Exception as e:
+            print(f"Error getting analysis status for {repo_name}: {e}")
+            return _resolve_status("error_checking_status")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
     db = None
     if session is None:
-        db_path = get_repertoire_db_path(repo_name)
-        if not os.path.exists(db_path):
+        if not abs_db_path:
             return _resolve_status("repo_not_found")
-        db = DatabaseManager(db_path)
+        db = DatabaseManager(abs_db_path, read_only=True)
         session = db.get_session()
-    
+
     try:
         player_color = get_meta(session, "color", "w")
         turn_filter = Position.fen.like(f'% {player_color} %')
-        
-        # Performance check: Compare with cache
+
+        # Performance check: Compare with local cache or existing DB cache
         total_p = session.query(func.count(Position.id)).scalar() or 0
+        use_local_cache = (get_meta is _ORIG_GET_META)
+        local_ana = get_local_ui_cache_section(abs_db_path, sig, "analysis_status") if (abs_db_path and use_local_cache) else None
+        if (
+            isinstance(local_ana, dict)
+            and local_ana.get("total_pos") == total_p
+            and local_ana.get("status_key")
+        ):
+            return _resolve_status(str(local_ana["status_key"]))
+
         cached_count = get_meta(session, "ana_cache_count", "-1")
         cached_status = get_meta(session, "ana_cache_status", "")
-        
+
         if str(total_p) == str(cached_count) and cached_status:
+            if abs_db_path and use_local_cache:
+                set_local_ui_cache_section(abs_db_path, sig, "analysis_status", {"total_pos": total_p, "status_key": cached_status})
             return _resolve_status(cached_status)
 
         # If no valid cache, calculate with FAST SQL
@@ -656,9 +744,9 @@ def get_repertoire_analysis_status(repo_name: str, session: Optional[Session] = 
             func.min(Position.analysis_depth),
             func.max(Position.analysis_depth)
         ).filter(turn_filter).first()
-        
+
         total_player_pos, analyzed_count, min_depth, max_depth = stats
-        
+
         status_key = ""
         if not total_player_pos or total_player_pos == 0:
             status_key = "no_player_moves"
@@ -671,17 +759,16 @@ def get_repertoire_analysis_status(repo_name: str, session: Optional[Session] = 
         else:
             status_key = f"depth_range:{min_depth}:{max_depth}"
 
-        # Save to cache
-        set_meta(session, "ana_cache_count", total_p)
-        set_meta(session, "ana_cache_status", status_key)
-        session.commit()
+        # Persist only in local UI cache so read-only inspection never mutates synced repertoire DBs
+        if abs_db_path and use_local_cache:
+            set_local_ui_cache_section(abs_db_path, sig, "analysis_status", {"total_pos": total_p, "status_key": status_key})
         return _resolve_status(status_key)
 
     except Exception as e:
         print(f"Error getting analysis status for {repo_name}: {e}")
         return _resolve_status("error_checking_status")
     finally:
-        if db:
+        if db is not None:
             session.close()
             db.close()
 

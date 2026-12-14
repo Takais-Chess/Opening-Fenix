@@ -1,3 +1,4 @@
+import os
 import pytest
 import sqlite3
 import json
@@ -76,16 +77,16 @@ def test_get_repertoire_comment_languages_fast(tmp_path, monkeypatch):
     db.close()
 
     invalidate_repertoire_comment_languages_cache("repo_german_only")
+    mtime_before = os.stat(db_file).st_mtime_ns
     langs = get_repertoire_comment_languages_fast("repo_german_only")
     assert langs == ["de"]
 
-    # Verify it wrote to metadata table for zero CPU next time
+    # Verify reading did NOT mutate the synced repertoire DB file
+    assert os.stat(db_file).st_mtime_ns == mtime_before
     with sqlite3.connect(db_file) as conn:
         c = conn.cursor()
         c.execute("SELECT value FROM metadata WHERE key = 'available_comment_languages'")
-        row = c.fetchone()
-        assert row is not None
-        assert json.loads(row[0]) == ["de"]
+        assert c.fetchone() is None
 
     # 2. Add English comment to make it multilingual
     db = DatabaseManager(db_file, base=Base)
@@ -282,9 +283,10 @@ def test_main_window_get_effective_comment_language_auto_fallback(monkeypatch):
 
 
 def test_stale_comment_languages_cache_repairs_automatically(tmp_path, monkeypatch):
-    """Legacy pre-v2 available_comment_languages metadata without version marker self-heals on read."""
+    """Legacy pre-v3 available_comment_languages metadata is ignored on read without mutating the .db file."""
     from opening_fenix.core.services.repertoire_core_service import (
         get_repertoire_card_meta_fast,
+        get_repertoire_comment_language_stats_fast,
         _levels_cache,
     )
 
@@ -304,30 +306,33 @@ def test_stale_comment_languages_cache_repairs_automatically(tmp_path, monkeypat
 
     invalidate_repertoire_comment_languages_cache("stale_cache_repo")
     _levels_cache.clear()
+    mtime_before = os.stat(db_file).st_mtime_ns
 
     _, langs = get_repertoire_card_meta_fast("stale_cache_repo")
     assert sorted(langs) == ["de", "en"]
+    stats = get_repertoire_comment_language_stats_fast("stale_cache_repo")
+    assert stats["overall"] == {"total": 1, "langs": {"de": 1, "en": 1}}
 
+    # Reading must NOT mutate the repertoire DB (avoids spurious Cloud Sync re-uploads)
+    assert os.stat(db_file).st_mtime_ns == mtime_before
     with sqlite3.connect(db_file) as conn:
         meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
-        assert sorted(json.loads(meta["available_comment_languages"])) == ["de", "en"]
-        assert meta.get("available_comment_languages_ver") == "3"
-        stats = json.loads(meta["available_comment_language_stats"])
-        assert stats["overall"] == {"total": 1, "langs": {"de": 1, "en": 1}}
+        assert "available_comment_languages_ver" not in meta
+        assert "available_comment_language_stats" not in meta
 
-    # Also verify legacy v2 metadata without available_comment_language_stats self-heals to v3
+    # Also verify legacy v2 metadata without available_comment_language_stats computes fresh v3 stats
     with sqlite3.connect(db_file) as conn:
         conn.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages_ver', '2')")
         conn.execute("DELETE FROM metadata WHERE key = 'available_comment_language_stats'")
         conn.commit()
     invalidate_repertoire_comment_languages_cache("stale_cache_repo")
     _levels_cache.clear()
+    mtime_v2 = os.stat(db_file).st_mtime_ns
     _, langs_v2 = get_repertoire_card_meta_fast("stale_cache_repo")
     assert sorted(langs_v2) == ["de", "en"]
-    with sqlite3.connect(db_file) as conn:
-        meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
-        assert meta.get("available_comment_languages_ver") == "3"
-        assert "available_comment_language_stats" in meta
+    stats_v2 = get_repertoire_comment_language_stats_fast("stale_cache_repo")
+    assert stats_v2["overall"] == {"total": 1, "langs": {"de": 1, "en": 1}}
+    assert os.stat(db_file).st_mtime_ns == mtime_v2
 
 
 def test_copy_repertoire_comments_invalidates_comment_lang_cache(tmp_path, monkeypatch):

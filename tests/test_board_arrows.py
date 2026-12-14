@@ -161,6 +161,55 @@ def test_clear_drawings_on_left_click(board):
     assert len(board.user_highlights) == 0
 
 
+def test_creator_mode_preserves_drawings_on_left_click_and_move(board):
+    """When clear_drawings_on_left_click=False (Creator), left-clicks do not delete drawings
+    and playing a move does not emit drawings_changed to wipe the previous position's saved drawings."""
+    board.clear_drawings_on_left_click = False
+    board.add_user_arrow(chess.E2, chess.E4, "green")
+    board.add_user_highlight(chess.D5, "red")
+
+    drawings_signals = []
+    board.drawings_changed.connect(lambda: drawings_signals.append(True))
+
+    # Left-click on empty square e4 must NOT clear drawings
+    e4_pos = _get_square_pos(board, chess.E4)
+    board.mousePressEvent(MockMouseEvent(e4_pos, Qt.MouseButton.LeftButton))
+    assert (chess.E2, chess.E4) in board.user_arrows
+    assert chess.D5 in board.user_highlights
+    assert len(drawings_signals) == 0
+
+    # Playing a move e2->e4 must NOT emit drawings_changed (preserves from_fen annotations on save)
+    e2_pos = _get_square_pos(board, chess.E2)
+    board.mousePressEvent(MockMouseEvent(e2_pos, Qt.MouseButton.LeftButton))
+    board.mouseReleaseEvent(MockMouseEvent(e4_pos, Qt.MouseButton.LeftButton))
+    assert len(drawings_signals) == 0
+
+
+def test_double_left_click_empty_square_clears_drawings_in_creator(board):
+    """Double-left-clicking an empty square clears all drawings and emits drawings_changed,
+    while double-left-clicking an occupied square does not."""
+    board.clear_drawings_on_left_click = False
+    board.add_user_arrow(chess.E2, chess.E4, "green")
+    board.add_user_highlight(chess.D5, "red")
+
+    drawings_signals = []
+    board.drawings_changed.connect(lambda: drawings_signals.append(True))
+
+    # Double-left-click on occupied square (e2 has a white pawn) -> preserves drawings
+    e2_pos = _get_square_pos(board, chess.E2)
+    board.mouseDoubleClickEvent(MockMouseEvent(e2_pos, Qt.MouseButton.LeftButton))
+    assert len(board.user_arrows) == 1
+    assert len(board.user_highlights) == 1
+    assert len(drawings_signals) == 0
+
+    # Double-left-click on empty square (e4) -> clears all drawings and notifies Creator to save
+    e4_pos = _get_square_pos(board, chess.E4)
+    board.mouseDoubleClickEvent(MockMouseEvent(e4_pos, Qt.MouseButton.LeftButton))
+    assert len(board.user_arrows) == 0
+    assert len(board.user_highlights) == 0
+    assert len(drawings_signals) == 1
+
+
 def test_clear_drawings_on_set_fen_and_move(board):
     """Drawings clear when set_fen is called or legal move is made."""
     board.add_user_arrow(chess.E2, chess.E4)

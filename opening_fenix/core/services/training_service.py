@@ -48,6 +48,7 @@ class _CachedMove:
     priority_score: float
     nag: Optional[int]
     from_position: Optional[_CachedPosition] = None
+    to_position: Optional[_CachedPosition] = None
 
 
 @dataclass(slots=True)
@@ -710,7 +711,7 @@ class TrainingManager:
         move_by_fen_uci_cache: Dict[Tuple[str, str], _CachedMove] = {}
 
         for r in move_rows:
-            m = _CachedMove(r[0], r[1], r[2], r[3], r[4], r[5] or 0.0, r[6], pos_cache.get(r[1]))
+            m = _CachedMove(r[0], r[1], r[2], r[3], r[4], r[5] or 0.0, r[6], pos_cache.get(r[1]), pos_cache.get(r[2]))
             forward_moves_cache.setdefault(m.from_position_id, []).append(m)
             move_parent_cache.setdefault(m.to_position_id, []).append(m)
             move_by_id_cache[m.id] = m
@@ -904,7 +905,7 @@ class TrainingManager:
                     "SELECT id, from_position_id, to_position_id, uci, san, priority_score, nag FROM moves ORDER BY COALESCE(priority_score, 0.0) DESC"
                 ).fetchall()
                 all_moves = [
-                    _CachedMove(r[0], r[1], r[2], r[3], r[4], r[5] or 0.0, r[6], pos_cache.get(r[1]))
+                    _CachedMove(r[0], r[1], r[2], r[3], r[4], r[5] or 0.0, r[6], pos_cache.get(r[1]), pos_cache.get(r[2]))
                     for r in move_rows
                 ]
                 already_sorted = True

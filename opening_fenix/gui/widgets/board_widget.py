@@ -19,7 +19,7 @@ def _set_winmm_timer_period(enable: bool) -> None:
         pass
 
 from PyQt6.QtWidgets import QWidget, QSizePolicy
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPolygonF, QPixmap, QFont, QPainterPath, QRegion, QCursor
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPolygonF, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent
 from PyQt6.QtCore import Qt, QEvent, QRect, QRectF, pyqtSignal, QPoint, QTimer, QPointF, QVariantAnimation, QEasingCurve
 from PyQt6.QtSvg import QSvgRenderer
 from opening_fenix.core.data_tools import get_base_path
@@ -112,7 +112,7 @@ HIGHLIGHT_COLOR_FALLBACKS = {
     "T\u00c3\u00bcrkis": "Türkis",
 }
 
-# ChessBase standard arrow and highlight colors
+# ChessBase standard arrow and highlight colors (Modern Opening Fenix palette)
 USER_ARROW_COLORS = {
     "green": QColor(34, 197, 94, 210),   # Default RMB
     "red": QColor(239, 68, 68, 210),     # Alt + RMB
@@ -128,6 +128,304 @@ USER_HIGHLIGHT_COLORS = {
     "blue": QColor(59, 130, 246, 220),
     "orange": QColor(249, 115, 22, 220),
 }
+
+# Semantic PGN [%cal]/[%csl] palettes preserving G/R/Y/B/O meanings across chess software standards
+DRAWING_PALETTES = {
+    "modern": {
+        "green": "#22C55E",
+        "red": "#EF4444",
+        "yellow": "#F59E0B",
+        "blue": "#3B82F6",
+        "orange": "#F97316",
+    },
+    "lichess": {
+        "green": "#15781B",
+        "red": "#882020",
+        "yellow": "#E68F00",
+        "blue": "#003088",
+        "orange": "#D97706",
+    },
+    "chessbase": {
+        "green": "#16A34A",
+        "red": "#DC2626",
+        "yellow": "#EAB308",
+        "blue": "#2563EB",
+        "orange": "#EA580C",
+    },
+    "colorblind": {
+        "green": "#009E73",
+        "red": "#D55E00",
+        "yellow": "#E69F00",
+        "blue": "#0072B2",
+        "orange": "#CC79A7",
+    },
+}
+
+DRAWING_THICKNESS_FACTORS = {
+    "slim": 0.78,
+    "standard": 1.0,
+    "bold": 1.24,
+}
+
+DRAWING_THICKNESS_PRESET_SLIDER = {
+    "slim": 25,
+    "standard": 50,
+    "bold": 75,
+}
+
+
+def normalize_drawing_thickness_slider(value) -> int:
+    """Normalizes int (0-100) or legacy string ('slim'/'standard'/'bold') into slider value 0-100."""
+    if isinstance(value, str):
+        if value in DRAWING_THICKNESS_PRESET_SLIDER:
+            return DRAWING_THICKNESS_PRESET_SLIDER[value]
+        try:
+            return max(0, min(100, int(float(value))))
+        except (TypeError, ValueError):
+            return 50
+    try:
+        return max(0, min(100, int(value)))
+    except (TypeError, ValueError):
+        return 50
+
+
+def drawing_thickness_to_scale(value) -> float:
+    """Maps thickness slider (0-100, center=50) via a non-linear curve (fine control near 50, faster at extremes)."""
+    slider_val = normalize_drawing_thickness_slider(value)
+    t = (slider_val - 50.0) / 50.0  # [-1.0, +1.0]
+    curved = 0.65 * t + 0.35 * (t ** 3)
+    return float(2.0 ** (0.65 * curved))  # ~0.64x at 0, 1.00x at 50, ~1.57x at 100
+
+# Centralized drawing keybinding definitions (designed to be overridden by a future Keybindings Settings menu)
+DEFAULT_DRAWING_KEYBINDINGS = {
+    "green": [],
+    "red": ["Alt"],
+    "yellow": ["Ctrl"],
+    "blue": ["Shift"],
+    "orange": ["Ctrl", "Alt"],
+}
+
+
+def get_drawing_keybindings(custom_bindings=None) -> dict:
+    """Returns active modifier keybindings for each drawing color slot (green/red/yellow/blue/orange)."""
+    result = {k: list(v) for k, v in DEFAULT_DRAWING_KEYBINDINGS.items()}
+    if isinstance(custom_bindings, dict):
+        for k, v in custom_bindings.items():
+            if k in result and isinstance(v, (list, tuple)):
+                result[k] = [str(m) for m in v]
+    return result
+
+
+def format_drawing_shortcut(modifiers: list, lang: str = "de") -> str:
+    """Formats a modifier list + Right-Click into a localized human-readable shortcut label."""
+    is_de = str(lang or "de").lower().startswith("de")
+    rmb = "Rechtsklick" if is_de else "Right-Click"
+    mod_map = {
+        "Ctrl": "Strg" if is_de else "Ctrl",
+        "Alt": "Alt",
+        "Shift": "Shift",
+    }
+    parts = [mod_map.get(m, m) for m in (modifiers or [])]
+    parts.append(rmb)
+    return " + ".join(parts)
+
+
+ARROW_STYLE_CHOICES = ("lichess", "chessbase", "chevron", "hollow")
+
+
+def build_arrow_path(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    square_size: float,
+    thickness_scale: float = 1.0,
+    style: str = "lichess",
+):
+    """Builds a single seamless QPainterPath arrow in the requested style:
+    - 'lichess' (default): uniform shaft, rounded tail cap, broad triangular head
+    - 'chessbase': tapered shaft, flat offset tail, crisp narrower head
+    - 'chevron': sleek shaft, rounded tail cap, swept-back barbed arrowhead
+    - 'hollow': lichess geometry rendered as an outline by paint_styled_arrow()
+    """
+    dx, dy = x2 - x1, y2 - y1
+    length = math.hypot(dx, dy)
+    if length <= 0:
+        return None
+
+    st = style if style in ARROW_STYLE_CHOICES else "lichess"
+    angle = math.atan2(dy, dx)
+    angle_deg = math.degrees(angle)
+    ux, uy = math.cos(angle), math.sin(angle)
+    px, py = -uy, ux
+    t_scale = max(0.55, min(1.75, float(thickness_scale)))
+
+    if st == "chessbase":
+        start_off = min(square_size * 0.18, length * 0.2)
+        tip_off = min(square_size * 0.08, length * 0.1)
+        sx, sy = x1 + ux * start_off, y1 + uy * start_off
+        tx, ty = x2 - ux * tip_off, y2 - uy * tip_off
+        eff_len = max(1.0, math.hypot(tx - sx, ty - sy))
+        head_len = min(square_size * 0.38 * (0.75 + 0.25 * t_scale), eff_len * 0.48)
+        head_half = (square_size * 0.38 * (0.4 + 0.6 * t_scale)) / 2.0
+        sh_start_half = (square_size * 0.11 * t_scale) / 2.0
+        sh_end_half = (square_size * 0.155 * t_scale) / 2.0
+        hb_x, hb_y = tx - ux * head_len, ty - uy * head_len
+        if (hb_x - sx) * ux + (hb_y - sy) * uy < 0:
+            hb_x, hb_y = sx, sy
+
+        path = QPainterPath()
+        path.moveTo(sx + px * sh_start_half, sy + py * sh_start_half)
+        path.lineTo(hb_x + px * sh_end_half, hb_y + py * sh_end_half)
+        path.lineTo(hb_x + px * head_half, hb_y + py * head_half)
+        path.lineTo(tx, ty)
+        path.lineTo(hb_x - px * head_half, hb_y - py * head_half)
+        path.lineTo(hb_x - px * sh_end_half, hb_y - py * sh_end_half)
+        path.lineTo(sx - px * sh_start_half, sy - py * sh_start_half)
+        path.closeSubpath()
+        return path
+
+    if st == "chevron":
+        shaft_half = (square_size * 0.13 * t_scale) / 2.0
+        head_half = (square_size * 0.48 * (0.38 + 0.62 * t_scale)) / 2.0
+        head_len = min(square_size * 0.46 * (0.55 + 0.45 * t_scale), length * 0.55)
+        notch_pull = min(head_len * 0.28, square_size * 0.12)
+        start_off = min(square_size * 0.05, length * 0.07)
+        sx, sy = x1 + ux * start_off, y1 + uy * start_off
+        tx, ty = x2, y2
+        tip_base_x = tx - ux * head_len
+        tip_base_y = ty - uy * head_len
+        if (tip_base_x - sx) * ux + (tip_base_y - sy) * uy < 0:
+            tip_base_x, tip_base_y = sx, sy
+        notch_x = tip_base_x + ux * notch_pull
+        notch_y = tip_base_y + uy * notch_pull
+
+        path = QPainterPath()
+        path.moveTo(sx + px * shaft_half, sy + py * shaft_half)
+        path.lineTo(notch_x + px * shaft_half, notch_y + py * shaft_half)
+        path.lineTo(tip_base_x + px * head_half, tip_base_y + py * head_half)
+        path.lineTo(tx, ty)
+        path.lineTo(tip_base_x - px * head_half, tip_base_y - py * head_half)
+        path.lineTo(notch_x - px * shaft_half, notch_y - py * shaft_half)
+        path.lineTo(sx - px * shaft_half, sy - py * shaft_half)
+        cap_rect = QRectF(sx - shaft_half, sy - shaft_half, shaft_half * 2.0, shaft_half * 2.0)
+        path.arcTo(cap_rect, 90.0 - angle_deg, 180.0)
+        path.closeSubpath()
+        return path
+
+    # Default: 'lichess' (and 'hollow' outline geometry)
+    shaft_half = (square_size * 0.156 * t_scale) / 2.0
+    head_half = (square_size * 0.52 * (0.35 + 0.65 * t_scale)) / 2.0
+    head_len = min(square_size * 0.45 * (0.5 + 0.5 * t_scale), length * 0.52)
+
+    start_offset = min(square_size * 0.04, length * 0.06)
+    sx = x1 + ux * start_offset
+    sy = y1 + uy * start_offset
+    tx, ty = x2, y2
+
+    hb_x = tx - ux * head_len
+    hb_y = ty - uy * head_len
+
+    # Ensure head base never passes behind tail center on very short arrows
+    if (hb_x - sx) * ux + (hb_y - sy) * uy < 0:
+        hb_x, hb_y = sx, sy
+
+    path = QPainterPath()
+    path.moveTo(sx + px * shaft_half, sy + py * shaft_half)
+    path.lineTo(hb_x + px * shaft_half, hb_y + py * shaft_half)
+    path.lineTo(hb_x + px * head_half, hb_y + py * head_half)
+    path.lineTo(tx, ty)
+    path.lineTo(hb_x - px * head_half, hb_y - py * head_half)
+    path.lineTo(hb_x - px * shaft_half, hb_y - py * shaft_half)
+    path.lineTo(sx - px * shaft_half, sy - py * shaft_half)
+
+    # Semicircular rounded tail cap from left edge back around tail to right edge
+    cap_rect = QRectF(sx - shaft_half, sy - shaft_half, shaft_half * 2.0, shaft_half * 2.0)
+    path.arcTo(cap_rect, 90.0 - angle_deg, 180.0)
+    path.closeSubpath()
+    return path
+
+
+def build_lichess_arrow_path(x1: float, y1: float, x2: float, y2: float, square_size: float, thickness_scale: float = 1.0):
+    """Backwards-compatible wrapper returning the default Lichess arrow path."""
+    return build_arrow_path(x1, y1, x2, y2, square_size, thickness_scale=thickness_scale, style="lichess")
+
+
+def paint_styled_arrow(
+    painter: QPainter,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    color: QColor,
+    square_size: float,
+    thickness_scale: float = 1.0,
+    style: str = "lichess",
+    white_outline: bool = False,
+):
+    """Draws a styled arrow path with optional white contrast halo (shared by board and previews)."""
+    st = style if style in ARROW_STYLE_CHOICES else "lichess"
+    arrow_path = build_arrow_path(x1, y1, x2, y2, square_size, thickness_scale=thickness_scale, style=st)
+    if arrow_path is None:
+        return
+
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    if white_outline:
+        halo_alpha = min(240, max(30, int(round(color.alpha() * 1.05))))
+        halo_w = max(3.0, scale(3.8)) if st != "hollow" else max(4.2, square_size * 0.085)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(255, 255, 255, halo_alpha), halo_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(arrow_path)
+
+    if st == "hollow":
+        stroke_w = max(2.0, square_size * 0.044 * max(0.7, min(1.4, float(thickness_scale))))
+        tint = QColor(color.red(), color.green(), color.blue(), max(12, int(round(color.alpha() * 0.14))))
+        painter.setBrush(tint)
+        painter.setPen(QPen(color, stroke_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPath(arrow_path)
+    else:
+        painter.setBrush(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPath(arrow_path)
+
+    painter.restore()
+
+
+def resolve_drawing_palette_color(color_key_or_qcolor, palette_name: str = "modern", opacity_pct: int = 82, custom_colors=None) -> QColor:
+    """Maps a drawing color name or QColor through the active palette (or custom dict) and opacity (0-100)."""
+    if palette_name == "custom" and isinstance(custom_colors, dict):
+        palette = dict(DRAWING_PALETTES["modern"])
+        for k, v in custom_colors.items():
+            if k in palette and QColor(str(v)).isValid():
+                palette[k] = str(v)
+    else:
+        palette = DRAWING_PALETTES.get(palette_name, DRAWING_PALETTES["modern"])
+    if isinstance(color_key_or_qcolor, str):
+        hex_val = palette.get(color_key_or_qcolor.lower(), palette["green"])
+        base = QColor(hex_val)
+    elif isinstance(color_key_or_qcolor, QColor):
+        # Identify semantic slot from standard USER_*_COLORS so palette switching recolors existing drawings live
+        matched_key = None
+        rgb = color_key_or_qcolor.rgb()
+        for k, ref in USER_ARROW_COLORS.items():
+            if ref.rgb() == rgb:
+                matched_key = k
+                break
+        if matched_key is None:
+            for pal in DRAWING_PALETTES.values():
+                for k, hv in pal.items():
+                    if QColor(hv).rgb() == rgb:
+                        matched_key = k
+                        break
+                if matched_key:
+                    break
+        base = QColor(palette[matched_key]) if matched_key and matched_key in palette else QColor(color_key_or_qcolor)
+    else:
+        base = QColor(palette["green"])
+    alpha = int(round(255 * max(0, min(100, int(opacity_pct))) / 100.0))
+    return QColor(base.red(), base.green(), base.blue(), alpha)
 
 
 class _PromotionPieceHandle:
@@ -389,6 +687,9 @@ class ChessBoardWidget(QWidget):
     skip_all_animations_requested = pyqtSignal()
     drawings_changed = pyqtSignal()
     board_clicked = pyqtSignal()
+    corner_resize_started = pyqtSignal()
+    corner_resize_delta = pyqtSignal(int)
+    corner_resize_reset = pyqtSignal()
     def __init__(self, main_window=None, parent=None):
         super().__init__(parent)
         self.main_window = main_window
@@ -405,9 +706,16 @@ class ChessBoardWidget(QWidget):
         self._light_brush = QBrush(self.light_color)
         self._dark_brush = QBrush(self.dark_color)
         self._highlight_brush = QBrush(self.highlight_color)
-        self.setMinimumSize(scale(400), scale(400))
+        self.setMinimumSize(scale(320), scale(320))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setMouseTracking(True)
+
+        self.corner_resize_enabled = False
+        self._is_corner_resizing = False
+        self._corner_resize_hovered = False
+        self._corner_drag_start_global = None
+        self._corner_drag_last_delta = None
 
         self.dragging_piece = None
         self.drag_start_square = None
@@ -422,12 +730,27 @@ class ChessBoardWidget(QWidget):
         self.last_move = None
         self.hint_arrow = None
         self.solution_arrow = None
+        self.solution_arrow_color = QColor("#81CDFF")
+        self.solution_arrow_opacity = 90
+        self.solution_arrow_outline = True
+        self.solution_arrow_thickness = 50
+        self.solution_arrow_style = "lichess"
         self.explorer_arrows = [] 
         self.animating_piece_data = None
 
         # ChessBase-style user drawings (interactive arrows & square highlights)
         self.user_arrows = {}       # (from_sq, to_sq) -> QColor
         self.user_highlights = {}   # sq -> QColor
+        self.drawing_palette = "modern"
+        self.drawing_custom_colors = dict(DRAWING_PALETTES["modern"])
+        self.drawing_highlight_style = "frame"   # 'circle' | 'fill' | 'frame'
+        self.drawing_frame_fill_enabled = False
+        self.drawing_frame_fill_opacity = 15     # 0-100 (% of base color inside rounded frame)
+        self.drawing_arrow_opacity = 100         # 0-100
+        self.drawing_highlight_opacity = 100     # 0-100
+        self.drawing_arrow_thickness = 7         # 0-100 non-linear slider (7 -> 70%)
+        self.drawing_arrow_style = "lichess"     # 'lichess' | 'chessbase' | 'chevron' | 'hollow'
+        self.clear_drawings_on_left_click = True
         self.is_drawing = False
         self.drawing_start_sq = None
         self.drawing_current_sq = None
@@ -468,6 +791,7 @@ class ChessBoardWidget(QWidget):
         self._squares_pixmap = None
         self._squares_pixmap_key = None
         self._last_anim_dirty_rect = None
+        self._pending_prev_anim_dirty_rect = None
         self._last_drag_dirty_rect = None
         self._needs_full_board_paint = True
         self._is_resizing = False
@@ -481,7 +805,8 @@ class ChessBoardWidget(QWidget):
         """Invalidates the cached static board snapshot."""
         self._board_snapshot = None
         self._snapshot_skip_sq = None
-        self._last_anim_dirty_rect = None
+        if not self.is_animating:
+            self._last_anim_dirty_rect = None
 
     def _on_resize_settled(self):
         """Re-rasterizes crisp SVG piece pixmaps once interactive resizing pauses."""
@@ -744,14 +1069,17 @@ class ChessBoardWidget(QWidget):
             self.update()
             self.drawings_changed.emit()
 
-    def load_user_drawings_from_comment(self, comment_text: str):
+    def load_user_drawings_from_comment(self, comment_text: str) -> bool:
         """
         Retroactively extracts [%csl ...] and [%cal ...] tags from a comment string
         (or multilingual JSON string) and displays the arrows and highlights on the board.
+        Returns True if any arrows or highlights were loaded.
         """
         from opening_fenix.core.utils import parse_chessbase_annotations, parse_comment
         resolved = parse_comment(comment_text) if comment_text else ""
-        parsed = parse_chessbase_annotations(resolved or comment_text)
+        parsed = parse_chessbase_annotations(resolved) if resolved else {"arrows": [], "highlights": []}
+        if not parsed["arrows"] and not parsed["highlights"] and comment_text:
+            parsed = parse_chessbase_annotations(comment_text)
         self.user_arrows.clear()
         self.user_highlights.clear()
         for sq, col_name in parsed["highlights"]:
@@ -761,15 +1089,63 @@ class ChessBoardWidget(QWidget):
         self._invalidate_snapshot()
         self._needs_full_board_paint = True
         self.update()
+        return bool(self.user_arrows or self.user_highlights)
 
     def get_chessbase_annotation_tags(self) -> str:
         """Serializes the current board arrows and highlights into standard [%csl ...] and [%cal ...] tags."""
         from opening_fenix.core.utils import serialize_chessbase_annotations
         return serialize_chessbase_annotations(self.user_arrows, self.user_highlights)
 
+    def _get_corner_grip_rect(self) -> QRectF:
+        """Returns the hit-test rect for the bottom-right corner resize grip in widget coordinates."""
+        if not getattr(self, 'corner_resize_enabled', False):
+            return QRectF()
+        side, _, x_offset, y_offset = self.get_metrics()
+        if side <= 0 or self.padding <= 0:
+            return QRectF()
+        rx = x_offset + side
+        by = y_offset + side
+        grip_w = max(scale(14), min(float(self.padding) + scale(2), scale(26)))
+        return QRectF(rx - scale(2), by - scale(2), grip_w, grip_w)
+
+    def _is_in_corner_grip(self, pos: QPointF) -> bool:
+        rect = self._get_corner_grip_rect()
+        return (not rect.isEmpty()) and rect.contains(pos)
+
+    def _paint_corner_resize_grip(self, painter: QPainter):
+        """Draws a subtle 3-stripe diagonal resize indicator at the bottom-right corner of the board."""
+        if not getattr(self, 'corner_resize_enabled', False):
+            return
+        side, _, x_offset, y_offset = self.get_metrics()
+        if side <= 0 or self.padding <= 0:
+            return
+        from opening_fenix.gui.widgets.common import paint_corner_resize_grip
+        rx = x_offset + side
+        by = y_offset + side
+        active = bool(getattr(self, '_is_corner_resizing', False) or getattr(self, '_corner_resize_hovered', False))
+        pad = max(scale(10), min(float(self.padding) - scale(3), scale(18)))
+        paint_corner_resize_grip(painter, rx, by, pad, active=active)
+
     def mousePressEvent(self, event):
         if not self.hasFocus():
             self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and getattr(self, 'corner_resize_enabled', False)
+            and self._is_in_corner_grip(event.position())
+        ):
+            self._press_was_already_selected = False
+            self._is_corner_resizing = True
+            self._corner_resize_hovered = True
+            gpos = event.globalPosition() if hasattr(event, 'globalPosition') else QPointF(self.mapToGlobal(event.position().toPoint()))
+            self._corner_drag_start_global = QPointF(gpos)
+            self._corner_drag_last_delta = 0
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+            self.corner_resize_started.emit()
+            self.update(self._get_corner_grip_rect().adjusted(-4, -4, 4, 4).toAlignedRect())
+            event.accept()
+            return
+
         was_animating = bool(self.is_animating)
         if self.is_animating:
             self.skip_all_animations_requested.emit()
@@ -820,8 +1196,9 @@ class ChessBoardWidget(QWidget):
                 return
 
             square = self.get_square_from_pos(event.position())
-            # In ChessBase/Lichess: Left-clicking on an empty square or outside clears user drawings
-            if self.user_arrows or self.user_highlights:
+            # In Trainer (ChessBase/Lichess): Left-clicking an empty square or outside clears temporary drawings.
+            # Disabled in Creator (clear_drawings_on_left_click=False) so saved annotations aren't accidentally wiped.
+            if self.clear_drawings_on_left_click and (self.user_arrows or self.user_highlights):
                 if square is None or self.board.piece_at(square) is None:
                     self.clear_user_drawings()
                     self.update()
@@ -854,7 +1231,46 @@ class ChessBoardWidget(QWidget):
                 self._invalidate_snapshot()
                 self.update()
 
+    def mouseDoubleClickEvent(self, event):
+        """Double-left-clicking corner grip resets size; double-left-clicking an empty square clears all drawings."""
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and getattr(self, 'corner_resize_enabled', False)
+            and self._is_in_corner_grip(event.position())
+        ):
+            self._is_corner_resizing = False
+            self._corner_drag_start_global = None
+            self._corner_drag_last_delta = None
+            self.corner_resize_reset.emit()
+            event.accept()
+            return
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self.click_to_start_enabled
+            and not self.is_animating
+            and self._promotion_popup is None
+        ):
+            square = self.get_square_from_pos(event.position())
+            if square is not None and self.board.piece_at(square) is None:
+                if self.user_arrows or self.user_highlights:
+                    self.clear_user_drawings()
+                    self.update()
+                return
+        if isinstance(event, QMouseEvent):
+            super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event):
+        if getattr(self, '_is_corner_resizing', False) and self._corner_drag_start_global is not None:
+            gpos = event.globalPosition() if hasattr(event, 'globalPosition') else QPointF(self.mapToGlobal(event.position().toPoint()))
+            dx = gpos.x() - self._corner_drag_start_global.x()
+            dy = gpos.y() - self._corner_drag_start_global.y()
+            delta = int(round((dx + dy) / 2.0))
+            if delta != self._corner_drag_last_delta:
+                self._corner_drag_last_delta = delta
+                self.corner_resize_delta.emit(delta)
+            event.accept()
+            return
+
         if self.is_drawing:
             square = self.get_square_from_pos(event.position())
             if square != self.drawing_current_sq:
@@ -868,8 +1284,40 @@ class ChessBoardWidget(QWidget):
             upd_rect = cur_rect.united(self._last_drag_dirty_rect) if self._last_drag_dirty_rect else cur_rect
             self._last_drag_dirty_rect = cur_rect
             self.update(upd_rect)
+            return
+
+        if getattr(self, 'corner_resize_enabled', False):
+            in_grip = self._is_in_corner_grip(event.position())
+            if in_grip != getattr(self, '_corner_resize_hovered', False):
+                self._corner_resize_hovered = in_grip
+                if in_grip:
+                    self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+                else:
+                    self.unsetCursor()
+                self.update(self._get_corner_grip_rect().adjusted(-4, -4, 4, 4).toAlignedRect())
+
+    def leaveEvent(self, event):
+        if getattr(self, '_corner_resize_hovered', False) and not getattr(self, '_is_corner_resizing', False):
+            self._corner_resize_hovered = False
+            self.unsetCursor()
+            self.update(self._get_corner_grip_rect().adjusted(-4, -4, 4, 4).toAlignedRect())
+        super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and getattr(self, '_is_corner_resizing', False):
+            self._is_corner_resizing = False
+            self._corner_drag_start_global = None
+            self._corner_drag_last_delta = None
+            in_grip = bool(getattr(self, 'corner_resize_enabled', False) and self._is_in_corner_grip(event.position()))
+            self._corner_resize_hovered = in_grip
+            if in_grip:
+                self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+            else:
+                self.unsetCursor()
+            self.update()
+            event.accept()
+            return
+
         # Right-click release: Finalize arrow or square highlight
         if event.button() == Qt.MouseButton.RightButton and self.is_drawing:
             end_square = self.get_square_from_pos(event.position())
@@ -931,7 +1379,8 @@ class ChessBoardWidget(QWidget):
             else:
                 self.selected_square = None
 
-            self._invalidate_snapshot()
+            if not self.is_animating:
+                self._invalidate_snapshot()
             self.update()
 
     def _get_active_selection_square(self, include_drag: bool = True):
@@ -975,7 +1424,7 @@ class ChessBoardWidget(QWidget):
         castle_move = self._resolve_castling_move(from_sq, to_sq, moving_piece)
         if castle_move is not None and castle_move in self.board.legal_moves:
             self.selected_square = None
-            self.clear_user_drawings()
+            self.clear_user_drawings(emit_signal=self.clear_drawings_on_left_click)
             self._invalidate_snapshot()
             self.move_executed.emit(castle_move)
             self.update()
@@ -1001,7 +1450,7 @@ class ChessBoardWidget(QWidget):
         move = chess.Move(from_sq, to_sq)
         if move in self.board.legal_moves:
             self.selected_square = None
-            self.clear_user_drawings()
+            self.clear_user_drawings(emit_signal=self.clear_drawings_on_left_click)
             self._invalidate_snapshot()
             self.move_executed.emit(move)
             self.update()
@@ -1034,7 +1483,7 @@ class ChessBoardWidget(QWidget):
             self._promotion_popup = None
             move = chess.Move(from_sq, to_sq, promotion=piece_type)
             if move in self.board.legal_moves:
-                self.clear_user_drawings()
+                self.clear_user_drawings(emit_signal=self.clear_drawings_on_left_click)
                 self._invalidate_snapshot()
                 self.move_executed.emit(move)
                 self.update()
@@ -1058,7 +1507,152 @@ class ChessBoardWidget(QWidget):
         popup.move(global_pt)
         popup.show()
 
-    def _draw_arrow(self, painter, start, end, color, square_size):
+    def _draw_arrow(self, painter, start, end, color, square_size, thickness_scale: float = 1.0, style: str = "lichess"):
+        f1, r1 = chess.square_file(start), chess.square_rank(start)
+        f2, r2 = chess.square_file(end), chess.square_rank(end)
+        if self.flipped:
+            r1, c1 = r1, 7 - f1
+            r2, c2 = r2, 7 - f2
+        else:
+            r1, c1 = 7 - r1, f1
+            r2, c2 = 7 - r2, f2
+
+        x1, y1 = (c1 + 0.5) * square_size, (r1 + 0.5) * square_size
+        x2, y2 = (c2 + 0.5) * square_size, (r2 + 0.5) * square_size
+        paint_styled_arrow(
+            painter, x1, y1, x2, y2, color, square_size,
+            thickness_scale=thickness_scale, style=style, white_outline=False,
+        )
+
+    def _get_solution_move_info(self):
+        """Returns (from_sq, to_sq, promotion) for the active solution_arrow, or None."""
+        sol = self.solution_arrow
+        if not sol:
+            return None
+        if isinstance(sol, chess.Move):
+            return sol.from_square, sol.to_square, sol.promotion
+        if isinstance(sol, (tuple, list)) and len(sol) >= 2:
+            return sol[0], sol[1], None
+        return None
+
+    def set_drawing_style(
+        self,
+        palette=None,
+        highlight_style=None,
+        arrow_opacity=None,
+        highlight_opacity=None,
+        arrow_thickness=None,
+        custom_colors=None,
+        frame_fill_enabled=None,
+        frame_fill_opacity=None,
+        arrow_style=None,
+    ):
+        """Updates how Creator / comment arrows and square highlights are rendered."""
+        changed = False
+        if palette is not None:
+            p = str(palette) if (str(palette) in DRAWING_PALETTES or str(palette) == "custom") else "modern"
+            if p != self.drawing_palette:
+                self.drawing_palette = p
+                changed = True
+        if custom_colors is not None and isinstance(custom_colors, dict):
+            merged = dict(DRAWING_PALETTES["modern"])
+            for k, v in custom_colors.items():
+                if k in merged and QColor(str(v)).isValid():
+                    merged[k] = QColor(str(v)).name().upper()
+            if merged != getattr(self, 'drawing_custom_colors', None):
+                self.drawing_custom_colors = merged
+                changed = True
+        if highlight_style is not None:
+            hs = str(highlight_style) if str(highlight_style) in ("circle", "fill", "frame") else "frame"
+            if hs != self.drawing_highlight_style:
+                self.drawing_highlight_style = hs
+                changed = True
+        if frame_fill_enabled is not None:
+            ffe = bool(frame_fill_enabled)
+            if ffe != getattr(self, 'drawing_frame_fill_enabled', False):
+                self.drawing_frame_fill_enabled = ffe
+                changed = True
+        if frame_fill_opacity is not None:
+            try:
+                ffo = max(0, min(100, int(frame_fill_opacity)))
+            except (TypeError, ValueError):
+                ffo = 15
+            if ffo != getattr(self, 'drawing_frame_fill_opacity', 15):
+                self.drawing_frame_fill_opacity = ffo
+                changed = True
+        if arrow_opacity is not None:
+            try:
+                ao = max(0, min(100, int(arrow_opacity)))
+            except (TypeError, ValueError):
+                ao = 100
+            if ao != self.drawing_arrow_opacity:
+                self.drawing_arrow_opacity = ao
+                changed = True
+        if highlight_opacity is not None:
+            try:
+                ho = max(0, min(100, int(highlight_opacity)))
+            except (TypeError, ValueError):
+                ho = 100
+            if ho != self.drawing_highlight_opacity:
+                self.drawing_highlight_opacity = ho
+                changed = True
+        if arrow_thickness is not None:
+            at = normalize_drawing_thickness_slider(arrow_thickness)
+            if at != self.drawing_arrow_thickness:
+                self.drawing_arrow_thickness = at
+                changed = True
+        if arrow_style is not None:
+            ast = str(arrow_style) if str(arrow_style) in ARROW_STYLE_CHOICES else "lichess"
+            if ast != getattr(self, 'drawing_arrow_style', 'lichess'):
+                self.drawing_arrow_style = ast
+                changed = True
+        if changed:
+            self._invalidate_snapshot()
+            self._needs_full_board_paint = True
+            self.update()
+
+    def set_solution_arrow_style(self, color=None, opacity=None, outline=None, thickness=None, style=None):
+        """Updates the customizable move-hint arrow style (color, opacity 0-100, white outline, thickness 0-100, shape style)."""
+        changed = False
+        if color is not None:
+            parsed = color if isinstance(color, QColor) else QColor(str(color))
+            if not parsed.isValid():
+                parsed = QColor("#81CDFF")
+            if parsed.rgb() != self.solution_arrow_color.rgb():
+                self.solution_arrow_color = QColor(parsed.red(), parsed.green(), parsed.blue())
+                changed = True
+        if opacity is not None:
+            try:
+                clamped = max(0, min(100, int(opacity)))
+            except (TypeError, ValueError):
+                clamped = 90
+            if clamped != self.solution_arrow_opacity:
+                self.solution_arrow_opacity = clamped
+                changed = True
+        if outline is not None:
+            outline_bool = bool(outline)
+            if outline_bool != self.solution_arrow_outline:
+                self.solution_arrow_outline = outline_bool
+                changed = True
+        if thickness is not None:
+            thk = normalize_drawing_thickness_slider(thickness)
+            if thk != getattr(self, 'solution_arrow_thickness', 50):
+                self.solution_arrow_thickness = thk
+                changed = True
+        if style is not None:
+            st = str(style) if str(style) in ARROW_STYLE_CHOICES else "lichess"
+            if st != getattr(self, 'solution_arrow_style', 'lichess'):
+                self.solution_arrow_style = st
+                changed = True
+        if changed:
+            self._invalidate_snapshot()
+            self._needs_full_board_paint = True
+            self.update()
+
+    def _draw_solution_arrow(self, painter, start, end, square_size):
+        """Draws the customizable move-to-play arrow (color, opacity, thickness, shape style, optional white outline)."""
+        if self.solution_arrow_opacity <= 0:
+            return
         f1, r1 = chess.square_file(start), chess.square_rank(start)
         f2, r2 = chess.square_file(end), chess.square_rank(end)
         if self.flipped:
@@ -1071,54 +1665,34 @@ class ChessBoardWidget(QWidget):
         x1, y1 = (c1 + 0.5) * square_size, (r1 + 0.5) * square_size
         x2, y2 = (c2 + 0.5) * square_size, (r2 + 0.5) * square_size
 
-        dx, dy = x2 - x1, y2 - y1
-        length = math.sqrt(dx * dx + dy * dy)
-        if length <= 0:
+        t_scale = drawing_thickness_to_scale(getattr(self, 'solution_arrow_thickness', 50))
+        st = getattr(self, 'solution_arrow_style', 'lichess')
+        alpha = int(round(255 * (self.solution_arrow_opacity / 100.0)))
+        base = self.solution_arrow_color
+        fill_col = QColor(base.red(), base.green(), base.blue(), alpha)
+        paint_styled_arrow(
+            painter, x1, y1, x2, y2, fill_col, square_size,
+            thickness_scale=t_scale, style=st, white_outline=bool(self.solution_arrow_outline),
+        )
+
+    def _paint_solution_ghost_piece(self, painter, square_size):
+        """Draws a translucent ghost preview of the piece to move on its destination square."""
+        info = self._get_solution_move_info()
+        if not info:
             return
+        from_sq, to_sq, promotion = info
+        piece = self.board.piece_at(from_sq)
+        if piece is None:
+            return
+        ghost_piece = chess.Piece(promotion, piece.color) if promotion else piece
+        f, r = chess.square_file(to_sq), chess.square_rank(to_sq)
+        col = 7 - f if self.flipped else f
+        row = r if self.flipped else 7 - r
 
-        angle = math.atan2(dy, dx)
-        ux, uy = math.cos(angle), math.sin(angle)
-        px, py = -math.sin(angle), math.cos(angle)
-
-        # Offsets & proportions for a sleek, unified arrow geometry
-        start_offset = min(square_size * 0.18, length * 0.2)
-        tip_offset = min(square_size * 0.1, length * 0.1)
-
-        sx = x1 + ux * start_offset
-        sy = y1 + uy * start_offset
-
-        tx = x2 - ux * tip_offset
-        ty = y2 - uy * tip_offset
-
-        eff_len = math.sqrt((tx - sx) ** 2 + (ty - sy) ** 2)
-
-        head_len = min(square_size * 0.38, eff_len * 0.45)
-        head_width = square_size * 0.36
-        shaft_start_width = square_size * 0.11
-        shaft_end_width = square_size * 0.15
-
-        hb_x = tx - ux * head_len
-        hb_y = ty - uy * head_len
-
-        # Single 7-point polygon to prevent double alpha-blending and overlapping lines
-        p1 = QPointF(sx + px * (shaft_start_width / 2), sy + py * (shaft_start_width / 2))
-        p2 = QPointF(hb_x + px * (shaft_end_width / 2), hb_y + py * (shaft_end_width / 2))
-        p3 = QPointF(hb_x + px * (head_width / 2), hb_y + py * (head_width / 2))
-        p4 = QPointF(tx, ty)
-        p5 = QPointF(hb_x - px * (head_width / 2), hb_y - py * (head_width / 2))
-        p6 = QPointF(hb_x - px * (shaft_end_width / 2), hb_y - py * (shaft_end_width / 2))
-        p7 = QPointF(sx - px * (shaft_start_width / 2), sy - py * (shaft_start_width / 2))
-
+        is_capture = self.board.piece_at(to_sq) is not None
         painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setBrush(color)
-
-        # Subtle crisp outline matching the arrow color with slightly higher opacity
-        outline_alpha = min(255, color.alpha() + 50)
-        outline_color = QColor(color.red(), color.green(), color.blue(), outline_alpha)
-        painter.setPen(QPen(outline_color, scale(1.2), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.MiterJoin))
-
-        painter.drawPolygon(QPolygonF([p1, p2, p3, p4, p5, p6, p7]))
+        painter.setOpacity(0.32 if is_capture else 0.46)
+        self.draw_piece(painter, ghost_piece, col, row, square_size)
         painter.restore()
 
     # ──────────────────────────────────────────────────────────────────────
@@ -1189,22 +1763,47 @@ class ChessBoardWidget(QWidget):
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pen = QPen(color, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        painter.setPen(pen)
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(QPointF(center_x, center_y), radius, radius)
+        style = getattr(self, 'drawing_highlight_style', 'frame')
+        if style == 'fill':
+            fill_col = QColor(color.red(), color.green(), color.blue(), max(15, int(round(color.alpha() * 0.55))))
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(fill_col)
+            painter.drawRect(QRectF(cd * square_size, rd * square_size, square_size, square_size))
+        elif style == 'frame':
+            pad = max(2.0, square_size * 0.05)
+            rect = QRectF(cd * square_size + pad, rd * square_size + pad, square_size - 2 * pad, square_size - 2 * pad)
+            fill_enabled = getattr(self, 'drawing_frame_fill_enabled', False)
+            fill_op = getattr(self, 'drawing_frame_fill_opacity', 15)
+            if fill_enabled and fill_op > 0:
+                inner_alpha = int(round(255 * (fill_op / 100.0)))
+                painter.setBrush(QColor(color.red(), color.green(), color.blue(), inner_alpha))
+            else:
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(color, max(2.5, square_size * 0.065), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            painter.drawRoundedRect(rect, square_size * 0.10, square_size * 0.10)
+        else:
+            pen = QPen(color, pen_width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawEllipse(QPointF(center_x, center_y), radius, radius)
         painter.restore()
 
     def _paint_circles(self, painter, square_size, include_live_preview=True):
-        """Draws circle highlights on marked squares."""
-        for sq, color in self.user_highlights.items():
-            self._draw_circle(painter, sq, color, square_size)
+        """Draws square highlights on marked squares using active drawing palette, style, and highlight opacity."""
+        hl_op = getattr(self, 'drawing_highlight_opacity', 100)
+        palette = getattr(self, 'drawing_palette', 'modern')
+        custom_cols = getattr(self, 'drawing_custom_colors', None)
+        if hl_op > 0:
+            for sq, color in self.user_highlights.items():
+                resolved = resolve_drawing_palette_color(color, palette, hl_op, custom_colors=custom_cols)
+                self._draw_circle(painter, sq, resolved, square_size)
 
-        # Live preview circle while holding right-click without drag
-        if (include_live_preview and self.is_drawing and self.drawing_start_sq is not None 
-                and self.drawing_current_sq == self.drawing_start_sq 
-                and self.drawing_highlight_color is not None):
-            self._draw_circle(painter, self.drawing_start_sq, self.drawing_highlight_color, square_size)
+            # Live preview highlight while holding right-click without drag
+            if (include_live_preview and self.is_drawing and self.drawing_start_sq is not None 
+                    and self.drawing_current_sq == self.drawing_start_sq 
+                    and self.drawing_highlight_color is not None):
+                resolved = resolve_drawing_palette_color(self.drawing_highlight_color, palette, hl_op, custom_colors=custom_cols)
+                self._draw_circle(painter, self.drawing_start_sq, resolved, square_size)
 
     def _paint_pieces(self, painter, square_size, skip_square=None, skip_squares=None):
         """Draws all pieces, optionally skipping one or more squares (e.g. animating piece origins)."""
@@ -1312,6 +1911,7 @@ class ChessBoardWidget(QWidget):
                 painter.drawRect(QRectF(cd * square_size, rd * square_size, square_size, square_size))
         self._paint_selected_square(painter, square_size)
         self._paint_pieces(painter, square_size, skip_square=skip_square, skip_squares=skip_squares)
+        self._paint_solution_ghost_piece(painter, square_size)
         self._paint_legal_move_dots(painter, square_size)
         self._paint_circles(painter, square_size, include_live_preview=False)
         self._paint_arrows(painter, square_size, include_live_preview=False)
@@ -1380,17 +1980,12 @@ class ChessBoardWidget(QWidget):
         painter.restore()
 
     def _paint_arrows(self, painter, square_size, include_live_preview=True):
-        """Draws all arrows (hint, solution, explorer, user)."""
+        """Draws all arrows (hint, explorer, user, then high-contrast solution arrow on top)."""
         if self.hint_arrow:
             if isinstance(self.hint_arrow, chess.Move):
                 self._draw_arrow(painter, self.hint_arrow.from_square, self.hint_arrow.to_square, QColor(20, 60, 150, 120), square_size)
             elif isinstance(self.hint_arrow, (tuple, list)) and len(self.hint_arrow) >= 2:
                 self._draw_arrow(painter, self.hint_arrow[0], self.hint_arrow[1], QColor(20, 60, 150, 120), square_size)
-        if self.solution_arrow:
-            if isinstance(self.solution_arrow, chess.Move):
-                self._draw_arrow(painter, self.solution_arrow.from_square, self.solution_arrow.to_square, QColor(20, 60, 150, 120), square_size)
-            elif isinstance(self.solution_arrow, (tuple, list)) and len(self.solution_arrow) >= 2:
-                self._draw_arrow(painter, self.solution_arrow[0], self.solution_arrow[1], QColor(20, 60, 150, 120), square_size)
         for item in self.explorer_arrows:
             if isinstance(item, (tuple, list)):
                 if len(item) == 2:
@@ -1405,26 +2000,48 @@ class ChessBoardWidget(QWidget):
                     c = item[2] if isinstance(item[2], QColor) else QColor(59, 130, 246, 180)
                     self._draw_arrow(painter, f_sq, t_sq, c, square_size)
 
-        # 4. User-drawn arrows (ChessBase style)
-        for (from_sq, to_sq), color in self.user_arrows.items():
-            self._draw_arrow(painter, from_sq, to_sq, color, square_size)
+        # 4. User-drawn / Creator arrows (with active palette, style, opacity & non-linear thickness)
+        arr_op = getattr(self, 'drawing_arrow_opacity', 100)
+        palette = getattr(self, 'drawing_palette', 'modern')
+        custom_cols = getattr(self, 'drawing_custom_colors', None)
+        t_scale = drawing_thickness_to_scale(getattr(self, 'drawing_arrow_thickness', 7))
+        d_style = getattr(self, 'drawing_arrow_style', 'lichess')
+        if arr_op > 0:
+            for (from_sq, to_sq), color in self.user_arrows.items():
+                resolved = resolve_drawing_palette_color(color, palette, arr_op, custom_colors=custom_cols)
+                self._draw_arrow(painter, from_sq, to_sq, resolved, square_size, thickness_scale=t_scale, style=d_style)
 
-        # 5. Live preview arrow while dragging
-        if (include_live_preview and self.is_drawing and self.drawing_start_sq is not None 
+        # 5. Required move-to-play arrow drawn ON TOP with high-contrast white halo
+        sol_info = self._get_solution_move_info()
+        if sol_info:
+            self._draw_solution_arrow(painter, sol_info[0], sol_info[1], square_size)
+
+        # 6. Live preview arrow while dragging
+        if (include_live_preview and arr_op > 0 and self.is_drawing and self.drawing_start_sq is not None 
                 and self.drawing_current_sq is not None 
                 and self.drawing_start_sq != self.drawing_current_sq 
                 and self.drawing_color is not None):
-            self._draw_arrow(painter, self.drawing_start_sq, self.drawing_current_sq, self.drawing_color, square_size)
+            resolved = resolve_drawing_palette_color(self.drawing_color, palette, arr_op, custom_colors=custom_cols)
+            self._draw_arrow(painter, self.drawing_start_sq, self.drawing_current_sq, resolved, square_size, thickness_scale=t_scale, style=d_style)
 
     def _paint_live_drawing_preview(self, painter, square_size):
-        """Draws only the active right-click preview circle or arrow over a cached snapshot."""
+        """Draws only the active right-click preview highlight or arrow over a cached snapshot."""
         if not self.is_drawing or self.drawing_start_sq is None or self.drawing_current_sq is None:
             return
+        palette = getattr(self, 'drawing_palette', 'modern')
+        custom_cols = getattr(self, 'drawing_custom_colors', None)
         if self.drawing_current_sq == self.drawing_start_sq:
-            if self.drawing_highlight_color is not None:
-                self._draw_circle(painter, self.drawing_start_sq, self.drawing_highlight_color, square_size)
+            hl_op = getattr(self, 'drawing_highlight_opacity', 100)
+            if self.drawing_highlight_color is not None and hl_op > 0:
+                resolved = resolve_drawing_palette_color(self.drawing_highlight_color, palette, hl_op, custom_colors=custom_cols)
+                self._draw_circle(painter, self.drawing_start_sq, resolved, square_size)
         elif self.drawing_color is not None:
-            self._draw_arrow(painter, self.drawing_start_sq, self.drawing_current_sq, self.drawing_color, square_size)
+            arr_op = getattr(self, 'drawing_arrow_opacity', 100)
+            if arr_op > 0:
+                t_scale = drawing_thickness_to_scale(getattr(self, 'drawing_arrow_thickness', 7))
+                d_style = getattr(self, 'drawing_arrow_style', 'lichess')
+                resolved = resolve_drawing_palette_color(self.drawing_color, palette, arr_op, custom_colors=custom_cols)
+                self._draw_arrow(painter, self.drawing_start_sq, self.drawing_current_sq, resolved, square_size, thickness_scale=t_scale, style=d_style)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -1483,6 +2100,7 @@ class ChessBoardWidget(QWidget):
                 painter.translate(x_offset, y_offset)
                 self._paint_board_base(painter, square_size)
                 self._paint_pieces(painter, square_size, skip_square=skip_sq_fallback, skip_squares=skip_squares)
+                self._paint_solution_ghost_piece(painter, square_size)
                 self._paint_circles(painter, square_size)
                 self._paint_arrows(painter, square_size)
 
@@ -1504,6 +2122,9 @@ class ChessBoardWidget(QWidget):
                     r_lift = math.sin(rp * math.pi) if self.enable_piece_lift else 0.0
                     r_scale = 1.0 + (0.15 * r_lift)
                     self.draw_piece(painter, d['rook_piece'], r_col, r_row, square_size, scale_factor=r_scale)
+
+                if self._last_anim_dirty_rect is None or self._last_anim_dirty_rect.isEmpty():
+                    self._last_anim_dirty_rect = self._get_anim_dirty_rect()
 
         else:
             # Fast idle rendering: reuse cached 8x8 checkerboard pixmap instead of 64 rect fills
@@ -1529,6 +2150,7 @@ class ChessBoardWidget(QWidget):
             self._paint_selected_square(painter, square_size)
             self._paint_coordinates(painter, square_size)
             self._paint_pieces(painter, square_size, skip_square=None)
+            self._paint_solution_ghost_piece(painter, square_size)
             self._paint_legal_move_dots(painter, square_size)
             self._paint_circles(painter, square_size)
             self._paint_arrows(painter, square_size)
@@ -1540,6 +2162,10 @@ class ChessBoardWidget(QWidget):
             key = PIECE_KEY_MAP.get((self.dragging_piece.piece_type, self.dragging_piece.color))
             if key and key in self.piece_pixmaps: 
                 painter.drawPixmap(QPointF(mx, my), self.piece_pixmaps[key])
+
+        if getattr(self, 'corner_resize_enabled', False):
+            painter.resetTransform()
+            self._paint_corner_resize_grip(painter)
 
         if self.debug_anim:
             painter.resetTransform()
@@ -1811,12 +2437,16 @@ class ChessBoardWidget(QWidget):
         self.precise_anim_timer.stop()
         self.move_anim.stop()
         self.precise_anim_timer.start(self.timer_interval)
+        pending_prev_rect = getattr(self, '_pending_prev_anim_dirty_rect', None)
+        self._pending_prev_anim_dirty_rect = None
         if (
             not self.debug_anim
             and not getattr(self, '_needs_full_board_paint', True)
             and getattr(self, '_last_painted_flipped', None) == self.flipped
         ):
             start_rect = QRect(self._last_anim_dirty_rect) if self._last_anim_dirty_rect else QRect()
+            if pending_prev_rect is not None and not pending_prev_rect.isEmpty():
+                start_rect = start_rect.united(pending_prev_rect)
             for sq in (from_square, king_to_sq):
                 start_rect = start_rect.united(self._square_widget_rect(sq))
             if rook_data:
@@ -1847,6 +2477,7 @@ class ChessBoardWidget(QWidget):
             self.move_anim.stop()
             self.is_animating = False
             self.animating_piece_data = None
+            self._pending_prev_anim_dirty_rect = None
             self._invalidate_snapshot()
             if getattr(self, '_gc_disabled_for_anim', False):
                 gc.enable()
@@ -1954,9 +2585,21 @@ class ChessBoardWidget(QWidget):
             )
 
         d = self.animating_piece_data
-        self.is_animating = False
         move = d['move']
         is_cap = self.board.is_capture(move)
+        is_ep = self.board.is_en_passant(move)
+
+        # Preserve last painted rect + special-move squares so a chained slide erases any mid-flight pixels
+        prev_dirty = QRect(self._last_anim_dirty_rect) if (self._last_anim_dirty_rect and not self._last_anim_dirty_rect.isEmpty()) else QRect()
+        if 'rook_from_square' in d:
+            prev_dirty = prev_dirty.united(self._square_widget_rect(d['rook_from_square']))
+            prev_dirty = prev_dirty.united(self._square_widget_rect(d['rook_to_square']))
+        if is_ep:
+            ep_cap_sq = chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))
+            prev_dirty = prev_dirty.united(self._square_widget_rect(ep_cap_sq))
+        self._pending_prev_anim_dirty_rect = prev_dirty if not prev_dirty.isEmpty() else None
+
+        self.is_animating = False
         self.board.push(move)
         self.last_move = move
         self.last_move_was_capture = is_cap
@@ -1967,6 +2610,7 @@ class ChessBoardWidget(QWidget):
 
         # Restore Python cyclic GC only once the entire animation sequence is done
         if not self.is_animating:
+            self._pending_prev_anim_dirty_rect = None
             if getattr(self, '_gc_disabled_for_anim', False):
                 gc.enable()
                 self._gc_disabled_for_anim = False

@@ -15,6 +15,12 @@ from opening_fenix.core.utils import (
     initialize_repertoire_assets,
 )
 from opening_fenix.core.services.analysis_service import get_repertoire_analysis_status
+from opening_fenix.core.services.local_ui_cache import (
+    connect_sqlite_readonly,
+    get_local_ui_cache_section,
+    set_local_ui_cache_section,
+    invalidate_local_ui_cache,
+)
 from opening_fenix.core.services.profile_service import update_repertoire_name_globally
 from opening_fenix.core.logger import logger
 from opening_fenix.core.translation import tr_ui
@@ -125,6 +131,7 @@ def invalidate_repertoire_comment_languages_cache(repo_name: Optional[str] = Non
                 cache_dict.pop(k, None)
         else:
             cache_dict.clear()
+    invalidate_local_ui_cache(repo_name=repo_name)
 
 def clear_repertoire_comment_languages_meta(session: Optional[Session], repo_name: Optional[str] = None) -> None:
     """Clears persisted and in-memory cached comment languages and stats for a repertoire."""
@@ -276,18 +283,36 @@ def _compute_comment_language_data(conn) -> Tuple[List[str], Dict[str, Any]]:
         "by_level": by_level,
     }
 
-    try:
-        c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages', ?)", (json.dumps(sorted_langs),))
-        c.execute(
-            "INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_language_stats', ?)",
-            (json.dumps(stats, separators=(",", ":")),),
-        )
-        c.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('available_comment_languages_ver', ?)", (_COMMENT_LANGS_CACHE_VER,))
-        conn.commit()
-    except Exception:
-        pass
-
     return sorted_langs, stats
+
+
+def _load_local_comment_lang_cache(
+    abs_db_path: str,
+    sig: Tuple[int, int, int, int],
+) -> Optional[Tuple[List[str], Dict[str, Any]]]:
+    cached = get_local_ui_cache_section(abs_db_path, sig, "comment_langs")
+    if (
+        isinstance(cached, dict)
+        and cached.get("ver") == _COMMENT_LANGS_CACHE_VER
+        and isinstance(cached.get("langs"), list)
+        and isinstance(cached.get("stats"), dict)
+    ):
+        return list(cached["langs"]), cached["stats"]
+    return None
+
+
+def _save_local_comment_lang_cache(
+    abs_db_path: str,
+    sig: Tuple[int, int, int, int],
+    langs: List[str],
+    stats: Dict[str, Any],
+) -> None:
+    set_local_ui_cache_section(
+        abs_db_path,
+        sig,
+        "comment_langs",
+        {"ver": _COMMENT_LANGS_CACHE_VER, "langs": list(langs), "stats": stats},
+    )
 
 
 def _fetch_repertoire_comment_language_data_fast(repo_name: str) -> Tuple[List[str], Dict[str, Any]]:
@@ -309,31 +334,30 @@ def _fetch_repertoire_comment_language_data_fast(repo_name: str) -> Tuple[List[s
     ):
         return list(cached_langs[1]), cached_stats[1]
 
+    local_hit = _load_local_comment_lang_cache(abs_db_path, sig)
+    if local_hit is not None:
+        langs, stats = local_hit
+        _comment_languages_cache[cache_key] = (sig, list(langs))
+        _comment_language_stats_cache[cache_key] = (sig, stats)
+        return list(langs), stats
+
     res = None
     try:
-        conn = sqlite3.connect(abs_db_path, timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         try:
             res = _compute_comment_language_data(conn)
         finally:
             conn.close()
-    except Exception:
-        try:
-            import pathlib
-            uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
-            conn = sqlite3.connect(uri, uri=True, timeout=5)
-            try:
-                res = _compute_comment_language_data(conn)
-            finally:
-                conn.close()
-        except Exception as e:
-            logger.warning(f"Fast comment languages fetch failed for {repo_name}: {e}")
-            return [], _empty_comment_lang_stats()
+    except Exception as e:
+        logger.warning(f"Fast comment languages fetch failed for {repo_name}: {e}")
+        return [], _empty_comment_lang_stats()
 
     if res is not None:
         langs, stats = res
         post_sig = _get_db_file_sig(abs_db_path)
         _comment_languages_cache[cache_key] = (post_sig, list(langs))
         _comment_language_stats_cache[cache_key] = (post_sig, stats)
+        _save_local_comment_lang_cache(abs_db_path, post_sig, langs, stats)
         return list(langs), stats
     return [], _empty_comment_lang_stats()
 
@@ -421,26 +445,14 @@ def get_repertoire_meta_fast(repo_name: str, db_path: Optional[str] = None) -> D
 
     res = None
     try:
-        conn = sqlite3.connect(abs_db_path, timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         try:
             res = _query(conn)
         finally:
             conn.close()
-    except Exception:
-        pass
-
-    if res is None:
-        try:
-            import pathlib
-            uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
-            conn = sqlite3.connect(uri, uri=True, timeout=5)
-            try:
-                res = _query(conn)
-            finally:
-                conn.close()
-        except Exception as e:
-            logger.warning(f"Fast meta fetch failed for {repo_name}: {e}")
-            return {}
+    except Exception as e:
+        logger.warning(f"Fast meta fetch failed for {repo_name}: {e}")
+        return {}
 
     if res is not None:
         _meta_fast_cache[cache_key] = (_get_db_file_sig(abs_db_path), res)
@@ -473,6 +485,19 @@ def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]],
     if levels_hit and langs_hit and stats_hit:
         return cached_levels[1], list(cached_langs[1])
 
+    if not (langs_hit and stats_hit):
+        local_hit = _load_local_comment_lang_cache(abs_db_path, sig)
+        if local_hit is not None:
+            l_langs, l_stats = local_hit
+            _comment_languages_cache[cache_key] = (sig, list(l_langs))
+            _comment_language_stats_cache[cache_key] = (sig, l_stats)
+            cached_langs = (sig, list(l_langs))
+            cached_stats = (sig, l_stats)
+            langs_hit = True
+            stats_hit = True
+            if levels_hit:
+                return cached_levels[1], list(l_langs)
+
     if levels_hit and not (langs_hit and stats_hit):
         langs, _ = _fetch_repertoire_comment_language_data_fast(repo_name)
         return cached_levels[1], langs
@@ -488,22 +513,13 @@ def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]],
 
     levels, langs, stats = None, None, None
     try:
-        conn = sqlite3.connect(abs_db_path, timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         try:
             levels, langs, stats = _query_both(conn)
         finally:
             conn.close()
     except Exception:
-        try:
-            import pathlib
-            uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
-            conn = sqlite3.connect(uri, uri=True, timeout=5)
-            try:
-                levels, langs, stats = _query_both(conn)
-            finally:
-                conn.close()
-        except Exception:
-            pass
+        pass
 
     post_sig = _get_db_file_sig(abs_db_path)
     if levels is not None:
@@ -514,6 +530,7 @@ def get_repertoire_card_meta_fast(repo_name: str) -> tuple[List[Dict[str, Any]],
     if langs is not None and stats is not None:
         _comment_languages_cache[cache_key] = (post_sig, list(langs))
         _comment_language_stats_cache[cache_key] = (post_sig, stats)
+        _save_local_comment_lang_cache(abs_db_path, post_sig, langs, stats)
         langs = list(langs)
     else:
         langs, _ = _fetch_repertoire_comment_language_data_fast(repo_name)
@@ -548,23 +565,14 @@ def get_repertoire_levels_fast(repo_name: str) -> List[Dict[str, Any]]:
 
     rows = None
     try:
-        conn = sqlite3.connect(abs_db_path, timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         try:
             rows = _query(conn)
         finally:
             conn.close()
-    except Exception:
-        try:
-            import pathlib
-            uri = f"{pathlib.Path(abs_db_path).as_uri()}?immutable=1"
-            conn = sqlite3.connect(uri, uri=True, timeout=5)
-            try:
-                rows = _query(conn)
-            finally:
-                conn.close()
-        except Exception as e:
-            logger.warning(f"Fast level fetch failed for {repo_name}: {e}")
-            return []
+    except Exception as e:
+        logger.warning(f"Fast level fetch failed for {repo_name}: {e}")
+        return []
 
     if rows is not None:
         _levels_cache[cache_key] = (_get_db_file_sig(abs_db_path), rows)
@@ -585,7 +593,7 @@ def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], Lis
         return None, []
     conn = None
     try:
-        conn = sqlite3.connect(os.path.abspath(db_path), timeout=5)
+        conn = connect_sqlite_readonly(os.path.abspath(db_path), timeout=5)
         cur = conn.cursor()
         cur.execute("SELECT key, value FROM metadata WHERE key IN ('lichess_elo', 'lichess_elos')")
         meta = dict(cur.fetchall())
@@ -620,21 +628,31 @@ def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], Lis
 
 
 def get_repertoire_coverage_fast(repo_name: str) -> float:
-    """Computes Lichess coverage percentage via lightweight sqlite3 without SQLAlchemy engine init."""
+    """Computes Lichess coverage percentage via lightweight read-only sqlite3 without mutating the DB."""
     if not repo_name:
         return 0.0
     db_path = get_repertoire_db_path(repo_name)
     if not os.path.exists(db_path):
         return 0.0
+    abs_db_path = os.path.abspath(db_path)
+    sig = _get_db_file_sig(abs_db_path)
+    local_cov = get_local_ui_cache_section(abs_db_path, sig, "coverage")
+    if isinstance(local_cov, dict) and "pct" in local_cov:
+        try:
+            return min(100.0, float(local_cov["pct"]))
+        except (ValueError, TypeError):
+            pass
+
     conn = None
     try:
-        conn = sqlite3.connect(os.path.abspath(db_path), timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         cur = conn.cursor()
-        cur.execute("SELECT key, value FROM metadata WHERE key IN ('lichess_elo', 'cov_cache_count', 'cov_cache_ld', 'cov_cache_pct', 'cov_cache_elo')")
+        cur.execute("SELECT key, value FROM metadata WHERE key IN ('lichess_elo', 'cov_cache_count', 'cov_cache_ld', 'cov_cache_pct', 'cov_cache_elo', 'cov_cache_covered')")
         meta = dict(cur.fetchall())
         elo_cat = meta.get("lichess_elo", "N/A")
         total_pos = cur.execute("SELECT COUNT(id) FROM positions").fetchone()[0] or 0
         if total_pos == 0:
+            set_local_ui_cache_section(abs_db_path, sig, "coverage", {"total_pos": 0, "total_ld": 0, "elo": elo_cat, "pct": 0.0, "covered": 0})
             return 0.0
         total_ld = cur.execute("SELECT COUNT(id) FROM lichess_data WHERE elo_range = ?", (elo_cat,)).fetchone()[0] or 0
         if (
@@ -644,7 +662,13 @@ def get_repertoire_coverage_fast(repo_name: str) -> float:
             and meta.get("cov_cache_pct")
         ):
             try:
-                return min(100.0, float(meta["cov_cache_pct"]))
+                pct = min(100.0, float(meta["cov_cache_pct"]))
+                try:
+                    covered_val = int(meta.get("cov_cache_covered") or 0)
+                except (ValueError, TypeError):
+                    covered_val = 0
+                set_local_ui_cache_section(abs_db_path, sig, "coverage", {"total_pos": total_pos, "total_ld": total_ld, "elo": elo_cat, "pct": pct, "covered": covered_val})
+                return pct
             except (ValueError, TypeError):
                 pass
         covered_pos = cur.execute(
@@ -653,20 +677,12 @@ def get_repertoire_coverage_fast(repo_name: str) -> float:
             (elo_cat,),
         ).fetchone()[0] or 0
         pct = min(100.0, (covered_pos / total_pos * 100.0))
-        try:
-            cur.executemany(
-                "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)",
-                [
-                    ("cov_cache_count", str(total_pos)),
-                    ("cov_cache_ld", str(total_ld)),
-                    ("cov_cache_pct", str(pct)),
-                    ("cov_cache_elo", str(elo_cat)),
-                    ("cov_cache_covered", str(covered_pos)),
-                ],
-            )
-            conn.commit()
-        except Exception:
-            pass
+        set_local_ui_cache_section(
+            abs_db_path,
+            sig,
+            "coverage",
+            {"total_pos": total_pos, "total_ld": total_ld, "elo": elo_cat, "pct": pct, "covered": covered_pos},
+        )
         return pct
     except Exception:
         return 0.0
@@ -728,7 +744,22 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
     cached_elo = get_meta(session, "cov_cache_elo", "")
     cached_covered = get_meta(session, "cov_cache_covered", "")
     
-    if (str(total_pos) == str(cached_count) and 
+    db_path_for_cache = get_repertoire_db_path(repo_name) if repo_name else ""
+    abs_db_for_cache = os.path.abspath(db_path_for_cache) if db_path_for_cache and os.path.exists(db_path_for_cache) else ""
+    sig_for_cache = _get_db_file_sig(abs_db_for_cache) if abs_db_for_cache else (0, 0, 0, 0)
+    local_cov = get_local_ui_cache_section(abs_db_for_cache, sig_for_cache, "coverage") if abs_db_for_cache else None
+
+    if (
+        isinstance(local_cov, dict)
+        and local_cov.get("total_pos") == total_pos
+        and local_cov.get("total_ld") == total_ld
+        and local_cov.get("elo") == elo_cat
+        and "pct" in local_cov
+        and "covered" in local_cov
+    ):
+        coverage_pct = float(local_cov["pct"])
+        covered_pos = int(local_cov["covered"])
+    elif (str(total_pos) == str(cached_count) and 
         str(total_ld) == str(cached_ld) and 
         cached_elo == elo_cat and 
         cached_pct and 
@@ -738,6 +769,13 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
             covered_pos = int(cached_covered)
         except (ValueError, TypeError):
             covered_pos = 0
+        if abs_db_for_cache:
+            set_local_ui_cache_section(
+                abs_db_for_cache,
+                sig_for_cache,
+                "coverage",
+                {"total_pos": total_pos, "total_ld": total_ld, "elo": elo_cat, "pct": coverage_pct, "covered": covered_pos},
+            )
     else:
         covered_pos = session.query(func.count(func.distinct(Position.id)))\
             .join(LichessData, Position.fen == LichessData.fen)\
@@ -746,13 +784,14 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
         coverage_pct = (covered_pos / total_pos * 100) if total_pos > 0 else 0
         coverage_pct = min(100.0, coverage_pct) # Hard cap at 100%
         
-        # Save to cache
-        set_meta(session, "cov_cache_count", total_pos)
-        set_meta(session, "cov_cache_ld", total_ld)
-        set_meta(session, "cov_cache_pct", coverage_pct)
-        set_meta(session, "cov_cache_elo", elo_cat)
-        set_meta(session, "cov_cache_covered", covered_pos)
-        session.commit()
+        # Persist only in local UI cache so read-only inspection never mutates synced repertoire DBs
+        if abs_db_for_cache:
+            set_local_ui_cache_section(
+                abs_db_for_cache,
+                sig_for_cache,
+                "coverage",
+                {"total_pos": total_pos, "total_ld": total_ld, "elo": elo_cat, "pct": coverage_pct, "covered": covered_pos},
+            )
     
     # Per-Elo coverage (only computed for multi-Elo courses)
     from opening_fenix.core.utils import parse_elo_list

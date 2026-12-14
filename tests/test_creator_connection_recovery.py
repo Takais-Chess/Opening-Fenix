@@ -155,6 +155,7 @@ def _make_minimal_main_window_for_creator_close(monkeypatch, active_repo="TestRe
     mw._preload_lock = threading.Lock()
     mw._checked_integrity_repos = {"TestRepo"}
     mw._filter_popover = None
+    mw._last_variation_end_move_id = None
 
     mw._cancel_auto_continue = MagicMock()
     mw._flush_pending_stats = MagicMock()

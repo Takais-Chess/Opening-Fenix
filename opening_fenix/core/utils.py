@@ -1833,8 +1833,10 @@ def get_lang_display_label(code: str) -> str:
 
 def translate_chess_comment(comment_text: str, src_lang: str = "en", tgt_lang: str = "de", timeout: float = 6.0, raise_on_error: bool = False) -> str:
     """
-    Translates a chess position comment using Google Translate while safely preserving
-    ChessBase diagram tags ([%csl ...], [%cal ...]) and evaluation symbols (+-, =, etc.).
+    Translates a chess position comment using Google Translate enhanced with chess-aware
+    move masking, SAN conversion (EN <-> DE), curated chess terminology glossary, and
+    lightweight grammar/punctuation cleanup while safely preserving ChessBase diagram tags
+    ([%csl ...], [%cal ...]) and evaluation symbols (+-, =, etc.).
     Returns translated text string. If offline or error occurs, returns cleaned original text
     (or raises if raise_on_error=True).
     """
@@ -1842,10 +1844,8 @@ def translate_chess_comment(comment_text: str, src_lang: str = "en", tgt_lang: s
         return ""
 
     import re
-    import urllib.request
-    import urllib.parse
-    import json
     from opening_fenix.core.logger import logger
+    from opening_fenix.core.services.chess_translator import translate_chess_verbal_text
 
     # 1. Extract ChessBase tags
     tags = re.findall(r'(\[%c[s|a]l [^\]]+\])', comment_text)
@@ -1864,34 +1864,15 @@ def translate_chess_comment(comment_text: str, src_lang: str = "en", tgt_lang: s
         if eval_sym: res_parts.append(eval_sym)
         return "\n".join(res_parts) if eval_sym else tags_part
 
-    # 4. Call Google Translate
-    translated_verbal = verbal_text
+    # 4. Run chess-aware translation pipeline
     try:
-        q = urllib.parse.quote(verbal_text)
-        src = src_lang.lower().strip() if src_lang else "auto"
-        tgt = tgt_lang.lower().strip() if tgt_lang else "de"
-        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl={src}&tl={tgt}&dt=t&q={q}"
-        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-        with safe_urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode('utf-8'))
-            if data and data[0]:
-                chunks = [chunk[0] for chunk in data[0] if chunk and chunk[0]]
-                if chunks:
-                    translated_verbal = ''.join(chunks).strip()
-
-        # If translation returned exact original verbal text and src was not auto, try sl=auto as intelligent fallback
-        if src != "auto" and translated_verbal == verbal_text:
-            url_auto = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={tgt}&dt=t&q={q}"
-            req_auto = urllib.request.Request(url_auto, headers={'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'})
-            try:
-                with safe_urlopen(req_auto, timeout=timeout) as resp_auto:
-                    data_auto = json.loads(resp_auto.read().decode('utf-8'))
-                    if data_auto and data_auto[0]:
-                        chunks_auto = [chunk[0] for chunk in data_auto[0] if chunk and chunk[0]]
-                        if chunks_auto:
-                            translated_verbal = ''.join(chunks_auto).strip()
-            except Exception:
-                pass
+        translated_verbal = translate_chess_verbal_text(
+            verbal_text,
+            src_lang=src_lang,
+            tgt_lang=tgt_lang,
+            timeout=timeout,
+            convert_san=True,
+        )
     except Exception as e:
         logger.warning(f"Google translate request failed: {e}")
         if raise_on_error:

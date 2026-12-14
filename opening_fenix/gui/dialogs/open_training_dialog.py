@@ -22,7 +22,7 @@ def fetch_variation_structure_for_repo(repo_name: str, lang: Optional[str] = Non
     db_path = get_repertoire_db_path(repo_name)
     if not os.path.exists(db_path):
         return {}
-    db_manager = DatabaseManager(db_path)
+    db_manager = DatabaseManager(db_path, read_only=True)
     session = db_manager.get_session()
     try:
         nav = TreeNavigationService(session)

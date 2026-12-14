@@ -14,13 +14,6 @@ Analyze your own recent Lichess games against your active repertoire. The system
 3. Automatically recommend whether the opponent's sideline is common enough that you should add it to your repertoire.
 *(Note: Extends feature #20)*
 
-### ♟️ 27. High-Quality Chess-Aware Comment Re-Translation
-**Concept:**
-Re-translate all course comments marked with `(translated)` or `(übersetzt)` using a move-masked chess translation pipeline:
-1. **Move Masking**: Protect move notation (`1... e5`, `Nf3`, `6.Re1`, `Qd5`, `f6-knight`) with regex placeholders so chess symbols are never mangled.
-2. **Chess Terminology Mapping**: Enforce proper chess terms (*Knight* -> *Springer*, *Bishop* -> *Läufer*, *Rook* -> *Turm*, *Pawn* -> *Bauer*, *Pin* -> *Fesselung*, *Fork* -> *Gabel*, *Castling* -> *Rochade*).
-3. **Targeted Replacement**: Query only position comments where `comment` contains `(translated)` or `(übersetzt)` to replace automated machine translations with high-context, natural chess annotations.
-
 ### 🔍 29. Overthink how to add moves based from the search mode
 **Concept:**
 Re-evaluate and streamline how users add moves based on the search feature of finding unanalyzed popular moves ("Such Modus"):
@@ -45,6 +38,13 @@ Use a human-move prediction model (e.g., **Maia-2** via `onnxruntime` or **Maia-
 2. **Creator / Course Baking vs. Local**: Evaluate whether to run only in Creator (baking `MovePriority` into exported courses) to avoid bloating the end-user installer, or ship a lightweight ONNX model with local SQLite caching.
 3. **Elo Suitability**: Most impactful for `low` and `mid` Elos (`400`–`1800`) where Lichess data thins out early; less relevant for `masters`.
 
+### ⌨️ 32. Customizable Keybindings & Input Shortcuts Settings Menu
+**Concept:**
+Add a dedicated **Keybindings / Shortcuts** page in the Unified Settings Dialog so users can customize keyboard and mouse-modifier shortcuts across Trainer and Creator:
+1. **Board Drawing Modifiers**: Remap the modifier keys for drawing green, red, yellow, blue, and orange arrows/square highlights (backed by `get_drawing_keybindings()` in `board_widget.py` so the shortcut hints in the Appearance drawings preview update dynamically).
+2. **Navigation & Training Shortcuts**: Customize keys for stepping through moves, flipping the board, showing solutions, starting/restarting lines, and toggling engine analysis.
+3. **Conflict Detection & Reset**: Warn on duplicate bindings and provide a 1-click reset to Opening Fenix / ChessBase defaults.
+
 
 
 
@@ -56,22 +56,11 @@ Use a human-move prediction model (e.g., **Maia-2** via `onnxruntime` or **Maia-
 - Dedicated module independent of opening repertoires for solving puzzles and practice scenarios (e.g., *"Lucena Position"*, *"Mate in 3"*).
 - Isolated FEN database with tags for tactics (Pins, Forks, Endgames).
 
-### 11. CI/CD Integration & High Test Coverage (80%+)
-- GitHub Actions pipeline to run `pytest` on Windows runners for every pull request.
-- Granular tests for Creator sub-tabs (Analysis, Hole Finder) and screenshot visual testing.
-
 ### 18. Built-in Example Repertoire(s)
 - Ship one or two high-quality example repertoires (e.g., *"The Italian Game - Core Lines"*) for new users to start training immediately.
 
 ### 20. Repertoire Game Analysis (Lichess API)
 - Fetch recent games via Lichess API by username, filter by time control (Blitz/Rapid), and generate deviation reports.
-
-### 21. Repertoire Schema Versioning
-- Replace legacy `PRAGMA table_info` checks with a dedicated `SchemaVersion` database table for robust migrations.
-
-### 22. Database Cleanup & Optimization
-- Purge deprecated database columns (`Position.good_moves`, `Position.popularity`) identified during the v2.4.0 audit.
-- Custom `DatabaseCorruptionError` handling.
 
 ---
 
@@ -94,6 +83,7 @@ Use a human-move prediction model (e.g., **Maia-2** via `onnxruntime` or **Maia-
 | **26** | **Multilingual Repertoire Comments** | 2026-07-27 |
 | **28** | **Custom Storage Directory & Cloud Sync (Google Drive / Multi-PC)** | 2026-08-19 |
 | **25** | **Lichess Game Blocking (Fair Play Lockout for Creator)** | 2026-09-03 |
+| **27** | **High-Quality Chess-Aware Comment Translator & Glossary** | 2026-12-14 |
 
 ---
 *Roadmap updated for Opening Fenix V2.*

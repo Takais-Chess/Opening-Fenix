@@ -572,4 +572,385 @@ def test_creator_down_arrow_starts_on_second_candidate_move(creator_window, qapp
     assert win.tree_widget.currentItem() is it3
 
 
+def _send_arrow_key(win, qapp, key):
+    """Send a real KeyPress event to the currently focused widget in `win`."""
+    target = win.focusWidget() or win
+    ev = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier)
+    QApplication.sendEvent(target, ev)
+    qapp.processEvents()
+    return ev
+
+
+def _move_stack_ucis(win):
+    return [m.uci() for m in win.board_widget.board.move_stack]
+
+
+def test_window_arrow_key_filter_attach_is_idempotent(qapp):
+    """WindowArrowKeyFilter.attach() can be called repeatedly and after detach() without double-firing."""
+    from PyQt6.QtWidgets import QPushButton, QVBoxLayout
+    from opening_fenix.gui.widgets.common import WindowArrowKeyFilter
+
+    win = QWidget()
+    layout = QVBoxLayout(win)
+    btn = QPushButton("FocusMe")
+    layout.addWidget(btn)
+    win.show()
+    qapp.processEvents()
+
+    hits = []
+    flt = WindowArrowKeyFilter(win, lambda _obj, ev: hits.append(ev.key()) or True)
+
+    try:
+        btn.setFocus()
+        qapp.processEvents()
+
+        # Calling attach() repeatedly while already active must NOT duplicate handlers
+        flt.attach()
+        flt.attach()
+        _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert hits == [Qt.Key.Key_Right]
+
+        # detach() stops interception
+        flt.detach()
+        assert flt._active is False
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert hits == [Qt.Key.Key_Right]
+
+        # attach() after detach() cleanly restores single-fire interception
+        flt.attach()
+        assert flt._active is True
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert hits == [Qt.Key.Key_Right, Qt.Key.Key_Left]
+    finally:
+        flt.detach()
+        win.close()
+        win.deleteLater()
+
+
+def _seed_moves(win, lines):
+    """Add UCI move sequences (each a list of UCI strings from startpos) to win.backend and reset to startpos."""
+    import chess
+
+    for seq in lines:
+        board = chess.Board()
+        for uci in seq:
+            from_fen = board.fen()
+            move = chess.Move.from_uci(uci)
+            san = board.san(move)
+            win.backend.add_move(from_fen, uci, san)
+            board.push(move)
+    win.set_board_to_fen(chess.STARTING_FEN)
+
+
+def test_creator_arrow_keys_work_after_close_and_reopen(creator_window, qapp, monkeypatch):
+    """Regression test: closing and reopening CreatorWindow must keep arrow navigation working."""
+    import chess
+
+    win = creator_window
+    monkeypatch.setattr(win, "play_sound", lambda *args, **kwargs: None)
+    _seed_moves(win, [["e2e4", "e7e5"]])
+    win.resize(1200, 800)
+    win.show()
+    qapp.processEvents()
+
+    # Initial open: Right plays e4, Left goes back
+    win.board_widget.setFocus()
+    qapp.processEvents()
+    assert win._arrow_key_filter._active is True
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4"]
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+
+    # Repeat two close -> reopen cycles (simulating MainWindow reusing CreatorWindow)
+    for _cycle in range(2):
+        win.close()
+        qapp.processEvents()
+        assert win._arrow_key_filter._active is False
+        assert getattr(win, "_is_closing", False) is True
+
+        # Reopen and reload repertoire as MainWindow.open_creator_at_current_position does
+        win.load_repertoire("TestRepo", win.training_manager, win.is_test)
+        win.set_board_to_fen(chess.STARTING_FEN)
+        win.show()
+        win.raise_()
+        win.activateWindow()
+        qapp.processEvents()
+
+        assert win._arrow_key_filter._active is True
+        assert getattr(win, "_is_closing", True) is False
+
+        # Must advance by exactly 1 move per Key_Right (no dead filter, no double-trigger)
+        _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(win) == ["e2e4"]
+
+        _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(win) == ["e2e4", "e7e5"]
+
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(win) == ["e2e4"]
+
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(win) == []
+
+
+def test_main_window_reopen_creator_preserves_arrow_navigation(qapp, mock_user_dir, monkeypatch):
+    """Opening Creator from MainWindow, closing it, and reopening it preserves arrow-key navigation."""
+    import chess
+    from opening_fenix.creator.creator_window import CreatorBackend
+    from opening_fenix.gui.main_window import MainWindow
+
+    monkeypatch.setattr("opening_fenix.gui.main_window.MainWindow.play_sound", lambda *args, **kwargs: None)
+    monkeypatch.setattr("opening_fenix.creator.creator_window.CreatorWindow.play_sound", lambda *args, **kwargs: None)
+
+    # Create a regular (non-test) repertoire with 1. e4 e5, matching production layout
+    repo_name = "ReopenNavRepo"
+    backend = CreatorBackend(is_test=False)
+    backend.load_repertoire(repo_name)
+    b = chess.Board()
+    backend.add_move(b.fen(), "e2e4", "e4")
+    b.push_uci("e2e4")
+    backend.add_move(b.fen(), "e7e5", "e5")
+    backend.close()
+
+    main_win = MainWindow(profile_name="TestUser")
+    main_win.repertoire_manager.set_active_repertoire(repo_name, is_test=False)
+    main_win.show()
+    qapp.processEvents()
+
+    try:
+        # 1st open via MainWindow
+        main_win.open_creator_at_current_position()
+        qapp.processEvents()
+        cw = main_win.creator_window
+        assert cw is not None
+        assert cw._arrow_key_filter._active is True
+
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(cw) == ["e2e4"]
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(cw) == []
+
+        # Close Creator
+        cw.close()
+        qapp.processEvents()
+        assert cw._arrow_key_filter._active is False
+
+        # 2nd open via MainWindow (reuses same CreatorWindow instance)
+        main_win.open_creator_at_current_position()
+        qapp.processEvents()
+        assert main_win.creator_window is cw
+        assert cw._arrow_key_filter._active is True
+        assert getattr(cw, "_is_closing", True) is False
+
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(cw) == ["e2e4"]
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(cw) == ["e2e4", "e7e5"]
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(cw) == ["e2e4"]
+        _send_arrow_key(cw, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(cw) == []
+    finally:
+        if main_win.creator_window is not None:
+            main_win.creator_window.close()
+        main_win.close()
+        qapp.processEvents()
+
+
+def test_creator_real_board_forward_back_and_boundary_noops(creator_window, qapp, monkeypatch):
+    """End-to-end Right/Left arrow navigation walks a multi-ply line and handles start/leaf boundaries safely."""
+    win = creator_window
+    monkeypatch.setattr(win, "play_sound", lambda *args, **kwargs: None)
+    _seed_moves(win, [["e2e4", "e7e5", "g1f3"]])
+    win.resize(1200, 800)
+    win.show()
+    win.board_widget.setFocus()
+    qapp.processEvents()
+
+    # Left at starting position is a safe no-op
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+
+    # Step forward through the entire 3-ply line
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4"]
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4", "e7e5"]
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4", "e7e5", "g1f3"]
+
+    # Right at leaf position (no candidate moves) is a safe no-op
+    assert win.tree_widget.topLevelItemCount() == 0
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4", "e7e5", "g1f3"]
+
+    # Step back ply-by-ply and verify the undone move is re-selected in tree_widget
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == ["e2e4", "e7e5"]
+    cur = win.tree_widget.currentItem()
+    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "g1f3"
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == ["e2e4"]
+    cur = win.tree_widget.currentItem()
+    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "e7e5"
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+    cur = win.tree_widget.currentItem()
+    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "e2e4"
+
+    # Another Left at starting position remains a safe no-op
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+
+
+def test_creator_branching_navigation_with_up_down_left_right(creator_window, qapp, monkeypatch):
+    """Up/Down selects among sibling candidate moves and Right enters the selected branch."""
+    win = creator_window
+    monkeypatch.setattr(win, "play_sound", lambda *args, **kwargs: None)
+    _seed_moves(win, [["e2e4", "e7e5"], ["d2d4", "d7d5"], ["c2c4"]])
+    win.resize(1200, 800)
+    win.show()
+    win.tree_widget.clearSelection()
+    win.tree_widget.setCurrentItem(None)
+    win.board_widget.setFocus()
+    qapp.processEvents()
+
+    assert win.tree_widget.topLevelItemCount() == 3
+    ucis_in_order = [
+        win.tree_widget.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole)
+        for i in range(3)
+    ]
+    first_uci, second_uci, third_uci = ucis_in_order
+
+    # Down with no selection picks 2nd move; Right enters 2nd move
+    _send_arrow_key(win, qapp, Qt.Key.Key_Down)
+    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == second_uci
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == [second_uci]
+
+    # Left returns to root with 2nd move re-selected
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == second_uci
+
+    # Up moves selection back to 1st move; Right enters 1st move
+    _send_arrow_key(win, qapp, Qt.Key.Key_Up)
+    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == first_uci
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == [first_uci]
+
+    # Left back to root, Down twice to 3rd move, Right enters 3rd move
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+    _send_arrow_key(win, qapp, Qt.Key.Key_Down)
+    _send_arrow_key(win, qapp, Qt.Key.Key_Down)
+    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == third_uci
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == [third_uci]
+
+
+def test_creator_arrow_navigation_survives_child_dialog_and_tab_switches(creator_window, qapp, monkeypatch):
+    """Arrow keys work inside child dialogs without moving Creator, and resume in Creator once closed."""
+    from PyQt6.QtWidgets import QDialog, QLineEdit, QVBoxLayout
+
+    win = creator_window
+    monkeypatch.setattr(win, "play_sound", lambda *args, **kwargs: None)
+    _seed_moves(win, [["e2e4", "e7e5"]])
+    win.resize(1200, 800)
+    win.show()
+    qapp.processEvents()
+
+    # Switch across tabs and verify Right/Left still navigate board
+    for idx in range(min(3, win.tabs.count())):
+        win.tabs.setCurrentIndex(idx)
+        win.tabs.tabBar().setFocus()
+        qapp.processEvents()
+
+        _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(win) == ["e2e4"]
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(win) == []
+
+    # Open a child QDialog owned by CreatorWindow
+    dlg = QDialog(win)
+    dlg_layout = QVBoxLayout(dlg)
+    dlg_edit = QLineEdit("chess")
+    dlg_layout.addWidget(dlg_edit)
+    dlg.show()
+    qapp.processEvents()
+
+    try:
+        dlg_edit.setCursorPosition(5)
+        dlg_edit.setFocus()
+        qapp.processEvents()
+
+        ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Left, Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(dlg_edit, ev)
+        qapp.processEvents()
+        assert dlg_edit.cursorPosition() == 4
+        assert _move_stack_ucis(win) == []
+    finally:
+        dlg.close()
+        dlg.deleteLater()
+        qapp.processEvents()
+
+    # After dialog closes, Creator arrow navigation resumes immediately
+    win.activateWindow()
+    win.board_widget.setFocus()
+    qapp.processEvents()
+
+    _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+    assert _move_stack_ucis(win) == ["e2e4"]
+    _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+    assert _move_stack_ucis(win) == []
+
+
+def test_creator_arrow_navigation_blocked_by_tour_overlay_and_restored_on_hide(creator_window, qapp, monkeypatch):
+    """A visible creator_tour overlay blocks arrow navigation; hiding it restores Right/Left navigation."""
+    win = creator_window
+    monkeypatch.setattr(win, "play_sound", lambda *args, **kwargs: None)
+    _seed_moves(win, [["e2e4", "e7e5"]])
+    win.resize(1200, 800)
+    win.show()
+    win.board_widget.setFocus()
+    qapp.processEvents()
+
+    tour_overlay = QWidget(win)
+    tour_overlay.setGeometry(0, 0, 200, 200)
+    win.creator_tour = tour_overlay
+    tour_overlay.show()
+    qapp.processEvents()
+
+    try:
+        assert win._has_blocking_overlay() is True
+        ev_right = _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert ev_right.isAccepted() is True
+        assert _move_stack_ucis(win) == []
+
+        ev_left = _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert ev_left.isAccepted() is True
+        assert _move_stack_ucis(win) == []
+
+        # Hiding overlay restores navigation
+        tour_overlay.hide()
+        qapp.processEvents()
+        assert win._has_blocking_overlay() is False
+
+        _send_arrow_key(win, qapp, Qt.Key.Key_Right)
+        assert _move_stack_ucis(win) == ["e2e4"]
+        _send_arrow_key(win, qapp, Qt.Key.Key_Left)
+        assert _move_stack_ucis(win) == []
+    finally:
+        win.creator_tour = None
+        tour_overlay.close()
+        tour_overlay.deleteLater()
+
+
+
 

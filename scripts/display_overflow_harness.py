@@ -100,6 +100,7 @@ class DisplayOverflowHarness:
         from opening_fenix.gui.dialogs.task_center_dialog import TaskCenterDialog
         from opening_fenix.gui.dialogs.unified_settings_dialog import UnifiedSettingsDialog, DeleteLevelDialog
         from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
         from opening_fenix.creator.repo_selection_dialog import NewRepertoireDialog, RepoSelectionDialog
         from opening_fenix.gui.main_window import MainWindow
         from opening_fenix.creator.creator_window import CreatorWindow
@@ -121,6 +122,7 @@ class DisplayOverflowHarness:
             ("unified_settings_dialog", "Unified Settings Dialog", lambda: UnifiedSettingsDialog()),
             ("delete_level_dialog", "Delete Level Dialog", lambda: DeleteLevelDialog([{"order": 1, "name": "Basis", "moves": 10}], 1)),
             ("update_dialog", "Software Update Notice", lambda: UpdateDialog({"version": "1.0.1", "title": "Update", "body": "Notes"})),
+            ("stockfish_update_dialog", "Stockfish Engine Update Dialog", lambda: StockfishUpdateDialog({"local_name": "Stockfish 17", "remote_name": "Stockfish 17.1", "title": "Stockfish 17.1", "body": "Notes"})),
             ("new_repertoire_dialog", "Creator New Repertoire Dialog", lambda: NewRepertoireDialog()),
             ("creator_repo_selection", "Creator Repertoire Loader Dialog", lambda: RepoSelectionDialog()),
         ]

@@ -90,19 +90,48 @@ class DatabaseManager:
     """
     _instances: weakref.WeakSet = weakref.WeakSet()
 
-    def __init__(self, db_filename: str, base: Type = Base) -> None:
+    def __init__(self, db_filename: str, base: Type = Base, read_only: bool = False) -> None:
         """
         Initialize the DatabaseManager.
 
         Args:
             db_filename: The file path to the SQLite database.
             base: The declarative base class containing the metadata to create tables.
+            read_only: If True (and the DB file already exists), opens SQLite strictly in
+                read-only mode without running create_all, WAL toggling, or schema migrations.
         """
         self.db_filename = db_filename
+        self.read_only = bool(read_only)
         with _db_init_lock:
             DatabaseManager._instances.add(self)
+            is_ro_existing = (
+                self.read_only
+                and db_filename != ":memory:"
+                and os.path.exists(db_filename)
+                and os.path.getsize(db_filename) > 0
+            )
             if db_filename == ":memory:":
                 self.engine = create_engine('sqlite://', echo=False, connect_args={'check_same_thread': False}, poolclass=StaticPool)
+            elif is_ro_existing:
+                import pathlib
+                abs_p = os.path.abspath(db_filename)
+                uri_ro = f"{pathlib.Path(abs_p).as_uri()}?mode=ro"
+                uri_imm = f"{pathlib.Path(abs_p).as_uri()}?immutable=1"
+
+                def _ro_creator():
+                    try:
+                        return sqlite3.connect(uri_ro, uri=True, timeout=60, check_same_thread=False)
+                    except Exception:
+                        return sqlite3.connect(uri_imm, uri=True, timeout=60, check_same_thread=False)
+
+                self.engine = create_engine(
+                    'sqlite://',
+                    echo=False,
+                    creator=_ro_creator,
+                    poolclass=QueuePool,
+                    pool_size=2,
+                    max_overflow=4,
+                )
             else:
                 os.makedirs(os.path.dirname(db_filename) if os.path.dirname(db_filename) else ".", exist_ok=True)
                 self.engine = create_engine(
@@ -121,12 +150,16 @@ class DatabaseManager:
                 def _set_sqlite_pragmas(dbapi_connection, connection_record):
                     try:
                         dbapi_connection.execute("PRAGMA busy_timeout=60000")
-                        dbapi_connection.execute("PRAGMA synchronous=OFF" if is_pytest else "PRAGMA synchronous=NORMAL")
+                        if not is_ro_existing:
+                            dbapi_connection.execute("PRAGMA synchronous=OFF" if is_pytest else "PRAGMA synchronous=NORMAL")
                         dbapi_connection.execute("PRAGMA cache_size=-64000")
                         dbapi_connection.execute("PRAGMA mmap_size=268435456")
                         dbapi_connection.execute("PRAGMA temp_store=MEMORY")
                     except Exception:
                         pass
+
+            if is_ro_existing:
+                return
 
             try:
                 norm_key = (os.path.abspath(db_filename), id(base)) if db_filename != ":memory:" else None
@@ -163,7 +196,6 @@ class DatabaseManager:
                 raise DatabaseCorruptedException(f"Database is corrupted or malformed: {e}")
             except Exception as e:
                 # Check if it's the raw sqlite3 DatabaseError which sometimes escapes SQLAlchemy
-                import sqlite3
                 if isinstance(e, sqlite3.DatabaseError):
                     from opening_fenix.core.logger import logger
                     logger.error(f"SQLite error during initialization: {e}")

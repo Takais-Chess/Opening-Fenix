@@ -507,6 +507,29 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     except Exception as e:
         print(f"     [ERROR] BugReportDialog: {e}")
 
+    # D14. Stockfish Engine Update Dialog
+    print("  -> Capturing StockfishUpdateDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+        sf_info = {
+            "version": "sf_17.1",
+            "tag_name": "sf_17.1",
+            "local_name": "Stockfish 17",
+            "remote_name": "Stockfish 17.1",
+            "title": "Stockfish 17.1",
+            "body": "### Highlights\n- Improved NNUE evaluation networks\n- Faster tactical search and endgame precision\n- General stability and performance improvements",
+            "download_url": "https://example.com/stockfish-17.1.zip",
+        }
+        dlg = StockfishUpdateDialog(release_info=sf_info)
+        fname = "dialog_16_stockfish_update.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=700, height=560)
+        record_item("stockfish_update_dialog", "Stockfish Engine Update Dialog", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] StockfishUpdateDialog: {e}")
+
     # Restore original method
     TrainingManager.get_setting = orig_get_setting
 
@@ -1001,7 +1024,8 @@ def check_dialog_coverage() -> List[Tuple[str, str]]:
         "CourseImportDialog", "LichessTokenDialog", "MissingTokenPromptDialog",
         "RepertoireStatisticsDialog", "UpdateDialog", "FAQDialog",
         "CourseIntroDialog", "DeleteLevelDialog", "DiagnosticDialog",
-        "HoleRecommendationSettingsDialog", "AddLevelDialog", "TaskCenterDialog", "BugReportDialog"
+        "HoleRecommendationSettingsDialog", "AddLevelDialog", "TaskCenterDialog", "BugReportDialog",
+        "StockfishUpdateDialog"
     }
     uncovered = []
     if os.path.exists(dialogs_dir):

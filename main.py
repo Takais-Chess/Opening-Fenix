@@ -140,6 +140,15 @@ if __name__ == "__main__":
         app = QApplication(sys.argv)
         setup_light_palette(app)
 
+        # Resolve initial target display (last used -> cursor screen -> primary)
+        # so startup scaling matches the monitor the app will open on.
+        try:
+            from opening_fenix.gui.display_utils import resolve_target_screen
+            from opening_fenix.gui.scaling import set_target_screen
+            set_target_screen(resolve_target_screen())
+        except Exception:
+            pass
+
         def _safe_excepthook(exc_type, exc_value, exc_tb):
             if issubclass(exc_type, KeyboardInterrupt):
                 inst = QApplication.instance()

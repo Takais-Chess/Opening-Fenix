@@ -14,6 +14,7 @@ from opening_fenix.core.utils import get_base_path, get_user_dir, is_free_traini
 # Import centralized styles
 from opening_fenix.gui.styles import get_login_dialog_style, COLORS, set_consistent_icon, get_tooltip_style
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.display_utils import start_window_system_move
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.gui.native_close_filter import install_taskbar_close_filter, uninstall_taskbar_close_filter
 
@@ -459,6 +460,9 @@ class LoginDialog(QDialog):
 
         self.open_creator_requested = False
         self._auto_create_checked = False
+        self._drag_start_pos = None
+        self._drag_offset = None
+        self._is_dragging = False
 
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Dialog)
         self.setStyleSheet(get_login_dialog_style())
@@ -498,6 +502,31 @@ class LoginDialog(QDialog):
         
         top_bar.addWidget(self.btn_lang_de)
         top_bar.addWidget(self.btn_lang_en)
+        top_bar.addSpacing(scale(10))
+
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setObjectName("LoginCloseButton")
+        self.btn_close.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_close.setFixedSize(scale(32), scale(28))
+        self.btn_close.setToolTip(tr_ui("common.close", "Schließen"))
+        self.btn_close.setStyleSheet(f"""
+            QPushButton#LoginCloseButton {{
+                border: none;
+                background: transparent;
+                color: {COLORS['brown_text']};
+                font-size: {scale(14)}px;
+                font-weight: bold;
+                border-radius: {scale(6)}px;
+                padding: 0px;
+            }}
+            QPushButton#LoginCloseButton:hover {{
+                background-color: {COLORS['burnt_orange']};
+                color: white;
+            }}
+        """)
+        self.btn_close.clicked.connect(self.reject)
+        top_bar.addWidget(self.btn_close)
         layout.addLayout(top_bar)
         layout.addSpacing(scale(5))
 
@@ -757,6 +786,42 @@ class LoginDialog(QDialog):
         super().resizeEvent(event)
         if hasattr(self, 'loading_overlay'):
             self.loading_overlay.setGeometry(self.rect())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and not self.login_in_progress:
+            self._drag_start_pos = event.globalPosition().toPoint()
+            self._drag_offset = self._drag_start_pos - self.frameGeometry().topLeft()
+            self._is_dragging = True
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._is_dragging and self._drag_start_pos is not None:
+            current_global = event.globalPosition().toPoint()
+            drag_threshold = max(4, QApplication.startDragDistance())
+            if (current_global - self._drag_start_pos).manhattanLength() < drag_threshold:
+                return
+            if start_window_system_move(self):
+                self._is_dragging = False
+                self._drag_start_pos = None
+                self._drag_offset = None
+                return
+            if self._drag_offset is not None:
+                self.move(current_global - self._drag_offset)
+            self._drag_start_pos = current_global
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._is_dragging:
+            self._is_dragging = False
+            self._drag_start_pos = None
+            self._drag_offset = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
@@ -1037,6 +1102,8 @@ class LoginDialog(QDialog):
         self.btn_creator.setText(tr_ui("login.creator_mode", "🛠  REPERTOIRE CREATOR"))
         self.btn_new.setText(tr_ui("login.create_profile", "+  NEUES PROFIL ERSTELLEN"))
         self.lbl_loading.setText(tr_ui("login.loading", "Wird geladen..."))
+        if hasattr(self, "btn_close") and self.btn_close is not None:
+            self.btn_close.setToolTip(tr_ui("common.close", "Schließen"))
         
         # Rebuild grid so the "Freies Training" button and layout update
         self.load_profiles()

@@ -78,11 +78,11 @@ def test_online_backup_with_live_wal(tmp_path):
 
 
 def test_safe_urlopen_used_in_network_modules():
-    """Verify that lichess_lockout_service and lichess_service import and use safe_urlopen."""
+    """Verify that lichess_lockout_service, lichess_service, and chess_translator import and use safe_urlopen."""
     import inspect
     import opening_fenix.core.services.lichess_lockout_service as lls
     import opening_fenix.core.services.lichess_service as ls
-    import opening_fenix.core.utils as cu
+    import opening_fenix.core.services.chess_translator as ct
 
     # check safe_urlopen is imported and called in lockout service
     lls_src = inspect.getsource(lls)
@@ -93,9 +93,9 @@ def test_safe_urlopen_used_in_network_modules():
     assert "safe_urlopen(req" in ls_src
     assert "urllib.request.urlopen" not in ls_src
 
-    cu_src = inspect.getsource(cu.translate_chess_comment)
-    assert "safe_urlopen(req" in cu_src
-    assert "urllib.request.urlopen" not in cu_src
+    ct_src = inspect.getsource(ct)
+    assert "safe_urlopen(req" in ct_src
+    assert "urllib.request.urlopen" not in ct_src
 
 
 def test_instant_multipv_engine_quit_in_finally():

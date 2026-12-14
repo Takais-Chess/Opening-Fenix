@@ -168,8 +168,10 @@ def test_trainer_variation_end_drawings_reveal(board_widget):
     # Create mock MainWindow instance
     main_win = MagicMock(spec=MainWindow)
     main_win.board_widget = board_widget
+    main_win.training_manager = None
     
-    # Bind the actual method to mock instance
+    # Bind the actual methods to mock instance
+    main_win._get_move_position_comment = MainWindow._get_move_position_comment.__get__(main_win, MainWindow)
     main_win._reveal_variation_end_drawings = MainWindow._reveal_variation_end_drawings.__get__(main_win, MainWindow)
     
     # Mock last move with concluding position comment
@@ -188,4 +190,272 @@ def test_trainer_variation_end_drawings_reveal(board_widget):
     
     assert (chess.E2, chess.E4) in board_widget.user_arrows
     assert chess.C4 in board_widget.user_highlights
+
+
+def test_trainer_variation_end_drawings_with_cached_move(board_widget):
+    """Regression test: _CachedMove carries to_position so variation-end arrows work in real training."""
+    from unittest.mock import MagicMock
+    from opening_fenix.core.services.training_service import _CachedMove, _CachedPosition
+    from opening_fenix.gui.main_window import MainWindow
+
+    from_pos = _CachedPosition(1, chess.STARTING_FEN, None, None, None, None, None, None, None, None)
+    to_pos = _CachedPosition(
+        2,
+        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        '{"de": "Endkommentar", "en": "[%cal Ge4d5,Re4f5][%csl Yd5] Final idea"}',
+        None, None, None, None, None, None, None,
+    )
+    cached_move = _CachedMove(
+        id=10,
+        from_position_id=1,
+        to_position_id=2,
+        uci="e2e4",
+        san="e4",
+        priority_score=1.0,
+        nag=None,
+        from_position=from_pos,
+        to_position=to_pos,
+    )
+
+    main_win = MagicMock(spec=MainWindow)
+    main_win.board_widget = board_widget
+    main_win.training_manager = None
+    main_win._get_move_position_comment = MainWindow._get_move_position_comment.__get__(main_win, MainWindow)
+    main_win._reveal_variation_end_drawings = MainWindow._reveal_variation_end_drawings.__get__(main_win, MainWindow)
+
+    board_widget.clear_user_drawings()
+    main_win._reveal_variation_end_drawings(cached_move)
+
+    assert (chess.E4, chess.D5) in board_widget.user_arrows
+    assert (chess.E4, chess.F5) in board_widget.user_arrows
+    assert chess.D5 in board_widget.user_highlights
+
+
+def test_trainer_learning_mode_shows_current_board_drawings_and_due_mode_hides_them(board_widget):
+    """Learning new moves ('new') shows drawings for the current board position (from_position) only;
+    training learned moves ('due') hides them mid-line."""
+    from unittest.mock import MagicMock
+    from opening_fenix.core.services.training_service import _CachedMove, _CachedPosition
+    from opening_fenix.gui.main_window import MainWindow
+
+    from_pos_with_drawings = _CachedPosition(
+        1,
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+        "[%cal Rc6e5][%csl Ye5] Black defends e5",
+        None, None, None, None, None, None, None,
+    )
+    from_pos_no_drawings = _CachedPosition(
+        4,
+        "r1bqkbnr/pppp1ppp/2n5/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3",
+        "Plain comment without arrows",
+        None, None, None, None, None, None, None,
+    )
+    to_pos_with_drawings = _CachedPosition(
+        2,
+        "r1bqkbnr/pppp1ppp/2n5/1B2p3/4P3/5N2/PPPP1PPP/RNBQK2R b KQkq - 3 3",
+        "[%cal Gb5c6][%csl Gd4] Pinning the knight",
+        None, None, None, None, None, None, None,
+    )
+    move_both_have_drawings = _CachedMove(
+        id=20, from_position_id=1, to_position_id=2,
+        uci="f1b5", san="Bb5", priority_score=1.0, nag=None,
+        from_position=from_pos_with_drawings, to_position=to_pos_with_drawings,
+    )
+    move_only_to_has_drawings = _CachedMove(
+        id=21, from_position_id=4, to_position_id=2,
+        uci="f1b5", san="Bb5", priority_score=1.0, nag=None,
+        from_position=from_pos_no_drawings, to_position=to_pos_with_drawings,
+    )
+
+    main_win = MagicMock(spec=MainWindow)
+    main_win.board_widget = board_widget
+    main_win.training_manager = None
+    main_win.active_variation_filter = None
+    main_win._cached_anim_history = None
+    main_win._get_move_position_comment = MainWindow._get_move_position_comment.__get__(main_win, MainWindow)
+    main_win._reveal_learning_move_drawings = MainWindow._reveal_learning_move_drawings.__get__(main_win, MainWindow)
+    main_win.finalize_animation_state = MainWindow.finalize_animation_state.__get__(main_win, MainWindow)
+
+    # 1. Learning new moves ('new'): shows current on-the-board position (from_position) drawings ONLY, not to_position
+    board_widget.set_fen(from_pos_with_drawings.fen)
+    main_win.training_mode = 'new'
+    main_win.current_move_obj = move_both_have_drawings
+    main_win.finalize_animation_state()
+
+    assert board_widget.solution_arrow == chess.Move.from_uci("f1b5")
+    assert (chess.C6, chess.E5) in board_widget.user_arrows
+    assert chess.E5 in board_widget.user_highlights
+    assert (chess.B5, chess.C6) not in board_widget.user_arrows
+    assert chess.D4 not in board_widget.user_highlights
+
+    # Smoke-test rendering with solution square highlight, ghost piece, white-haloed arrow, and dimmed Creator arrows
+    pixmap = board_widget.grab()
+    assert not pixmap.isNull()
+
+    # 2. Learning new moves ('new'): if current on-the-board position has no drawings, do NOT show to_position's drawings
+    main_win.current_move_obj = move_only_to_has_drawings
+    main_win.finalize_animation_state()
+
+    assert board_widget.solution_arrow == chess.Move.from_uci("f1b5")
+    assert len(board_widget.user_arrows) == 0
+    assert len(board_widget.user_highlights) == 0
+
+    # 3. Training learned moves ('due'): hides Creator drawings mid-line so answers are not spoiled
+    main_win.training_mode = 'due'
+    main_win.current_move_obj = move_both_have_drawings
+    main_win.finalize_animation_state()
+
+    assert board_widget.solution_arrow is None
+    assert len(board_widget.user_arrows) == 0
+    assert len(board_widget.user_highlights) == 0
+
+
+def test_solution_arrow_custom_style_and_preview_widget(board_widget):
+    """Test custom color, thickness, opacity (0-100), white outline toggle, and synced Creator arrow in SolutionArrowPreviewWidget."""
+    from opening_fenix.gui.dialogs.unified_settings_dialog import SolutionArrowPreviewWidget
+    from opening_fenix.gui.widgets.board_widget import drawing_thickness_to_scale, ARROW_STYLE_CHOICES
+
+    # Verify fresh board defaults match user-chosen standard preset
+    assert board_widget.solution_arrow_color.name().upper() == "#81CDFF"
+    assert board_widget.solution_arrow_thickness == 50
+    assert board_widget.solution_arrow_opacity == 90
+    assert board_widget.solution_arrow_outline is True
+    assert board_widget.solution_arrow_style == "lichess"
+    assert board_widget.drawing_palette == "modern"
+    assert board_widget.drawing_highlight_style == "frame"
+    assert board_widget.drawing_frame_fill_enabled is False
+    assert board_widget.drawing_frame_fill_opacity == 15
+    assert board_widget.drawing_arrow_thickness == 7
+    assert board_widget.drawing_arrow_style == "lichess"
+    assert round(drawing_thickness_to_scale(board_widget.drawing_arrow_thickness) * 100) == 70
+    assert board_widget.drawing_arrow_opacity == 100
+    assert board_widget.drawing_highlight_opacity == 100
+
+    board_widget.set_fen(chess.STARTING_FEN)
+    board_widget.solution_arrow = chess.Move.from_uci("e2e4")
+
+    # Apply custom style including thickness and all arrow shape styles
+    for st in ARROW_STYLE_CHOICES:
+        board_widget.set_solution_arrow_style(color="#FF00AA", opacity=45, outline=False, thickness=75, style=st)
+        assert board_widget.solution_arrow_style == st
+        assert not board_widget.grab().isNull()
+    assert board_widget.solution_arrow_color.name().upper() == "#FF00AA"
+    assert board_widget.solution_arrow_opacity == 45
+    assert board_widget.solution_arrow_outline is False
+    assert board_widget.solution_arrow_thickness == 75
+    assert not board_widget.grab().isNull()
+
+    # Opacity clamping & 0% (hidden arrow, ghost piece only)
+    board_widget.set_solution_arrow_style(opacity=-10)
+    assert board_widget.solution_arrow_opacity == 0
+    assert not board_widget.grab().isNull()
+
+    board_widget.set_solution_arrow_style(opacity=150, outline=True, color="not-a-color", thickness="bold")
+    assert board_widget.solution_arrow_opacity == 100
+    assert board_widget.solution_arrow_outline is True
+    assert board_widget.solution_arrow_color.name().upper() == "#81CDFF"
+    assert board_widget.solution_arrow_thickness == 75
+
+    # Live preview widget renders cleanly across state & synced Creator arrow updates
+    preview = SolutionArrowPreviewWidget(
+        theme_key="Grün (Turnier)",
+        arrow_color="#9333EA",
+        arrow_opacity=75,
+        arrow_outline=True,
+        arrow_thickness=65,
+        creator_palette="lichess",
+        creator_arrow_opacity=70,
+        creator_arrow_thickness=35,
+    )
+    assert preview.arrow_thickness == 65
+    assert preview.creator_palette == "lichess"
+    assert preview.creator_arrow_opacity == 70
+    assert preview.creator_arrow_thickness == 35
+    assert not preview.grab().isNull()
+
+    preview.set_preview_state(
+        arrow_color="#E11D48",
+        arrow_opacity=0,
+        arrow_outline=False,
+        arrow_thickness=85,
+        creator_palette="custom",
+        creator_custom_colors={"green": "#10B981"},
+        creator_arrow_opacity=95,
+        creator_arrow_thickness=80,
+    )
+    assert preview.creator_palette == "custom"
+    assert preview.creator_custom_colors["green"] == "#10B981"
+    assert preview.creator_arrow_opacity == 95
+    assert preview.creator_arrow_thickness == 80
+    assert not preview.grab().isNull()
+    preview.close()
+
+
+def test_creator_drawing_style_options_and_dynamic_keybindings(board_widget):
+    """Test palette, custom colors, highlight styles, separate opacities, non-linear thickness slider, and preview."""
+    from opening_fenix.gui.widgets.board_widget import (
+        get_drawing_keybindings, format_drawing_shortcut, DRAWING_PALETTES,
+        drawing_thickness_to_scale,
+    )
+    from opening_fenix.gui.dialogs.unified_settings_dialog import CreatorDrawingsPreviewWidget
+
+    board_widget.set_fen(chess.STARTING_FEN)
+    board_widget.load_user_drawings_from_comment("[%csl Re5,Yd4] [%cal Ge2e4,Bb1c3]")
+
+    for pal in list(DRAWING_PALETTES.keys()) + ["custom"]:
+        for hl_style in ("circle", "fill", "frame"):
+            arr_st = ("lichess", "chessbase", "chevron", "hollow")[hash(pal + hl_style) % 4]
+            board_widget.set_drawing_style(
+                palette=pal,
+                custom_colors={"green": "#10B981", "red": "#E11D48", "yellow": "#FACC15", "blue": "#0EA5E9", "orange": "#FB923C"},
+                highlight_style=hl_style,
+                frame_fill_enabled=(hl_style == "frame"),
+                frame_fill_opacity=35,
+                arrow_opacity=70,
+                highlight_opacity=55,
+                arrow_thickness="bold",  # Legacy string -> 75
+                arrow_style=arr_st,
+            )
+            assert board_widget.drawing_arrow_style == arr_st
+            assert board_widget.drawing_palette == pal
+            assert board_widget.drawing_highlight_style == hl_style
+            assert board_widget.drawing_frame_fill_enabled is (hl_style == "frame")
+            assert board_widget.drawing_frame_fill_opacity == 35
+            assert board_widget.drawing_arrow_opacity == 70
+            assert board_widget.drawing_highlight_opacity == 55
+            assert board_widget.drawing_arrow_thickness == 75
+            assert not board_widget.grab().isNull()
+
+    # Non-linear thickness curve: center=1.0, finer near 50 than at extremes
+    s0 = drawing_thickness_to_scale(0)
+    s25 = drawing_thickness_to_scale(25)
+    s50 = drawing_thickness_to_scale(50)
+    s75 = drawing_thickness_to_scale(75)
+    s100 = drawing_thickness_to_scale(100)
+    assert abs(s50 - 1.0) < 1e-6
+    assert s0 < s25 < s50 < s75 < s100
+    assert (s100 - s75) > (s75 - s50)  # Faster acceleration toward extremes
+
+    # Dynamic keybinding formatting (ready for future Keybindings Settings menu)
+    default_kb = get_drawing_keybindings()
+    assert format_drawing_shortcut(default_kb["green"], lang="en") == "Right-Click"
+    assert format_drawing_shortcut(default_kb["yellow"], lang="de") == "Strg + Rechtsklick"
+    custom_kb = get_drawing_keybindings({"red": ["Shift", "Ctrl"]})
+    assert format_drawing_shortcut(custom_kb["red"], lang="en") == "Shift + Ctrl + Right-Click"
+
+    # 5x3 preview widget renders all 5 colors (arrows + square highlights) cleanly
+    preview = CreatorDrawingsPreviewWidget(
+        theme_key="Braun (Klassisch)",
+        palette="custom",
+        custom_colors={"green": "#00FFAA", "red": "#FF0055", "yellow": "#FFEE00", "blue": "#0088FF", "orange": "#FF8800"},
+        highlight_style="fill",
+        arrow_opacity=75,
+        highlight_opacity=60,
+        arrow_thickness=65,
+    )
+    assert not preview.grab().isNull()
+    preview.set_preview_state(palette="colorblind", highlight_style="frame", arrow_thickness=90)
+    assert not preview.grab().isNull()
+    preview.close()
+
 

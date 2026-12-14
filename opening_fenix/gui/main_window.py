@@ -35,6 +35,7 @@ from opening_fenix.gui.widgets.charts import PieChartWidget
 from opening_fenix.gui.widgets.common import (
     ZoomableTextBrowser,
     AspectRatioFrame,
+    BoardCornerResizeController,
     FadingScrollArea,
     WindowArrowKeyFilter,
 )
@@ -364,6 +365,9 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(200, self.open_free_training_setup)
 
     def trigger_board_adjust(self):
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None and ctrl.apply_clamped_if_active():
+            return
         if hasattr(self, 'board_panel') and hasattr(self, 'main_splitter'):
             # Allow board to shrink/expand freely
             self.board_panel.setMinimumWidth(0)
@@ -371,7 +375,7 @@ class MainWindow(QMainWindow):
             
             # Auto-suggest a square width based on current height
             if getattr(self, '_auto_size_board', True):
-                h = self.board_panel.height()
+                h = self.main_splitter.height() or self.board_panel.height()
                 if h > 0:
                     total_w = self.main_splitter.width()
                     # Only suggest if we have enough space for tools too
@@ -779,7 +783,16 @@ class MainWindow(QMainWindow):
         
         # Initial proportions: Auto-fit square board container
         self._auto_size_board = True
-        self.main_splitter.splitterMoved.connect(lambda: setattr(self, '_auto_size_board', False))
+        self._board_corner_controller = BoardCornerResizeController(
+            self,
+            self.board_container,
+            self.board_panel,
+            self.board_widget,
+            self.main_splitter,
+            adjust_callback=self.trigger_board_adjust,
+            min_panel_width=scale(280),
+        )
+        self.main_splitter.splitterMoved.connect(self._on_main_splitter_moved)
         
         main_layout.addWidget(content_wrapper, 1)
 
@@ -1363,16 +1376,58 @@ class MainWindow(QMainWindow):
                     return True
         return False
 
+    def _get_move_position_comment(self, move_obj, which: str = 'to') -> str:
+        """Resolves the comment (including [%cal]/[%csl] drawings) for a move's to_position or from_position."""
+        if not move_obj:
+            return ""
+        pos_attr = 'to_position' if which == 'to' else 'from_position'
+        pos_id_attr = 'to_position_id' if which == 'to' else 'from_position_id'
+
+        pos = getattr(move_obj, pos_attr, None)
+        if pos is None:
+            pos_id = getattr(move_obj, pos_id_attr, None)
+            tm = getattr(self, 'training_manager', None)
+            pos_cache = getattr(tm, '_pos_cache', None) if tm is not None else None
+            if pos_id is not None and pos_cache:
+                pos = pos_cache.get(pos_id)
+
+        comment = getattr(pos, 'comment', '') or '' if pos is not None else ''
+        if not comment and which == 'to':
+            comment = getattr(move_obj, 'comment', '') or ''
+        return comment
+
+    def _reveal_learning_move_drawings(self, move_obj):
+        """Displays Creator drawings (arrows/circles) for the current on-the-board position while learning."""
+        if not move_obj:
+            self.board_widget.clear_user_drawings()
+            return
+
+        tm = getattr(self, 'training_manager', None)
+        show_learn = tm.get_setting("show_drawings_learn_new") if tm is not None else True
+        if show_learn is False:
+            self.board_widget.clear_user_drawings()
+            return
+
+        from_comment = self._get_move_position_comment(move_obj, 'from')
+        if from_comment and self.board_widget.load_user_drawings_from_comment(from_comment):
+            return
+
+        self.board_widget.clear_user_drawings()
+
     def _reveal_variation_end_drawings(self, last_move):
-        """Displays user drawings (arrows/circles) from the concluding position of a variation."""
+        """Displays Creator drawings (arrows/circles) from the concluding position of a variation."""
+        self._last_variation_end_move_id = getattr(last_move, 'id', None) if last_move else None
         if not last_move:
             return
-        final_comment = ""
-        if getattr(last_move, 'to_position', None):
-            final_comment = getattr(last_move.to_position, 'comment', '') or ''
-        if not final_comment and getattr(last_move, 'comment', None):
-            final_comment = getattr(last_move, 'comment', '') or ''
-        
+        tm = getattr(self, 'training_manager', None)
+        if getattr(self, 'training_mode', 'due') == 'new':
+            show_flag = tm.get_setting("show_drawings_learn_new") if tm is not None else True
+        else:
+            show_flag = tm.get_setting("show_drawings_review_end") if tm is not None else True
+        if show_flag is False:
+            self.board_widget.clear_user_drawings()
+            return
+        final_comment = self._get_move_position_comment(last_move, 'to')
         if final_comment:
             self.board_widget.load_user_drawings_from_comment(final_comment)
             self.board_widget.update()
@@ -1497,6 +1552,7 @@ class MainWindow(QMainWindow):
 
     def _load_new_challenge_sequence(self, path_to_animate=None, anim_ctx=None):
         self._had_alternate_attempt = False
+        self._last_variation_end_move_id = None
         self.board_widget.clear_user_drawings()
         if not self.current_move_obj:
             if self._is_training_limit_reached():
@@ -1572,12 +1628,14 @@ class MainWindow(QMainWindow):
             if CreatorWindow is None:
                 from opening_fenix.creator.creator_window import CreatorWindow as _CreatorWindow
                 CreatorWindow = _CreatorWindow
+            from opening_fenix.gui.display_utils import get_widget_screen, position_window_on_screen
             self.creator_window = CreatorWindow(
                 repertoire_name=active_repo, 
                 initial_fen=target_fen, 
                 training_manager=self.training_manager,
                 is_test=is_test
             )
+            position_window_on_screen(self.creator_window, screen=get_widget_screen(self))
             self.creator_window.closed.connect(self.on_creator_closed)
             self.creator_window.showMaximized()
 
@@ -1676,6 +1734,9 @@ class MainWindow(QMainWindow):
                 self.set_button_state('waiting_for_move')
             if self.training_mode == 'new' and self.button_state == 'waiting_for_move':
                 self.board_widget.solution_arrow = chess.Move.from_uci(restored_move.uci)
+                self._reveal_learning_move_drawings(restored_move)
+            else:
+                self.board_widget.clear_user_drawings()
             self.board_widget.update()
             reveal = (self.training_mode == 'new')
             self.update_notation_display(reveal_move=reveal, highlight_last=not reveal)
@@ -1699,6 +1760,12 @@ class MainWindow(QMainWindow):
             self.current_move_obj = None
             if saved_button_state == 'correct' or not self.btn_smart.isEnabled():
                 self.set_button_state('start')
+            end_move_id = getattr(self, '_last_variation_end_move_id', None)
+            if end_move_id is not None and self.repertoire_manager.repo_session is not None:
+                from opening_fenix.core.db.models import Move
+                refreshed_end_move = self.repertoire_manager.repo_session.query(Move).filter_by(id=end_move_id).first()
+                if refreshed_end_move is not None:
+                    self._reveal_variation_end_drawings(refreshed_end_move)
             self.board_widget.update()
 
         self._do_update_stats_display(allow_stale_cache=False)
@@ -1833,6 +1900,8 @@ class MainWindow(QMainWindow):
             if not self.board_widget.is_animating:
                 self._flush_pending_stats()
         else:
+            if self.training_mode == 'new':
+                self._reveal_learning_move_drawings(self.current_move_obj)
             alt_type = self.repertoire_manager.get_alternative_move_type(
                 self.current_move_obj, move.uci(), training_manager=self.training_manager
             )
@@ -1970,7 +2039,7 @@ class MainWindow(QMainWindow):
             self.txt_notation.clear()
             return
 
-        html = "<body style='line-height: 1.6;'>"
+        html = "<body>"
         start_move_offset = self.repertoire_manager.get_repertoire_start_move() - 1
         notation_lang = self.training_manager.get_setting("notation_language") or "en"
         comment_lang = self.get_effective_comment_language()
@@ -2132,6 +2201,59 @@ class MainWindow(QMainWindow):
         if show_legal is None:
             show_legal = get_config_dict().get("show_legal_moves", True)
         self.board_widget.set_show_legal_moves(bool(show_legal))
+
+        cfg = get_config_dict()
+        sol_color = self.training_manager.get_setting("solution_arrow_color")
+        if not sol_color:
+            sol_color = cfg.get("solution_arrow_color", "#81CDFF")
+        sol_opacity = self.training_manager.get_setting("solution_arrow_opacity")
+        if sol_opacity is None:
+            sol_opacity = cfg.get("solution_arrow_opacity", 90)
+        sol_outline = self.training_manager.get_setting("solution_arrow_outline")
+        if sol_outline is None:
+            sol_outline = cfg.get("solution_arrow_outline", True)
+        sol_thickness = self.training_manager.get_setting("solution_arrow_thickness")
+        if sol_thickness is None:
+            sol_thickness = cfg.get("solution_arrow_thickness", 50)
+        sol_style = self.training_manager.get_setting("solution_arrow_style") or cfg.get("solution_arrow_style", "lichess")
+        self.board_widget.set_solution_arrow_style(
+            color=sol_color,
+            opacity=sol_opacity,
+            outline=sol_outline,
+            thickness=sol_thickness,
+            style=sol_style,
+        )
+
+        draw_palette = self.training_manager.get_setting("drawing_palette") or cfg.get("drawing_palette", "modern")
+        draw_custom = self.training_manager.get_setting("drawing_custom_colors") or cfg.get("drawing_custom_colors")
+        draw_hl_style = self.training_manager.get_setting("drawing_highlight_style") or cfg.get("drawing_highlight_style", "frame")
+        draw_frame_fill = self.training_manager.get_setting("drawing_frame_fill_enabled")
+        if draw_frame_fill is None:
+            draw_frame_fill = cfg.get("drawing_frame_fill_enabled", False)
+        draw_frame_op = self.training_manager.get_setting("drawing_frame_fill_opacity")
+        if draw_frame_op is None:
+            draw_frame_op = cfg.get("drawing_frame_fill_opacity", 15)
+        draw_arr_op = self.training_manager.get_setting("drawing_arrow_opacity")
+        if draw_arr_op is None:
+            draw_arr_op = cfg.get("drawing_arrow_opacity", 100)
+        draw_hl_op = self.training_manager.get_setting("drawing_highlight_opacity")
+        if draw_hl_op is None:
+            draw_hl_op = cfg.get("drawing_highlight_opacity", 100)
+        draw_thick = self.training_manager.get_setting("drawing_arrow_thickness")
+        if draw_thick is None:
+            draw_thick = cfg.get("drawing_arrow_thickness", 7)
+        draw_arr_style = self.training_manager.get_setting("drawing_arrow_style") or cfg.get("drawing_arrow_style", "lichess")
+        self.board_widget.set_drawing_style(
+            palette=draw_palette,
+            custom_colors=draw_custom,
+            highlight_style=draw_hl_style,
+            frame_fill_enabled=draw_frame_fill,
+            frame_fill_opacity=draw_frame_op,
+            arrow_opacity=draw_arr_op,
+            highlight_opacity=draw_hl_op,
+            arrow_thickness=draw_thick,
+            arrow_style=draw_arr_style,
+        )
 
     def set_master_volume(self, volume):
         if hasattr(self, 'sounds'):
@@ -2398,14 +2520,14 @@ class MainWindow(QMainWindow):
         self._flush_pending_stats()
         self.set_button_state('waiting_for_move')
         
-        # FIX: If we are in "new" learning mode, immediately show the solution arrow
+        # FIX: If we are in "new" learning mode, immediately show the solution arrow and Creator drawings
         if self.training_mode == 'new' and self.current_move_obj:
             self.board_widget.solution_arrow = chess.Move.from_uci(self.current_move_obj.uci)
+            self._reveal_learning_move_drawings(self.current_move_obj)
         else:
             self.board_widget.solution_arrow = None
-
-        # Keep board clean during intermediate solving challenges (drawings shown only at variation end)
-        self.board_widget.clear_user_drawings()
+            # Keep board clean during intermediate solving challenges in review mode (drawings shown only at variation end)
+            self.board_widget.clear_user_drawings()
             
         self.board_widget.update()
         cached_hist = None
@@ -2457,7 +2579,16 @@ class MainWindow(QMainWindow):
             widget.style().unpolish(widget)
             widget.style().polish(widget)
 
+    def _on_main_splitter_moved(self, pos=None, index=None):
+        self._auto_size_board = False
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None:
+            ctrl.clear_custom_size(restore_auto=False)
+
     def _fit_board_splitter(self):
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None and ctrl.apply_clamped_if_active():
+            return
         if not getattr(self, '_auto_size_board', True):
             return
         if not hasattr(self, 'main_splitter') or not hasattr(self, 'board_widget'):
@@ -2495,6 +2626,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """Clean up resources before closing."""
+        try:
+            from opening_fenix.gui.display_utils import save_last_display
+            save_last_display(self)
+        except Exception:
+            pass
         arrow_flt = getattr(self, '_arrow_key_filter', None)
         if arrow_flt is not None:
             try:

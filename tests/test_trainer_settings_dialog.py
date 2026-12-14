@@ -4,7 +4,8 @@ Prüft UI-Interaktionen, Einstellungspersistenz und Delegation an MainWindow.
 """
 import pytest
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtTest import QTest
 from opening_fenix.gui.main_window import MainWindow
 from opening_fenix.gui.dialogs.settings_dialog import SettingsDialog
 from opening_fenix.gui.widgets.board_widget import THEMES, HIGHLIGHT_COLORS
@@ -238,6 +239,62 @@ class TestSettingsDialogDisplayPage:
 
         settings_dialog.volume_slider.setValue(0)
         settings_dialog.volume_slider.sliderReleased.emit()
+        assert played == ["move"]
+
+    def test_volume_slider_click_jumps_directly_and_plays_preview(self, settings_dialog, main_window, monkeypatch):
+        """Klick auf die Leiste springt direkt zur angeklickten Position und spielt die Vorschau ab."""
+        played = []
+        monkeypatch.setattr(main_window, "play_sound", lambda name: played.append(name))
+
+        settings_dialog.show()
+        QApplication.processEvents()
+
+        slider = settings_dialog.volume_slider
+        slider.setValue(100)
+        played.clear()
+
+        # Click near the middle of the slider groove (should jump to ~50%, not 90%)
+        mid_point = QPoint(slider.width() // 2, slider.height() // 2)
+        QTest.mouseClick(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, mid_point)
+        QApplication.processEvents()
+
+        assert 45 <= slider.value() <= 55
+        assert played == ["move"]
+
+        # Click at the far left edge (0%) -> should jump to 0 and not play preview sound
+        left_point = QPoint(1, slider.height() // 2)
+        QTest.mouseClick(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, left_point)
+        QApplication.processEvents()
+
+        assert slider.value() == 0
+        assert played == ["move"]
+
+    def test_volume_slider_click_and_drag_updates_and_plays_once(self, settings_dialog, main_window, monkeypatch):
+        """Klick auf die Leiste mit anschließendem Ziehen aktualisiert flüssig und spielt beim Loslassen ab."""
+        played = []
+        monkeypatch.setattr(main_window, "play_sound", lambda name: played.append(name))
+
+        settings_dialog.show()
+        QApplication.processEvents()
+
+        slider = settings_dialog.volume_slider
+        slider.setValue(100)
+        played.clear()
+
+        start_pt = QPoint(slider.width() // 4, slider.height() // 2)
+        end_pt = QPoint((slider.width() * 3) // 4, slider.height() // 2)
+        QTest.mousePress(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, start_pt)
+        QApplication.processEvents()
+        assert 15 <= slider.value() <= 35
+        assert played == []
+
+        QTest.mouseMove(slider, end_pt)
+        QApplication.processEvents()
+        assert 65 <= slider.value() <= 85
+        assert played == []
+
+        QTest.mouseRelease(slider, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end_pt)
+        QApplication.processEvents()
         assert played == ["move"]
 
 

@@ -45,7 +45,7 @@ from opening_fenix.core.services.maintenance_service import list_all_repertoires
 from opening_fenix.core.engine import EngineThread
 from opening_fenix.gui.widgets.board_widget import ChessBoardWidget, THEMES
 from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.widgets.common import AspectRatioFrame, WindowArrowKeyFilter
+from opening_fenix.gui.widgets.common import AspectRatioFrame, BoardCornerResizeController, WindowArrowKeyFilter
 from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog, DiagnosticDialog
 from opening_fenix.gui.dialogs.hole_recommendation_dialog import HoleRecommendationSettingsDialog
 from opening_fenix.gui.widgets.lichess_lockout_overlay import LichessLockoutOverlay
@@ -523,19 +523,53 @@ class CreatorBackend:
                     ).all()
                 )
             
+            from opening_fenix.core.utils import get_multilingual_variation_dict
+
+            _expanded_cache = {}
+            def _expand_tag(raw_val):
+                if not raw_val:
+                    return ()
+                cached = _expanded_cache.get(raw_val)
+                if cached is not None:
+                    return cached
+                vals = {raw_val}
+                s = raw_val.strip() if isinstance(raw_val, str) else ""
+                if s.startswith("{") and s.endswith("}"):
+                    try:
+                        v_dict = get_multilingual_variation_dict(s)
+                        for v in v_dict.values():
+                            if v:
+                                vals.add(v)
+                    except Exception:
+                        pass
+                res = tuple(vals)
+                _expanded_cache[raw_val] = res
+                return res
+
+            if isinstance(variation_filter, (list, tuple)):
+                fv1 = variation_filter[0] if len(variation_filter) > 0 else None
+                fv2 = variation_filter[1] if len(variation_filter) > 1 else None
+            else:
+                fv1, fv2 = variation_filter, None
+
             filtered_ids = set()
             for pid, v1, v2, v3, cv1, cv2, cv3 in p_data:
-                # v_set contains all naming variation tags for this position
-                v_set = {v1, v2, v3, cv1, cv2, cv3}
-                
-                if isinstance(variation_filter, (list, tuple)):
-                    fv1, fv2 = variation_filter
-                    # Hierarchical filter must match ALL specified levels
-                    if fv1 and fv1 not in v_set: continue
-                    if fv2 and fv2 not in v_set: continue
-                else:
-                    if variation_filter not in v_set: continue
-                
+                # v_set contains both raw DB tags and all localized names inside multilingual JSON
+                v_set = set()
+                for raw_t in (v1, v2, v3, cv1, cv2, cv3):
+                    if raw_t:
+                        v_set.update(_expand_tag(raw_t))
+
+                if fv1:
+                    if fv1 == "Sonstiges":
+                        has_v1 = bool(v1 or cv1)
+                        if has_v1 and fv1 not in v_set:
+                            continue
+                    elif fv1 not in v_set:
+                        continue
+                if fv2 and fv2 not in v_set:
+                    continue
+
                 filtered_ids.add(pid)
                 
             self._reachable_ids_cache[cache_key] = filtered_ids
@@ -4052,7 +4086,7 @@ class CreatorWindow(QMainWindow):
         except (AttributeError, RuntimeError):
             return False
 
-    def __init__(self, repertoire_name=None, initial_fen=None, training_manager=None, is_test=False):
+    def __init__(self, repertoire_name=None, initial_fen=None, training_manager=None, is_test=False, target_screen=None):
         super().__init__()
         self.setWindowTitle(tr_ui("creator.window_title", "Opening Fenix v{version} - Repertoire Creator", version=APP_VERSION))
         set_consistent_icon(self)
@@ -4060,27 +4094,14 @@ class CreatorWindow(QMainWindow):
         self.resize(scale(1400), scale(900))
         # Prevent premature painting / resizing flash before first layout pass
         self.setUpdatesEnabled(False)
-        screen = None
-        if training_manager and hasattr(training_manager, 'main_window') and training_manager.main_window:
+        preferred_screen = target_screen
+        if preferred_screen is None and training_manager and hasattr(training_manager, 'main_window') and training_manager.main_window:
             try:
-                screen = training_manager.main_window.screen()
+                preferred_screen = training_manager.main_window.screen()
             except Exception:
                 pass
-        if not screen:
-            try:
-                from PyQt6.QtGui import QCursor
-                screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
-            except Exception:
-                screen = QApplication.primaryScreen()
-        from opening_fenix.gui.scaling import get_available_geometry
-        if scaler.is_emulating:
-            avail_w, avail_h = get_available_geometry()
-            self.setGeometry(0, 0, avail_w, avail_h)
-        elif screen:
-            try:
-                self.setGeometry(screen.availableGeometry())
-            except Exception:
-                pass
+        from opening_fenix.gui.display_utils import position_window_on_screen
+        position_window_on_screen(self, screen=preferred_screen)
         self.setMinimumSize(scale(960), scale(600))
 
         self.backend = CreatorBackend(is_test=is_test)
@@ -4199,6 +4220,26 @@ class CreatorWindow(QMainWindow):
         if shl: self.board_widget.set_highlight_color(shl)
         slm = self.get_setting("show_legal_moves")
         self.board_widget.set_show_legal_moves(True if slm is None else bool(slm))
+        d_pal = self.get_setting("drawing_palette") or "modern"
+        d_custom = self.get_setting("drawing_custom_colors")
+        d_hl = self.get_setting("drawing_highlight_style") or "frame"
+        d_ff = self.get_setting("drawing_frame_fill_enabled")
+        d_ffo = self.get_setting("drawing_frame_fill_opacity")
+        d_aop = self.get_setting("drawing_arrow_opacity")
+        d_hop = self.get_setting("drawing_highlight_opacity")
+        d_thk = self.get_setting("drawing_arrow_thickness")
+        d_ast = self.get_setting("drawing_arrow_style") or "lichess"
+        self.board_widget.set_drawing_style(
+            palette=d_pal,
+            custom_colors=d_custom,
+            highlight_style=d_hl,
+            frame_fill_enabled=False if d_ff is None else bool(d_ff),
+            frame_fill_opacity=15 if d_ffo is None else d_ffo,
+            arrow_opacity=100 if d_aop is None else d_aop,
+            highlight_opacity=100 if d_hop is None else d_hop,
+            arrow_thickness=7 if d_thk is None else d_thk,
+            arrow_style=d_ast,
+        )
 
         # Install eventFilter on CreatorWindow and track focused child arrow keys
         self.installEventFilter(self)
@@ -4539,6 +4580,7 @@ class CreatorWindow(QMainWindow):
         board_layout = QVBoxLayout(self.board_panel)
         board_layout.setContentsMargins(0, 0, 0, 0)
         self.board_widget = ChessBoardWidget(self)
+        self.board_widget.clear_drawings_on_left_click = False
         self.board_widget.move_executed.connect(self.on_board_move)
         self.board_widget.drawings_changed.connect(self.on_board_drawings_changed)
         board_layout.addWidget(self.board_widget)
@@ -5205,6 +5247,15 @@ class CreatorWindow(QMainWindow):
         self.main_splitter.setStretchFactor(0, 1)
         self.main_splitter.setStretchFactor(1, 1)
         self.main_splitter.splitterMoved.connect(self._on_splitter_moved)
+        self._board_corner_controller = BoardCornerResizeController(
+            self,
+            self.board_container,
+            self.board_panel,
+            self.board_widget,
+            self.main_splitter,
+            adjust_callback=self.trigger_board_adjust,
+            min_panel_width=scale(280),
+        )
         h_handle = self.main_splitter.handle(1)
         if h_handle:
             h_handle.installEventFilter(self)
@@ -5253,6 +5304,9 @@ class CreatorWindow(QMainWindow):
 
     def _on_splitter_moved(self, pos=None, index=None):
         self._auto_size_board = False
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None:
+            ctrl.clear_custom_size(restore_auto=False)
         if hasattr(self, 'main_splitter') and self.main_splitter:
             self.main_splitter.setStretchFactor(0, 0)
             self.main_splitter.setStretchFactor(1, 1)
@@ -8539,6 +8593,10 @@ class CreatorWindow(QMainWindow):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self._is_closing = False
+        arrow_flt = getattr(self, '_arrow_key_filter', None)
+        if arrow_flt is not None:
+            arrow_flt.attach()
         self._sync_engine_background_state(immediate_if_idle=False)
         if hasattr(self, 'custom_title_bar') and self.custom_title_bar:
             self.custom_title_bar.update_maximize_button()
@@ -8557,6 +8615,10 @@ class CreatorWindow(QMainWindow):
                     pass
 
     def _on_screen_changed(self, screen):
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None:
+            ctrl.reset()
+            return
         self._auto_size_board = True
         self.trigger_board_adjust()
 
@@ -8569,8 +8631,13 @@ class CreatorWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange:
             if hasattr(self, 'custom_title_bar') and self.custom_title_bar:
                 self.custom_title_bar.update_maximize_button()
-            self._auto_size_board = True
-            self.trigger_board_adjust()
+            if not self.isMinimized():
+                ctrl = getattr(self, '_board_corner_controller', None)
+                if ctrl is not None:
+                    ctrl.reset()
+                else:
+                    self._auto_size_board = True
+                    self.trigger_board_adjust()
             self._sync_engine_background_state(immediate_if_idle=self.isMinimized())
 
     def resizeEvent(self, event):
@@ -8579,6 +8646,10 @@ class CreatorWindow(QMainWindow):
 
     def trigger_board_adjust(self):
         if not hasattr(self, 'board_panel') or not hasattr(self, 'main_splitter'):
+            return
+
+        ctrl = getattr(self, '_board_corner_controller', None)
+        if ctrl is not None and ctrl.apply_clamped_if_active():
             return
 
         if getattr(self, '_auto_size_board', True):
@@ -8682,10 +8753,14 @@ class CreatorWindow(QMainWindow):
             try:
                 handle = self.main_splitter.handle(1)
                 if obj == handle:
-                    self._auto_size_board = True
-                    self.main_splitter.setStretchFactor(0, 1)
-                    self.main_splitter.setStretchFactor(1, 1)
-                    self.trigger_board_adjust()
+                    ctrl = getattr(self, '_board_corner_controller', None)
+                    if ctrl is not None:
+                        ctrl.reset()
+                    else:
+                        self._auto_size_board = True
+                        self.main_splitter.setStretchFactor(0, 1)
+                        self.main_splitter.setStretchFactor(1, 1)
+                        self.trigger_board_adjust()
                     return True
             except Exception:
                 pass
@@ -15195,6 +15270,11 @@ class CreatorWindow(QMainWindow):
     def closeEvent(self, event):
         """Clean up background resources before closing."""
         self._is_closing = True
+        try:
+            from opening_fenix.gui.display_utils import save_last_display
+            save_last_display(self)
+        except Exception:
+            pass
         arrow_flt = getattr(self, '_arrow_key_filter', None)
         if arrow_flt is not None:
             try:
