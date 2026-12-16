@@ -370,5 +370,32 @@ def test_move_kept_together_with_diagram(tmp_path):
     assert len(moves_in_group) == 1
 
 
+def test_book_export_escapes_html_and_css_special_chars(tmp_path):
+    """Verifies that repo/chapter/variation names and comments with HTML/CSS special chars are safely escaped."""
+    from opening_fenix.core.services.book_export_service import build_book_html, _render_comment_html
+
+    rendered_comment = _render_comment_html("<script>alert(1)</script> & \"quotes\"")
+    assert "<script>" not in rendered_comment
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered_comment
+    assert "&amp;" in rendered_comment
+
+    html_out = build_book_html(
+        metadata={"name": 'Bad <script> & "Repo"', "color": "w", "level_name": 'Lvl <1> "A"'},
+        chapters=[{
+            "title": 'Var </style><script>alert(1)</script> & "B"',
+            "san_prefix": "1.e4",
+            "move_count": 2,
+            "subvars": ['Sub <img src=x onerror=alert(1)>'],
+            "content_html": rendered_comment,
+        }],
+        language="de",
+    )
+    assert "<script>alert(1)</script>" not in html_out
+    assert "<img src=x onerror=alert(1)>" not in html_out
+    assert "&lt;script&gt;" in html_out
+    assert "\\3c /style>" in html_out
+
+
+
 
 

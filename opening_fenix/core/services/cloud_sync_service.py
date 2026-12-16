@@ -569,7 +569,7 @@ def _merge_profile_dbs(
             l_cols = [r[1] for r in local_conn.execute("PRAGMA table_info(user_repertoire_settings)").fetchall()]
             common_cols = [c for c in m_cols if c in l_cols]
             if "repertoire_name" in common_cols:
-                cols_sql = ", ".join(common_cols)
+                cols_sql = ", ".join(f'"{c}"' for c in common_cols)
                 cloud_settings = {}
                 for row in merged_conn.execute(f"SELECT {cols_sql} FROM user_repertoire_settings"):
                     cloud_settings[row["repertoire_name"]] = dict(row)
@@ -596,7 +596,7 @@ def _merge_profile_dbs(
                         )
                         if l_key > c_key:
                             upd_cols = [c for c in common_cols if c != "repertoire_name"]
-                            set_clause = ", ".join(f"{c}=?" for c in upd_cols)
+                            set_clause = ", ".join(f'"{c}"=?' for c in upd_cols)
                             merged_conn.execute(
                                 f"UPDATE user_repertoire_settings SET {set_clause} WHERE repertoire_name=?",
                                 [ld[c] for c in upd_cols] + [rname],
@@ -641,7 +641,7 @@ def _merge_engine_cache_dbs(local_db_path: str, cloud_db_path: str, merged_db_pa
             l_cols = [r[1] for r in local_conn.execute("PRAGMA table_info(engine_evals)").fetchall()]
             common_cols = [c for c in m_cols if c in l_cols]
             if "fen" in common_cols and "depth" in common_cols:
-                cols_sql = ", ".join(common_cols)
+                cols_sql = ", ".join(f'"{c}"' for c in common_cols)
                 fen_idx = common_cols.index("fen")
                 depth_idx = common_cols.index("depth")
                 existing_depths = dict(merged_conn.execute("SELECT fen, depth FROM engine_evals").fetchall())

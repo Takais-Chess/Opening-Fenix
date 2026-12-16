@@ -1,0 +1,1606 @@
+import os
+import math
+import sqlite3
+import re
+import json
+import datetime
+import multiprocessing
+import threading
+from collections import OrderedDict
+from typing import Optional, Dict, Any, Tuple
+
+from PyQt6 import sip
+from PyQt6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QBoxLayout, QWidget, QFormLayout, QComboBox, 
+    QLabel, QScrollArea, QFrame, QGroupBox, QSpinBox, QDoubleSpinBox, 
+    QPushButton, QCheckBox, QProgressBar, QSlider, QLineEdit, QFileDialog, 
+    QMessageBox, QStackedWidget, QTextEdit, QPlainTextEdit, QGridLayout, 
+    QApplication, QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
+    QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
+    QInputDialog, QAbstractItemView, QLayout, QColorDialog, QStyle, QStyleOptionSlider
+)
+from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QEvent, QPointF
+from PyQt6.QtGui import QIcon, QFont, QFontMetrics, QPixmap, QPainter, QPainterPath, QColor, QBrush, QPen, QPolygonF, QImageReader, QMouseEvent
+from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtCore import QRectF
+
+from opening_fenix.core.version import APP_VERSION
+from opening_fenix.core.logger import logger
+from opening_fenix.core.data_tools import (
+    get_base_path, get_user_dir, get_default_user_dir, get_custom_data_dir,
+    get_local_workspace_dir, set_custom_data_dir, migrate_user_data, get_meta, set_meta,
+    copy_repertoire_comments, copy_repertoire_variations
+)
+from opening_fenix.core.utils import (
+    get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
+    get_repertoire_comment_stats, ELO_DISPLAY_MAP,
+    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
+    ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
+)
+from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
+from opening_fenix.core.services.repertoire_core_service import (
+    RepertoireService, fetch_repertoire_info, fetch_repertoire_levels,
+    get_repertoire_levels_fast, get_repertoire_meta_fast, invalidate_repertoire_levels_cache
+)
+from opening_fenix.core.services.backup_service import (
+    create_repertoire_backup, list_repertoire_backups, restore_repertoire_from_backup,
+    export_portable_backup_zip, import_repertoire_from_external_zip, validate_backup_zip,
+)
+from opening_fenix.core.services.maintenance_service import list_all_repertoires
+from opening_fenix.core.services.update_service import (
+    UpdateCheckWorker, get_config_dict, save_config_dict,
+    get_last_update_check_time, update_signals
+)
+from opening_fenix.core.threads import (
+    AnalysisThread, LichessImportThread, MaintenanceThread, RepertoireStatsWorker
+)
+from opening_fenix.gui.widgets.board_widget import (
+    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
+    DRAWING_PALETTES, DRAWING_THICKNESS_FACTORS, get_drawing_keybindings,
+    format_drawing_shortcut, resolve_drawing_palette_color,
+    drawing_thickness_to_scale, normalize_drawing_thickness_slider,
+    ARROW_STYLE_CHOICES, paint_styled_arrow,
+)
+from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
+from opening_fenix.gui.dialogs.export_dialog import ExportDialog
+from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
+from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
+from opening_fenix.gui.scaling import scale
+
+
+from opening_fenix.core.paths import get_repertoire_cover_path
+from opening_fenix.gui.widgets.controls import (
+    NoWheelComboBox, NoWheelSpinBox, CenteredSpinBoxCell,
+    NoWheelDoubleSpinBox, NoWheelSlider, ToggleSwitch, DualModeCell,
+)
+from opening_fenix.gui.widgets.board_previews import (
+    _get_preview_piece_renderer, ResizablePreviewBoardFrame,
+    ResponsiveSplitCardBody, LiveBoardPreviewWidget,
+    SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
+)
+from opening_fenix.gui.dialogs.settings.subdialogs import (
+    _detached_threads_keepalive, _fmt_int, _fmt_float,
+    _MAX_PIXMAP_CACHE, invalidate_scaled_pixmap_cache, predecode_scaled_qimage,
+    _PREWARM_ASSETS_LOCK, get_priority_prewarm_repertoires,
+    prewarm_priority_repertoire_assets, get_cached_scaled_pixmap,
+    TrainerRepoStatsWorker, _get_title_font_metrics, RepertoireConfigCard,
+    DiagnosticDialog, AddLevelDialog, DeleteLevelDialog,
+    _SidebarItemCompat, _SidebarCompat, TRAINER_SETTINGS_KEYS,
+    SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
+)
+
+
+class AppearancePageMixin:
+
+    def init_page_appearance(self, page):
+        layout = QVBoxLayout(page)
+        layout.setSpacing(scale(18))
+        layout.setContentsMargins(scale(28), scale(22), scale(28), scale(24))
+
+        layout.addWidget(self._make_page_header(
+            tr_ui("settings.nav_appearance", "🎨 Darstellung & Audio"),
+            tr_ui("settings.appearance_page_sub", "Passe Schachbrett-Design, Zug-Hervorhebung, Animationstempo, Sprache und Soundeffekte an.")
+        ))
+
+        # 🎨 Optics Card (Responsive Split Layout: Live Board Preview left + Compact Tooltip Rows right)
+        g_design = QGroupBox(tr_widget("settings.optics_title", "🎨 Optik & Schachbrett"))
+        v_design = QVBoxLayout(g_design)
+        v_design.setContentsMargins(scale(14), scale(14), scale(14), scale(12))
+        v_design.setSpacing(0)
+
+        self.combo_theme = NoWheelComboBox()
+        self.combo_theme.setMinimumWidth(scale(165))
+        for t_key in THEMES.keys():
+            self.combo_theme.addItem(tr_ui(f"themes.{t_key}", t_key), t_key)
+        current_theme = self.get_setting("theme", "Braun (Klassisch)")
+        if isinstance(current_theme, str):
+            current_theme = normalize_text_encoding(current_theme)
+        idx = self.combo_theme.findData(current_theme)
+        if idx < 0: idx = self.combo_theme.findText(current_theme)
+        if idx < 0 and current_theme in THEME_FALLBACKS:
+            idx = self.combo_theme.findData(THEME_FALLBACKS[current_theme])
+        if idx >= 0: self.combo_theme.setCurrentIndex(idx)
+        self.combo_theme.currentIndexChanged.connect(self.on_theme_changed)
+
+        self.combo_highlight = NoWheelComboBox()
+        self.combo_highlight.setMinimumWidth(scale(165))
+        for hl_key in HIGHLIGHT_COLORS.keys():
+            self.combo_highlight.addItem(tr_ui(f"highlight_colors.{hl_key}", hl_key), hl_key)
+        current_hl = self.get_setting("highlight_color", "Gelb (Standard)")
+        if isinstance(current_hl, str):
+            current_hl = normalize_text_encoding(current_hl)
+        idx_hl = self.combo_highlight.findData(current_hl)
+        if idx_hl < 0: idx_hl = self.combo_highlight.findText(current_hl)
+        if idx_hl < 0 and current_hl in HIGHLIGHT_COLOR_FALLBACKS:
+            idx_hl = self.combo_highlight.findData(HIGHLIGHT_COLOR_FALLBACKS[current_hl])
+        if idx_hl >= 0: self.combo_highlight.setCurrentIndex(idx_hl)
+        self.combo_highlight.currentIndexChanged.connect(self.on_highlight_color_changed)
+
+        # Left Preview Pane
+        preview_banner = QFrame()
+        preview_banner.setObjectName("OpticsPreviewPane")
+        preview_banner.setStyleSheet(f"""
+            QFrame#OpticsPreviewPane {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        v_prev_pane = QVBoxLayout(preview_banner)
+        v_prev_pane.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        v_prev_pane.setSpacing(scale(8))
+
+        lbl_prev_title = QLabel(tr_ui("settings.live_board_preview_title", "♟️ Live Schachbrett-Vorschau"))
+        lbl_prev_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: #0f172a; border: none; background: transparent;")
+        lbl_prev_title.setToolTip(tr_ui("settings.live_board_preview_desc", "Änderungen am Brett-Design oder der Zug-Hervorhebung werden sofort in Echtzeit dargestellt."))
+        v_prev_pane.addWidget(lbl_prev_title)
+
+        self.board_preview_widget = LiveBoardPreviewWidget(
+            self.combo_theme.currentData() or "Braun (Klassisch)",
+            self.combo_highlight.currentData() or "Gelb (Standard)"
+        )
+        v_prev_pane.addWidget(self.board_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # Compact 3x2 Quick Theme Swatch Pills below preview
+        grid_swatches = QGridLayout()
+        grid_swatches.setContentsMargins(0, 0, 0, 0)
+        grid_swatches.setHorizontalSpacing(scale(6))
+        grid_swatches.setVerticalSpacing(scale(6))
+        swatch_px = max(11, scale(11))
+        for s_idx, (t_key, t_colors) in enumerate(list(THEMES.items())[:5]):
+            swatch_label = tr_ui(f"themes.{t_key}", t_key).split(" ")[0]
+            btn_sw = QPushButton(f" {swatch_label}")
+            btn_sw.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_sw.setFixedHeight(scale(24))
+            if isinstance(t_colors, (tuple, list)) and len(t_colors) >= 2:
+                raw_light, raw_dark = t_colors[0], t_colors[1]
+            elif isinstance(t_colors, dict):
+                raw_light, raw_dark = t_colors.get("light", "#f0d9b5"), t_colors.get("dark", "#b58863")
+            else:
+                raw_light, raw_dark = "#f0d9b5", "#b58863"
+            c_light = raw_light if isinstance(raw_light, QColor) else QColor(str(raw_light))
+            c_dark = raw_dark if isinstance(raw_dark, QColor) else QColor(str(raw_dark))
+
+            sw_pix = QPixmap(swatch_px * 2, swatch_px * 2)
+            sw_pix.fill(Qt.GlobalColor.transparent)
+            sw_pix.setDevicePixelRatio(2)
+            painter = QPainter(sw_pix)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            clip_path = QPainterPath()
+            clip_path.addRoundedRect(QRectF(0.5, 0.5, swatch_px - 1, swatch_px - 1), 3.0, 3.0)
+            painter.setClipPath(clip_path)
+            painter.fillRect(QRectF(0, 0, swatch_px / 2.0, swatch_px), c_light)
+            painter.fillRect(QRectF(swatch_px / 2.0, 0, swatch_px / 2.0, swatch_px), c_dark)
+            painter.setClipping(False)
+            painter.setPen(QColor(15, 23, 42, 46))
+            painter.drawRoundedRect(QRectF(0.5, 0.5, swatch_px - 1, swatch_px - 1), 3.0, 3.0)
+            painter.end()
+
+            btn_sw.setIcon(QIcon(sw_pix))
+            btn_sw.setIconSize(QSize(swatch_px, swatch_px))
+            btn_sw.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            btn_sw.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: #ffffff;
+                    color: #334155;
+                    border: 1px solid #cbd5e1;
+                    border-radius: {scale(6)}px;
+                    padding: {scale(2)}px {scale(8)}px;
+                    font-size: {scale(11)}px;
+                    font-weight: 600;
+                }}
+                QPushButton:hover {{
+                    border-color: #0f172a;
+                    background-color: #f8fafc;
+                }}
+            """)
+            btn_sw.clicked.connect(lambda _, tk=t_key: self.change_board_theme(tk))
+            grid_swatches.addWidget(btn_sw, s_idx // 3, s_idx % 3)
+        grid_swatches.setColumnStretch(3, 1)
+        v_prev_pane.addLayout(grid_swatches)
+
+        # Right Controls Pane
+        w_design_controls = QWidget()
+        v_design_controls = QVBoxLayout(w_design_controls)
+        v_design_controls.setContentsMargins(0, 0, 0, 0)
+        v_design_controls.setSpacing(0)
+
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.board_design", "Schachbrett-Design:"),
+            tr_ui("settings.board_design_sub", "Farbschema der hellen und dunklen Felder auf dem Trainings- und Analysebrett."),
+            self.combo_theme,
+        ))
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.highlight_color", "Farbe Zug-Hervorhebung:"),
+            tr_ui("settings.highlight_color_sub", "Markierungsfarbe für den zuletzt gespielten Zug und ausgewählte Felder."),
+            self.combo_highlight,
+        ))
+
+        self.chk_legal_moves = QCheckBox(tr_ui("settings.show_legal_moves_chk", "Aktiviert"))
+        curr_legal = self.get_setting("show_legal_moves", True)
+        self.chk_legal_moves.setChecked(True if curr_legal is None else bool(curr_legal))
+        self.chk_legal_moves.toggled.connect(self.on_legal_moves_toggled)
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.show_legal_moves", "Legale Züge anzeigen:"),
+            tr_ui("settings.show_legal_moves_sub", "Zeigt dezente Punkte und Ringe für mögliche Zielfelder beim Auswählen oder Ziehen einer Figur."),
+            self.chk_legal_moves,
+        ))
+
+        self.spin_anim = NoWheelSpinBox()
+        self.spin_anim.setRange(50, 1000)
+        self.spin_anim.setSingleStep(50)
+        self.spin_anim.setSuffix(" ms")
+        self.spin_anim.setMinimumWidth(scale(115))
+        self.spin_anim.setValue(self.get_setting("anim_speed", 300))
+        self.spin_anim.valueChanged.connect(lambda v: self.set_setting("anim_speed", v))
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.anim_speed", "Animations-Tempo:"),
+            tr_ui("settings.anim_speed_sub", "Dauer einer Figurenbewegung in Millisekunden (kleiner = schneller)."),
+            self.spin_anim,
+        ))
+
+        self.combo_notation = NoWheelComboBox()
+        self.combo_notation.setMinimumWidth(scale(165))
+        self.combo_notation.addItem(tr_ui("settings.notation_standard", "Standard (English) – K, Q, R, B, N"), "en")
+        self.combo_notation.addItem(tr_ui("settings.notation_german", "Deutsch – K, D, T, L, S"), "de")
+        curr_not = self.get_setting("notation_language", "en")
+        idx_not = self.combo_notation.findData(curr_not)
+        if idx_not >= 0: self.combo_notation.setCurrentIndex(idx_not)
+        self.combo_notation.currentIndexChanged.connect(self.on_notation_language_changed)
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.notation_lang_label", "Notation-Sprache:"),
+            tr_ui("settings.notation_lang_sub", "Darstellung der Figurenbuchstaben in Variantenbaum und PGN-Ansicht."),
+            self.combo_notation,
+        ))
+
+        self.combo_ui_lang = NoWheelComboBox()
+        self.combo_ui_lang.setMinimumWidth(scale(165))
+        self.combo_ui_lang.addItem("Deutsch (DE)", "de")
+        self.combo_ui_lang.addItem("English (EN)", "en")
+        curr_ui_l = self.get_setting("ui_language", "de")
+        idx_ui_l = self.combo_ui_lang.findData(curr_ui_l)
+        if idx_ui_l >= 0: self.combo_ui_lang.setCurrentIndex(idx_ui_l)
+        self.combo_ui_lang.currentIndexChanged.connect(self.on_ui_language_changed)
+
+        w_lang = QWidget()
+        v_lang = QVBoxLayout(w_lang)
+        v_lang.setContentsMargins(0, 0, 0, 0)
+        v_lang.setSpacing(scale(3))
+        v_lang.addWidget(self.combo_ui_lang, 0, Qt.AlignmentFlag.AlignRight)
+        self.lbl_lang_hint = QLabel(tr_ui("settings.ui_lang_hint", "⚠️ Änderung erfordert einen Neustart des Programms."))
+        self.lbl_lang_hint.setWordWrap(True)
+        self.lbl_lang_hint.setStyleSheet(f"color: #64748b; font-size: {scale(10)}px; border: none; background: transparent;")
+        v_lang.addWidget(self.lbl_lang_hint, 0, Qt.AlignmentFlag.AlignRight)
+
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.ui_lang_label", "Anwendungs-Sprache:"),
+            tr_ui("settings.ui_lang_sub", "Sprache aller Menüs, Dialoge und Hinweise in Opening Fenix."),
+            w_lang,
+            is_last=True,
+        ))
+
+        v_design.addWidget(ResponsiveSplitCardBody(preview_banner, w_design_controls))
+        layout.addWidget(g_design)
+
+        # ➡️ Move-Hint Arrow (Learning & Solution) Card
+        g_sol_arrow = QGroupBox(tr_widget("settings.solution_arrow_title", "➡️ Zug-Hinweis-Pfeil (Neue Züge lernen)"))
+        v_sol = QVBoxLayout(g_sol_arrow)
+        v_sol.setContentsMargins(scale(14), scale(14), scale(14), scale(12))
+        v_sol.setSpacing(0)
+
+        curr_sol_color = self.get_setting("solution_arrow_color", "#81CDFF") or "#81CDFF"
+        curr_sol_opacity = self.get_setting("solution_arrow_opacity", 90)
+        curr_sol_opacity = 90 if curr_sol_opacity is None else max(0, min(100, int(curr_sol_opacity)))
+        curr_sol_outline = self.get_setting("solution_arrow_outline", True)
+        curr_sol_outline = True if curr_sol_outline is None else bool(curr_sol_outline)
+        curr_sol_thk = normalize_drawing_thickness_slider(self.get_setting("solution_arrow_thickness", 50))
+        curr_sol_st = self.get_setting("solution_arrow_style", "lichess") or "lichess"
+        self._solution_arrow_color = str(curr_sol_color)
+
+        # Pre-load Creator drawing style so Move-Hint preview immediately reflects active Creator arrows
+        curr_d_pal = self.get_setting("drawing_palette", "modern") or "modern"
+        curr_d_custom = self.get_setting("drawing_custom_colors", None)
+        self._drawing_custom_colors = dict(DRAWING_PALETTES["modern"])
+        if isinstance(curr_d_custom, dict):
+            for ck, cv in curr_d_custom.items():
+                if ck in self._drawing_custom_colors and QColor(str(cv)).isValid():
+                    self._drawing_custom_colors[ck] = QColor(str(cv)).name().upper()
+        curr_d_thk = normalize_drawing_thickness_slider(self.get_setting("drawing_arrow_thickness", 7))
+        curr_d_st = self.get_setting("drawing_arrow_style", "lichess") or "lichess"
+        curr_d_aop = self.get_setting("drawing_arrow_opacity", 100)
+        curr_d_aop = 100 if curr_d_aop is None else max(20, min(100, int(curr_d_aop)))
+
+        sol_preview_banner = QFrame()
+        sol_preview_banner.setObjectName("SolutionArrowPreviewBanner")
+        sol_preview_banner.setStyleSheet(f"""
+            QFrame#SolutionArrowPreviewBanner {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        v_sol_pane = QVBoxLayout(sol_preview_banner)
+        v_sol_pane.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        v_sol_pane.setSpacing(scale(8))
+
+        h_sol_header = QHBoxLayout()
+        h_sol_header.setContentsMargins(0, 0, 0, 0)
+        h_sol_header.setSpacing(scale(8))
+        lbl_sol_prev_title = QLabel(tr_ui("settings.solution_arrow_preview_title", "Live Pfeil-Vorschau"))
+        lbl_sol_prev_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: #0f172a; border: none; background: transparent;")
+        h_sol_header.addWidget(lbl_sol_prev_title)
+        h_sol_header.addStretch()
+
+        self.btn_sol_arrow_reset = QPushButton(tr_ui("settings.solution_arrow_reset_btn", "Standard wiederherstellen"))
+        self.btn_sol_arrow_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sol_arrow_reset.setFixedHeight(scale(24))
+        self.btn_sol_arrow_reset.setToolTip(tr_ui("settings.solution_arrow_reset_tooltip", "Setzt Farbe (Himmelblau), Pfeil-Stärke (100%), Deckkraft (90%) und weiße Umrandung auf Standard zurück."))
+        self.btn_sol_arrow_reset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(1)}px {scale(8)}px;
+                font-size: {scale(10)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+        self.btn_sol_arrow_reset.clicked.connect(self.on_solution_arrow_reset)
+        h_sol_header.addWidget(self.btn_sol_arrow_reset)
+        v_sol_pane.addLayout(h_sol_header)
+
+        self.solution_arrow_preview_widget = SolutionArrowPreviewWidget(
+            theme_key=self.combo_theme.currentData() or "Braun (Klassisch)",
+            arrow_color=self._solution_arrow_color,
+            arrow_opacity=curr_sol_opacity,
+            arrow_outline=curr_sol_outline,
+            arrow_thickness=curr_sol_thk,
+            arrow_style=curr_sol_st,
+            creator_palette=curr_d_pal,
+            creator_custom_colors=self._drawing_custom_colors,
+            creator_arrow_opacity=curr_d_aop,
+            creator_arrow_thickness=curr_d_thk,
+            creator_arrow_style=curr_d_st,
+        )
+        v_sol_pane.addWidget(self.solution_arrow_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
+
+        # Compact 2-item vertical legend below preview
+        v_sol_legend = QVBoxLayout()
+        v_sol_legend.setContentsMargins(0, 0, 0, 0)
+        v_sol_legend.setSpacing(scale(4))
+
+        self._lbl_legend_hint_dot = QLabel()
+        self._lbl_legend_hint_dot.setFixedSize(scale(11), scale(11))
+        lbl_legend_hint = QLabel(tr_ui("settings.solution_arrow_legend_hint", "Oben: Dein Zug-Hinweis-Pfeil"))
+        lbl_legend_hint.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 600; color: #0f172a; border: none; background: transparent;")
+        h_leg_1 = QHBoxLayout()
+        h_leg_1.setContentsMargins(0, 0, 0, 0)
+        h_leg_1.setSpacing(scale(6))
+        h_leg_1.addWidget(self._lbl_legend_hint_dot)
+        h_leg_1.addWidget(lbl_legend_hint)
+        h_leg_1.addStretch()
+        v_sol_legend.addLayout(h_leg_1)
+
+        self._lbl_legend_creator_dot = QLabel()
+        self._lbl_legend_creator_dot.setFixedSize(scale(11), scale(11))
+        creator_green_hex = (
+            self._drawing_custom_colors.get("green", "#22C55E")
+            if curr_d_pal == "custom"
+            else DRAWING_PALETTES.get(curr_d_pal, DRAWING_PALETTES["modern"]).get("green", "#22C55E")
+        )
+        self._lbl_legend_creator_dot.setStyleSheet(f"background-color: {creator_green_hex}; border: 1px solid rgba(15, 23, 42, 0.2); border-radius: {scale(3)}px;")
+        lbl_legend_creator = QLabel(tr_ui("settings.solution_arrow_legend_creator", "Unten: Kommentar-Pfeil (Creator)"))
+        lbl_legend_creator.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 500; color: #475569; border: none; background: transparent;")
+        h_leg_2 = QHBoxLayout()
+        h_leg_2.setContentsMargins(0, 0, 0, 0)
+        h_leg_2.setSpacing(scale(6))
+        h_leg_2.addWidget(self._lbl_legend_creator_dot)
+        h_leg_2.addWidget(lbl_legend_creator)
+        h_leg_2.addStretch()
+        v_sol_legend.addLayout(h_leg_2)
+        v_sol_pane.addLayout(v_sol_legend)
+
+        # Right Controls Pane
+        w_sol_controls = QWidget()
+        v_sol_controls = QVBoxLayout(w_sol_controls)
+        v_sol_controls.setContentsMargins(0, 0, 0, 0)
+        v_sol_controls.setSpacing(0)
+
+        self.btn_sol_arrow_color = QPushButton()
+        self.btn_sol_arrow_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_sol_arrow_color.setFixedHeight(scale(30))
+        self.btn_sol_arrow_color.setMinimumWidth(scale(165))
+        self.btn_sol_arrow_color.clicked.connect(self.on_solution_arrow_color_clicked)
+        self._update_solution_arrow_color_button()
+
+        v_sol_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_color", "Pfeilfarbe:"),
+            tr_ui("settings.solution_arrow_color_sub", "Beliebige Farbe für den Zug-Hinweis-Pfeil beim Lernen neuer Züge und bei Lösungen."),
+            self.btn_sol_arrow_color,
+        ))
+
+        self.combo_sol_arrow_style = self._create_arrow_style_combo(curr_sol_st)
+        self.combo_sol_arrow_style.setMinimumWidth(scale(165))
+        self.combo_sol_arrow_style.currentIndexChanged.connect(self.on_solution_arrow_style_changed)
+        v_sol_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.arrow_style", "Pfeil-Stil:"),
+            tr_ui("settings.solution_arrow_style_sub", "Form des Zug-Hinweis-Pfeils (Standard = Lichess-Stil)."),
+            self.combo_sol_arrow_style,
+        ))
+
+        self.slider_sol_arrow_thickness = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_sol_arrow_thickness.setRange(0, 100)
+        self.slider_sol_arrow_thickness.setSingleStep(5)
+        self.slider_sol_arrow_thickness.setPageStep(10)
+        self.slider_sol_arrow_thickness.setFixedWidth(scale(150))
+        self.slider_sol_arrow_thickness.setValue(curr_sol_thk)
+        self.slider_sol_arrow_thickness.valueChanged.connect(self.on_solution_arrow_thickness_changed)
+
+        self.lbl_sol_arrow_thickness = QLabel(f"{round(drawing_thickness_to_scale(curr_sol_thk) * 100)}%")
+        self.lbl_sol_arrow_thickness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sol_arrow_thickness.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_sol_arrow_thickness.setFixedWidth(scale(50))
+
+        w_sol_thk = QWidget()
+        h_sol_thk = QHBoxLayout(w_sol_thk)
+        h_sol_thk.setContentsMargins(0, 0, 0, 0)
+        h_sol_thk.setSpacing(scale(8))
+        h_sol_thk.addWidget(self.slider_sol_arrow_thickness)
+        h_sol_thk.addWidget(self.lbl_sol_arrow_thickness)
+
+        v_sol_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_thickness", "Pfeil-Stärke:"),
+            tr_ui("settings.solution_arrow_thickness_sub", "Stufenlose Breite für den Zug-Hinweis-Pfeil (feine Steuerung um 100 %, stärkere Anpassung an den Rändern)."),
+            w_sol_thk,
+        ))
+
+        self.slider_sol_arrow_opacity = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_sol_arrow_opacity.setRange(0, 100)
+        self.slider_sol_arrow_opacity.setSingleStep(5)
+        self.slider_sol_arrow_opacity.setPageStep(10)
+        self.slider_sol_arrow_opacity.setFixedWidth(scale(150))
+        self.slider_sol_arrow_opacity.setValue(curr_sol_opacity)
+        self.slider_sol_arrow_opacity.valueChanged.connect(self.on_solution_arrow_opacity_changed)
+
+        self.lbl_sol_arrow_opacity = QLabel(f"{curr_sol_opacity}%")
+        self.lbl_sol_arrow_opacity.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sol_arrow_opacity.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_sol_arrow_opacity.setFixedWidth(scale(50))
+
+        w_sol_op = QWidget()
+        h_sol_op = QHBoxLayout(w_sol_op)
+        h_sol_op.setContentsMargins(0, 0, 0, 0)
+        h_sol_op.setSpacing(scale(8))
+        h_sol_op.addWidget(self.slider_sol_arrow_opacity)
+        h_sol_op.addWidget(self.lbl_sol_arrow_opacity)
+
+        v_sol_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_opacity", "Deckkraft (Transparenz):"),
+            tr_ui("settings.solution_arrow_opacity_sub", "Steuert wie kräftig oder dezent der Pfeil ist (0% = unsichtbar, nur Schattenfigur)."),
+            w_sol_op,
+        ))
+
+        self.chk_sol_arrow_outline = QCheckBox(tr_ui("settings.solution_arrow_outline_chk", "Aktiviert"))
+        self.chk_sol_arrow_outline.setChecked(curr_sol_outline)
+        self.chk_sol_arrow_outline.toggled.connect(self.on_solution_arrow_outline_toggled)
+        v_sol_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_outline", "Weiße Umrandung:"),
+            tr_ui("settings.solution_arrow_outline_sub", "Zeichnet eine helle Kontur um den Pfeil für maximalen Kontrast auf jedem Brett-Design."),
+            self.chk_sol_arrow_outline,
+            is_last=True,
+        ))
+
+        v_sol.addWidget(ResponsiveSplitCardBody(sol_preview_banner, w_sol_controls))
+        layout.addWidget(g_sol_arrow)
+
+        # 🎨 Comment Arrows & Square Highlights (Creator Drawings) Card
+        g_drawings = QGroupBox(tr_widget("settings.drawings_title", "🎨 Kommentar-Pfeile & Feld-Markierungen"))
+        v_draw = QVBoxLayout(g_drawings)
+        v_draw.setContentsMargins(scale(14), scale(14), scale(14), scale(12))
+        v_draw.setSpacing(0)
+
+        curr_d_hl = self.get_setting("drawing_highlight_style", "frame") or "frame"
+        curr_d_ff = self.get_setting("drawing_frame_fill_enabled", False)
+        curr_d_ff = False if curr_d_ff is None else bool(curr_d_ff)
+        curr_d_ffo = self.get_setting("drawing_frame_fill_opacity", 15)
+        curr_d_ffo = 15 if curr_d_ffo is None else max(0, min(100, int(curr_d_ffo)))
+        curr_d_hop = self.get_setting("drawing_highlight_opacity", 100)
+        curr_d_hop = 100 if curr_d_hop is None else max(20, min(100, int(curr_d_hop)))
+        curr_d_learn = self.get_setting("show_drawings_learn_new", True)
+        curr_d_learn = True if curr_d_learn is None else bool(curr_d_learn)
+        curr_d_end = self.get_setting("show_drawings_review_end", True)
+        curr_d_end = True if curr_d_end is None else bool(curr_d_end)
+
+        draw_preview_banner = QFrame()
+        draw_preview_banner.setObjectName("CreatorDrawingsPreviewBanner")
+        draw_preview_banner.setStyleSheet(f"""
+            QFrame#CreatorDrawingsPreviewBanner {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        v_draw_pane = QVBoxLayout(draw_preview_banner)
+        v_draw_pane.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        v_draw_pane.setSpacing(scale(8))
+
+        h_draw_header = QHBoxLayout()
+        h_draw_header.setContentsMargins(0, 0, 0, 0)
+        h_draw_header.setSpacing(scale(8))
+        lbl_draw_prev_title = QLabel(tr_ui("settings.drawings_preview_title", "Live Zeichnungs-Vorschau"))
+        lbl_draw_prev_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: #0f172a; border: none; background: transparent;")
+        h_draw_header.addWidget(lbl_draw_prev_title)
+        h_draw_header.addStretch()
+
+        self.btn_drawings_reset = QPushButton(tr_ui("settings.solution_arrow_reset_btn", "Standard wiederherstellen"))
+        self.btn_drawings_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_drawings_reset.setFixedHeight(scale(24))
+        self.btn_drawings_reset.setToolTip(tr_ui("settings.drawings_reset_tooltip", "Setzt alle Zeichnungs-Einstellungen auf den Opening-Fenix-Standard zurück."))
+        self.btn_drawings_reset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(1)}px {scale(8)}px;
+                font-size: {scale(10)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+        self.btn_drawings_reset.clicked.connect(self.on_drawing_style_reset)
+        h_draw_header.addWidget(self.btn_drawings_reset)
+        v_draw_pane.addLayout(h_draw_header)
+
+        self.creator_drawings_preview_widget = CreatorDrawingsPreviewWidget(
+            theme_key=self.combo_theme.currentData() or "Braun (Klassisch)",
+            palette=curr_d_pal,
+            custom_colors=self._drawing_custom_colors,
+            highlight_style=curr_d_hl,
+            frame_fill_enabled=curr_d_ff,
+            frame_fill_opacity=curr_d_ffo,
+            arrow_opacity=curr_d_aop,
+            highlight_opacity=curr_d_hop,
+            arrow_thickness=curr_d_thk,
+            arrow_style=curr_d_st,
+        )
+        v_draw_pane.addWidget(self.creator_drawings_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
+
+        lbl_draw_how = QLabel(tr_ui(
+            "settings.drawings_controls_hint",
+            "Rechtsklick = Feld markieren  ·  Rechtsklick + Ziehen = Pfeil zeichnen"
+        ))
+        lbl_draw_how.setWordWrap(True)
+        lbl_draw_how.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 600; color: #334155; border: none; background: transparent;")
+        v_draw_pane.addWidget(lbl_draw_how)
+
+        # Dynamic keybinding color legend below preview
+        self._drawing_shortcut_grid = QGridLayout()
+        self._drawing_shortcut_grid.setContentsMargins(0, 0, 0, 0)
+        self._drawing_shortcut_grid.setHorizontalSpacing(scale(10))
+        self._drawing_shortcut_grid.setVerticalSpacing(scale(4))
+        self._drawing_shortcut_dots = {}
+        self._drawing_shortcut_labels = {}
+        for idx_c, col_key in enumerate(["green", "red", "yellow", "blue", "orange"]):
+            w_pill = QWidget()
+            w_pill.setStyleSheet("background: transparent; border: none;")
+            h_pill = QHBoxLayout(w_pill)
+            h_pill.setContentsMargins(0, 0, 0, 0)
+            h_pill.setSpacing(scale(5))
+            dot = QLabel()
+            dot.setFixedSize(scale(10), scale(10))
+            lbl = QLabel()
+            lbl.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 500; color: #475569; border: none; background: transparent;")
+            h_pill.addWidget(dot)
+            h_pill.addWidget(lbl)
+            h_pill.addStretch()
+            self._drawing_shortcut_dots[col_key] = dot
+            self._drawing_shortcut_labels[col_key] = lbl
+            self._drawing_shortcut_grid.addWidget(w_pill, idx_c // 2, idx_c % 2)
+        v_draw_pane.addLayout(self._drawing_shortcut_grid)
+
+        # Right Controls Pane
+        w_draw_controls = QWidget()
+        v_draw_controls = QVBoxLayout(w_draw_controls)
+        v_draw_controls.setContentsMargins(0, 0, 0, 0)
+        v_draw_controls.setSpacing(0)
+
+        self.combo_drawing_palette = NoWheelComboBox()
+        self.combo_drawing_palette.setMinimumWidth(scale(185))
+        self.combo_drawing_palette.addItem(tr_ui("settings.drawing_palette_modern", "Opening Fenix (Modern)"), "modern")
+        self.combo_drawing_palette.addItem(tr_ui("settings.drawing_palette_lichess", "Lichess Klassisch"), "lichess")
+        self.combo_drawing_palette.addItem(tr_ui("settings.drawing_palette_chessbase", "ChessBase Klassisch"), "chessbase")
+        self.combo_drawing_palette.addItem(tr_ui("settings.drawing_palette_colorblind", "Farbenblind-freundlich"), "colorblind")
+        self.combo_drawing_palette.addItem(tr_ui("settings.drawing_palette_custom", "Benutzerdefiniert…"), "custom")
+        idx_dp = self.combo_drawing_palette.findData(curr_d_pal)
+        if idx_dp >= 0:
+            self.combo_drawing_palette.setCurrentIndex(idx_dp)
+        self.combo_drawing_palette.currentIndexChanged.connect(self.on_drawing_style_changed)
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawing_palette", "Farbpalette:"),
+            tr_ui("settings.drawing_palette_sub", "Behält die PGN-Standardfarben (Grün, Rot, Gelb, Blau, Orange) bei und passt den Farbstil an."),
+            self.combo_drawing_palette,
+        ))
+
+        # Collapsible Custom Colors sub-panel (visible when "custom" palette is selected)
+        self.w_custom_drawing_colors = QFrame()
+        self.w_custom_drawing_colors.setObjectName("CustomDrawingColorsPanel")
+        self.w_custom_drawing_colors.setStyleSheet(f"""
+            QFrame#CustomDrawingColorsPanel {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(8)}px;
+                margin: {scale(4)}px 0 {scale(6)}px 0;
+            }}
+        """)
+        v_cust = QVBoxLayout(self.w_custom_drawing_colors)
+        v_cust.setContentsMargins(scale(10), scale(8), scale(10), scale(8))
+        v_cust.setSpacing(scale(6))
+
+        lbl_pgn_info = QLabel(tr_ui(
+            "settings.drawing_custom_pgn_info",
+            "ℹ️ Schach-Standard (PGN [%cal] / [%csl]): Schachprogramme (ChessBase, Lichess, Chess.com) speichern "
+            "Zeichnungen in festen Bedeutungs-Slots (Grün = Hauptidee, Rot = Drohung/Fehler, Gelb = Alternative, "
+            "Blau = Nebenplan, Orange = Extra). Deine benutzerdefinierten Farben ändern nur die Darstellung bei dir — "
+            "exportierte PGNs bleiben 100 % standardkompatibel."
+        ))
+        lbl_pgn_info.setWordWrap(True)
+        lbl_pgn_info.setStyleSheet(f"font-size: {scale(10)}px; color: #475569; border: none; background: transparent;")
+        v_cust.addWidget(lbl_pgn_info)
+
+        h_cust_btns = QHBoxLayout()
+        h_cust_btns.setContentsMargins(0, 0, 0, 0)
+        h_cust_btns.setSpacing(scale(6))
+        self._custom_drawing_color_buttons = {}
+        slot_labels = {
+            "green": tr_ui("settings.drawing_slot_green", "Grün"),
+            "red": tr_ui("settings.drawing_slot_red", "Rot"),
+            "yellow": tr_ui("settings.drawing_slot_yellow", "Gelb"),
+            "blue": tr_ui("settings.drawing_slot_blue", "Blau"),
+            "orange": tr_ui("settings.drawing_slot_orange", "Orange"),
+        }
+        for col_key, slot_name in slot_labels.items():
+            btn = QPushButton()
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedHeight(scale(26))
+            btn.clicked.connect(lambda _=False, ck=col_key: self.on_custom_drawing_color_clicked(ck))
+            self._custom_drawing_color_buttons[col_key] = (btn, slot_name)
+            h_cust_btns.addWidget(btn)
+        h_cust_btns.addStretch()
+        v_cust.addLayout(h_cust_btns)
+        self._refresh_custom_drawing_color_buttons()
+        self.w_custom_drawing_colors.setVisible(curr_d_pal == "custom")
+        v_draw_controls.addWidget(self.w_custom_drawing_colors)
+
+        # 2. Square highlight style
+        self.combo_drawing_hl_style = NoWheelComboBox()
+        self.combo_drawing_hl_style.setMinimumWidth(scale(185))
+        self.combo_drawing_hl_style.addItem(tr_ui("settings.drawing_hl_circle", "Ring / Kreis (Standard)"), "circle")
+        self.combo_drawing_hl_style.addItem(tr_ui("settings.drawing_hl_fill", "Gefülltes Feld (Chess.com / ChessBase)"), "fill")
+        self.combo_drawing_hl_style.addItem(tr_ui("settings.drawing_hl_frame", "Abgerundeter Rahmen"), "frame")
+        idx_dh = self.combo_drawing_hl_style.findData(curr_d_hl)
+        if idx_dh >= 0:
+            self.combo_drawing_hl_style.setCurrentIndex(idx_dh)
+        self.combo_drawing_hl_style.currentIndexChanged.connect(self.on_drawing_style_changed)
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawing_hl_style", "Feld-Markierungsstil:"),
+            tr_ui("settings.drawing_hl_style_sub", "Darstellung von markierten Feldern ([%csl]) im Creator und im Trainer."),
+            self.combo_drawing_hl_style,
+        ))
+
+        # 2b. Conditional Rounded Frame inner-fill toggle + opacity slider (visible when "frame" is selected)
+        self.chk_drawing_frame_fill = QCheckBox(tr_ui("settings.drawing_frame_fill_chk", "Füllung"))
+        self.chk_drawing_frame_fill.setChecked(curr_d_ff)
+        self.chk_drawing_frame_fill.toggled.connect(self.on_drawing_frame_fill_toggled)
+
+        self.slider_drawing_frame_fill_op = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_drawing_frame_fill_op.setRange(0, 100)
+        self.slider_drawing_frame_fill_op.setSingleStep(5)
+        self.slider_drawing_frame_fill_op.setPageStep(10)
+        self.slider_drawing_frame_fill_op.setFixedWidth(scale(120))
+        self.slider_drawing_frame_fill_op.setValue(curr_d_ffo)
+        self.slider_drawing_frame_fill_op.setEnabled(curr_d_ff)
+        self.slider_drawing_frame_fill_op.valueChanged.connect(self.on_drawing_frame_fill_opacity_changed)
+
+        self.lbl_drawing_frame_fill_op = QLabel(f"{curr_d_ffo}%")
+        self.lbl_drawing_frame_fill_op.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_drawing_frame_fill_op.setEnabled(curr_d_ff)
+        self.lbl_drawing_frame_fill_op.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_drawing_frame_fill_op.setFixedWidth(scale(50))
+
+        w_frame_fill = QWidget()
+        h_frame_fill = QHBoxLayout(w_frame_fill)
+        h_frame_fill.setContentsMargins(0, 0, 0, 0)
+        h_frame_fill.setSpacing(scale(8))
+        h_frame_fill.addWidget(self.chk_drawing_frame_fill)
+        h_frame_fill.addWidget(self.slider_drawing_frame_fill_op)
+        h_frame_fill.addWidget(self.lbl_drawing_frame_fill_op)
+
+        self.row_drawing_frame_fill = self._make_compact_row(
+            tr_ui("settings.drawing_frame_fill", "Innenfüllung im Rahmen:"),
+            tr_ui("settings.drawing_frame_fill_sub", "Legt fest, ob das Feld innerhalb des abgerundeten Rahmens farbig getönt wird und wie stark."),
+            w_frame_fill,
+        )
+        self.row_drawing_frame_fill.setVisible(curr_d_hl == "frame")
+        v_draw_controls.addWidget(self.row_drawing_frame_fill)
+
+        # 3. Arrow shape style dropdown
+        self.combo_drawing_arrow_style = self._create_arrow_style_combo(curr_d_st)
+        self.combo_drawing_arrow_style.setMinimumWidth(scale(185))
+        self.combo_drawing_arrow_style.currentIndexChanged.connect(self.on_drawing_style_changed)
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.arrow_style", "Pfeil-Stil:"),
+            tr_ui("settings.drawing_arrow_style_sub", "Form der Kommentar-Pfeile auf dem Brett (Standard = Lichess-Stil)."),
+            self.combo_drawing_arrow_style,
+        ))
+
+        # 4. Arrow thickness
+        self.slider_drawing_thickness = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_drawing_thickness.setRange(0, 100)
+        self.slider_drawing_thickness.setSingleStep(5)
+        self.slider_drawing_thickness.setPageStep(10)
+        self.slider_drawing_thickness.setFixedWidth(scale(150))
+        self.slider_drawing_thickness.setValue(curr_d_thk)
+        self.slider_drawing_thickness.valueChanged.connect(self.on_drawing_thickness_changed)
+
+        self.lbl_drawing_thickness = QLabel(f"{round(drawing_thickness_to_scale(curr_d_thk) * 100)}%")
+        self.lbl_drawing_thickness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_drawing_thickness.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_drawing_thickness.setFixedWidth(scale(50))
+
+        w_d_thk = QWidget()
+        h_d_thk = QHBoxLayout(w_d_thk)
+        h_d_thk.setContentsMargins(0, 0, 0, 0)
+        h_d_thk.setSpacing(scale(8))
+        h_d_thk.addWidget(self.slider_drawing_thickness)
+        h_d_thk.addWidget(self.lbl_drawing_thickness)
+
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawing_thickness", "Pfeil-Stärke:"),
+            tr_ui("settings.drawing_thickness_sub", "Stufenlose Breite für Kommentar-Pfeile (feine Steuerung um 100 %, stärkere Anpassung an den Rändern)."),
+            w_d_thk,
+        ))
+
+        # 5. Arrow opacity
+        self.slider_drawing_arrow_op = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_drawing_arrow_op.setRange(20, 100)
+        self.slider_drawing_arrow_op.setSingleStep(5)
+        self.slider_drawing_arrow_op.setPageStep(10)
+        self.slider_drawing_arrow_op.setFixedWidth(scale(150))
+        self.slider_drawing_arrow_op.setValue(curr_d_aop)
+        self.slider_drawing_arrow_op.valueChanged.connect(self.on_drawing_arrow_opacity_changed)
+
+        self.lbl_drawing_arrow_op = QLabel(f"{curr_d_aop}%")
+        self.lbl_drawing_arrow_op.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_drawing_arrow_op.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_drawing_arrow_op.setFixedWidth(scale(50))
+
+        w_d_aop = QWidget()
+        h_d_aop = QHBoxLayout(w_d_aop)
+        h_d_aop.setContentsMargins(0, 0, 0, 0)
+        h_d_aop.setSpacing(scale(8))
+        h_d_aop.addWidget(self.slider_drawing_arrow_op)
+        h_d_aop.addWidget(self.lbl_drawing_arrow_op)
+
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawing_arrow_opacity", "Deckkraft Pfeile:"),
+            tr_ui("settings.drawing_arrow_opacity_sub", "Transparenz für Kommentar-Pfeile ([%cal]) unabhängig von Feld-Markierungen."),
+            w_d_aop,
+        ))
+
+        # 6. Square highlight opacity
+        self.slider_drawing_hl_op = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_drawing_hl_op.setRange(20, 100)
+        self.slider_drawing_hl_op.setSingleStep(5)
+        self.slider_drawing_hl_op.setPageStep(10)
+        self.slider_drawing_hl_op.setFixedWidth(scale(150))
+        self.slider_drawing_hl_op.setValue(curr_d_hop)
+        self.slider_drawing_hl_op.valueChanged.connect(self.on_drawing_hl_opacity_changed)
+
+        self.lbl_drawing_hl_op = QLabel(f"{curr_d_hop}%")
+        self.lbl_drawing_hl_op.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_drawing_hl_op.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_drawing_hl_op.setFixedWidth(scale(50))
+
+        w_d_hop = QWidget()
+        h_d_hop = QHBoxLayout(w_d_hop)
+        h_d_hop.setContentsMargins(0, 0, 0, 0)
+        h_d_hop.setSpacing(scale(8))
+        h_d_hop.addWidget(self.slider_drawing_hl_op)
+        h_d_hop.addWidget(self.lbl_drawing_hl_op)
+
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawing_hl_opacity", "Deckkraft Feld-Markierungen:"),
+            tr_ui("settings.drawing_hl_opacity_sub", "Separate Transparenz für Kreise, Rahmen oder gefüllte Felder ([%csl])."),
+            w_d_hop,
+        ))
+
+        # 7. Trainer visibility checkboxes (tight vertical stack so labels never clip on HiDPI)
+        self.chk_drawings_learn_new = QCheckBox(tr_ui("settings.drawings_show_learn_new", "Beim Lernen neuer Züge"))
+        self.chk_drawings_learn_new.setChecked(curr_d_learn)
+        self.chk_drawings_learn_new.toggled.connect(self.on_drawing_visibility_changed)
+
+        self.chk_drawings_review_end = QCheckBox(tr_ui("settings.drawings_show_review_end", "Am Variantenende (Gelernte Züge)"))
+        self.chk_drawings_review_end.setChecked(curr_d_end)
+        self.chk_drawings_review_end.toggled.connect(self.on_drawing_visibility_changed)
+
+        w_d_vis = QWidget()
+        v_d_vis = QVBoxLayout(w_d_vis)
+        v_d_vis.setContentsMargins(0, 0, 0, 0)
+        v_d_vis.setSpacing(scale(4))
+        v_d_vis.addWidget(self.chk_drawings_learn_new)
+        v_d_vis.addWidget(self.chk_drawings_review_end)
+
+        v_draw_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.drawings_trainer_visibility", "Im Trainer anzeigen:"),
+            tr_ui("settings.drawings_trainer_visibility_sub", "Steuert, wann im Creator eingegebene Pfeile und Feld-Markierungen beim Training eingeblendet werden."),
+            w_d_vis,
+            is_last=True,
+        ))
+
+        self._refresh_drawing_shortcut_legend()
+        v_draw.addWidget(ResponsiveSplitCardBody(draw_preview_banner, w_draw_controls))
+        layout.addWidget(g_drawings)
+
+        # 🔊 Sound & Volume Card
+        g_audio = QGroupBox(tr_widget("settings.audio_title", "🔊 Klang & Lautstärke"))
+        v_audio = QVBoxLayout(g_audio)
+        v_audio.setSpacing(0)
+
+        self.volume_slider = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(scale(200))
+        self.volume_slider.setValue(int(self.get_setting("master_volume", 100)))
+        self.volume_slider.valueChanged.connect(self.on_volume_changed)
+        self.volume_slider.sliderReleased.connect(self.on_volume_slider_released)
+
+        self.lbl_volume = QLabel(f"{self.volume_slider.value()}%")
+        self.lbl_volume.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_volume.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(8)}px;
+            font-weight: 700;
+            min-width: {scale(44)}px;
+        """)
+        w_vol = QWidget()
+        h_vol = QHBoxLayout(w_vol)
+        h_vol.setContentsMargins(0, 0, 0, 0)
+        h_vol.setSpacing(scale(10))
+        h_vol.addWidget(self.volume_slider)
+        h_vol.addWidget(self.lbl_volume)
+
+        v_audio.addWidget(self._make_hairline_row(
+            tr_ui("settings.volume", "Gesamtlautstärke:"),
+            tr_ui("settings.volume_sub", "Lautstärke für Zuggeräusche, Schlag-Effekte und Trainings-Feedback."),
+            w_vol,
+            is_last=True
+        ))
+        layout.addWidget(g_audio)
+
+        # 🧱 Creator Workspace Tab Visibility Card
+        g_tabs = QGroupBox(tr_widget("repo_settings.tab_config_title", "🧱 Creator Tab-Konfiguration"))
+        v_tabs = QVBoxLayout(g_tabs)
+        v_tabs.setSpacing(scale(8))
+        lbl_tab_info = QLabel(tr_ui("repo_settings.tab_info", "Wähle aus, welche Tabs in der Creator-Ansicht (unten rechts) angezeigt werden sollen:"))
+        lbl_tab_info.setWordWrap(True)
+        lbl_tab_info.setStyleSheet(f"color: #64748b; font-size: {scale(12)}px; margin-bottom: {scale(4)}px;")
+        v_tabs.addWidget(lbl_tab_info)
+
+        active_tabs = self.get_config().get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
+        self.chk_details = QCheckBox(tr_widget("repo_settings.tab_details", "📋 Details (Position-Infos)"))
+        self.chk_analysis = QCheckBox(tr_widget("repo_settings.tab_analysis", "🧠 Analyse (Engine & Lichess)"))
+        self.chk_transpositions = QCheckBox(tr_widget("repo_settings.tab_transpositions", "🔄 Transpositionen"))
+        self.chk_holes = QCheckBox(tr_widget("repo_settings.tab_search_mode", "🕳️ Suchmodus (Lücken)"))
+        self.chk_kontrolle = QCheckBox(tr_widget("repo_settings.tab_control", "✅ Kontrolle (Varianten-Filter)"))
+
+        grid_tabs = QGridLayout()
+        grid_tabs.setSpacing(scale(10))
+        tab_items = [
+            (self.chk_details, "DETAILS"),
+            (self.chk_analysis, "ANALYSIS"),
+            (self.chk_transpositions, "TRANSPOSITIONS"),
+            (self.chk_holes, "HOLES"),
+            (self.chk_kontrolle, "KONTROLLE")
+        ]
+        for idx_t, (chk, key) in enumerate(tab_items):
+            chk.setChecked(key in active_tabs)
+            chk.toggled.connect(self.save_creator_tab_settings)
+            grid_tabs.addWidget(chk, idx_t // 2, idx_t % 2)
+        v_tabs.addLayout(grid_tabs)
+        layout.addWidget(g_tabs)
+
+        # Editor & Rechtschreibung Group
+        g_editor = QGroupBox(tr_widget("repo_settings.group_editor", "✍️ Kommentar-Editor & Rechtschreibung"))
+        v_editor = QVBoxLayout(g_editor)
+        v_editor.setContentsMargins(scale(16), scale(16), scale(16), scale(16))
+        v_editor.setSpacing(scale(8))
+        self.chk_spellcheck = QCheckBox(tr_widget("repo_settings.chk_spellcheck", "Automatische Rechtschreibprüfung in Kommentaren aktivieren"))
+        from opening_fenix.core.spellcheck_service import get_spellcheck_service
+        self.chk_spellcheck.setChecked(get_spellcheck_service().is_enabled())
+        self.chk_spellcheck.toggled.connect(self.on_spellcheck_toggled)
+        v_editor.addWidget(self.chk_spellcheck)
+        layout.addWidget(g_editor)
+
+        self.slider_vol = self.volume_slider
+        self.combo_not = self.combo_notation
+        layout.addStretch()
+
+    def on_spellcheck_toggled(self, checked):
+        from opening_fenix.core.spellcheck_service import get_spellcheck_service
+        get_spellcheck_service().set_enabled(checked)
+        if self.main_window and hasattr(self.main_window, '_refresh_spell_checkers'):
+            self.main_window._refresh_spell_checkers()
+
+    def on_theme_changed(self, *args):
+        theme_name = self.combo_theme.currentData() or self.combo_theme.currentText()
+        self.set_setting("theme", theme_name)
+        if hasattr(self, 'board_preview_widget') and self.board_preview_widget:
+            hl_name = self.combo_highlight.currentData() or self.combo_highlight.currentText()
+            self.board_preview_widget.set_preview_state(theme_name, hl_name)
+        if hasattr(self, 'solution_arrow_preview_widget') and self.solution_arrow_preview_widget:
+            self.solution_arrow_preview_widget.set_preview_state(theme_key=theme_name)
+        if hasattr(self, 'creator_drawings_preview_widget') and self.creator_drawings_preview_widget:
+            self.creator_drawings_preview_widget.set_preview_state(theme_key=theme_name)
+        if self.main_window and hasattr(self.main_window, 'apply_theme'):
+            self.main_window.apply_theme()
+        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_theme'):
+            self.main_window.board_widget.set_theme(theme_name)
+
+    def on_highlight_color_changed(self, *args):
+        color_name = self.combo_highlight.currentData() or self.combo_highlight.currentText()
+        self.set_setting("highlight_color", color_name)
+        if hasattr(self, 'board_preview_widget') and self.board_preview_widget:
+            theme_name = self.combo_theme.currentData() or self.combo_theme.currentText()
+            self.board_preview_widget.set_preview_state(theme_name, color_name)
+        if self.main_window and hasattr(self.main_window, 'apply_theme'):
+            self.main_window.apply_theme()
+        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_highlight_color'):
+            self.main_window.board_widget.set_highlight_color(color_name)
+
+    def on_legal_moves_toggled(self, checked: bool):
+        self.set_setting("show_legal_moves", bool(checked))
+        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_show_legal_moves'):
+            self.main_window.board_widget.set_show_legal_moves(bool(checked))
+        app = QApplication.instance()
+        if app:
+            for w in app.topLevelWidgets():
+                try:
+                    if not sip.isdeleted(w) and hasattr(w, 'board_widget') and hasattr(w.board_widget, 'set_show_legal_moves'):
+                        w.board_widget.set_show_legal_moves(bool(checked))
+                except Exception:
+                    pass
+
+    def _update_solution_arrow_color_button(self):
+        if not hasattr(self, 'btn_sol_arrow_color') or not self.btn_sol_arrow_color:
+            return
+        col_hex = (getattr(self, '_solution_arrow_color', '#81CDFF') or '#81CDFF').upper()
+        c = QColor(col_hex)
+        if not c.isValid():
+            c = QColor('#81CDFF')
+            col_hex = '#81CDFF'
+        sw_px = max(14, scale(14))
+        pix = QPixmap(sw_px * 2, sw_px * 2)
+        pix.fill(Qt.GlobalColor.transparent)
+        pix.setDevicePixelRatio(2)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(c)
+        p.setPen(QPen(QColor(15, 23, 42, 70), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, sw_px - 1, sw_px - 1), 3.5, 3.5)
+        p.end()
+        self.btn_sol_arrow_color.setIcon(QIcon(pix))
+        self.btn_sol_arrow_color.setIconSize(QSize(sw_px, sw_px))
+        if col_hex == "#81CDFF":
+            label_text = tr_ui("settings.solution_arrow_color_sky_blue", "Himmelblau")
+        else:
+            label_text = col_hex
+        self.btn_sol_arrow_color.setText(f"  {label_text}")
+        self.btn_sol_arrow_color.setToolTip(col_hex)
+        self.btn_sol_arrow_color.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(12)}px;
+                font-weight: 600;
+                text-align: left;
+            }}
+            QPushButton:hover {{
+                background-color: #f8fafc;
+                border-color: #64748b;
+            }}
+        """)
+        if hasattr(self, '_lbl_legend_hint_dot') and self._lbl_legend_hint_dot:
+            self._lbl_legend_hint_dot.setStyleSheet(
+                f"background-color: {col_hex}; border: 1px solid rgba(15, 23, 42, 0.25); border-radius: {scale(3)}px;"
+            )
+
+    def _create_arrow_style_combo(self, current_style: str = "lichess") -> NoWheelComboBox:
+        """Creates a localized arrow-shape selector defaulting to Lichess style."""
+        combo = NoWheelComboBox()
+        combo.setMinimumWidth(scale(220))
+        combo.addItem(tr_ui("settings.arrow_style_lichess", "Lichess (Standard)"), "lichess")
+        combo.addItem(tr_ui("settings.arrow_style_chessbase", "ChessBase (Verjüngt)"), "chessbase")
+        combo.addItem(tr_ui("settings.arrow_style_chevron", "Modern / Spitz (Chevron)"), "chevron")
+        combo.addItem(tr_ui("settings.arrow_style_hollow", "Hohl / Kontur (Umriss)"), "hollow")
+        idx = combo.findData(current_style)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        return combo
+
+    def _apply_solution_arrow_settings(self):
+        col = getattr(self, '_solution_arrow_color', '#81CDFF') or '#81CDFF'
+        opacity = self.slider_sol_arrow_opacity.value() if hasattr(self, 'slider_sol_arrow_opacity') else 90
+        outline = self.chk_sol_arrow_outline.isChecked() if hasattr(self, 'chk_sol_arrow_outline') else True
+        thickness = self.slider_sol_arrow_thickness.value() if hasattr(self, 'slider_sol_arrow_thickness') else 50
+        style = self.combo_sol_arrow_style.currentData() if hasattr(self, 'combo_sol_arrow_style') else "lichess"
+
+        if hasattr(self, 'solution_arrow_preview_widget') and self.solution_arrow_preview_widget:
+            theme_name = self.combo_theme.currentData() if hasattr(self, 'combo_theme') else None
+            self.solution_arrow_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                arrow_color=col,
+                arrow_opacity=opacity,
+                arrow_outline=outline,
+                arrow_thickness=thickness,
+                arrow_style=style,
+            )
+        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_solution_arrow_style'):
+            self.main_window.board_widget.set_solution_arrow_style(color=col, opacity=opacity, outline=outline, thickness=thickness, style=style)
+        app = QApplication.instance()
+        if app:
+            for w in app.topLevelWidgets():
+                try:
+                    if not sip.isdeleted(w) and hasattr(w, 'board_widget') and hasattr(w.board_widget, 'set_solution_arrow_style'):
+                        w.board_widget.set_solution_arrow_style(color=col, opacity=opacity, outline=outline, thickness=thickness, style=style)
+                except Exception:
+                    pass
+
+    def on_solution_arrow_color_clicked(self):
+        original_hex = getattr(self, '_solution_arrow_color', '#81CDFF') or '#81CDFF'
+        current = QColor(original_hex)
+        if not current.isValid():
+            current = QColor('#81CDFF')
+            original_hex = '#81CDFF'
+
+        dlg = QColorDialog(current, self)
+        dlg.setWindowTitle(tr_ui("settings.solution_arrow_color_dlg_title", "Pfeilfarbe auswählen"))
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+
+        def _on_live_color(col: QColor):
+            if col.isValid():
+                self._solution_arrow_color = col.name().upper()
+                self._update_solution_arrow_color_button()
+                self._apply_solution_arrow_settings()
+
+        dlg.currentColorChanged.connect(_on_live_color)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selectedColor().isValid():
+            self._solution_arrow_color = dlg.selectedColor().name().upper()
+            self.set_setting("solution_arrow_color", self._solution_arrow_color)
+            self._update_solution_arrow_color_button()
+            self._apply_solution_arrow_settings()
+        else:
+            # Revert live preview back to the original color on Cancel
+            self._solution_arrow_color = original_hex
+            self._update_solution_arrow_color_button()
+            self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_reset(self):
+        """Resets all move-hint arrow settings to the Sky Blue (#81CDFF), Lichess style, 100% thickness, 90% opacity, white outline preset."""
+        self._solution_arrow_color = "#81CDFF"
+        self.set_setting("solution_arrow_color", "#81CDFF")
+        self.set_setting("solution_arrow_style", "lichess")
+        self.set_setting("solution_arrow_thickness", 50)
+        self.set_setting("solution_arrow_opacity", 90)
+        self.set_setting("solution_arrow_outline", True)
+        self._update_solution_arrow_color_button()
+        if hasattr(self, 'combo_sol_arrow_style') and self.combo_sol_arrow_style:
+            idx_ss = self.combo_sol_arrow_style.findData("lichess")
+            if idx_ss >= 0:
+                self.combo_sol_arrow_style.blockSignals(True)
+                self.combo_sol_arrow_style.setCurrentIndex(idx_ss)
+                self.combo_sol_arrow_style.blockSignals(False)
+        if hasattr(self, 'slider_sol_arrow_thickness') and self.slider_sol_arrow_thickness:
+            self.slider_sol_arrow_thickness.blockSignals(True)
+            self.slider_sol_arrow_thickness.setValue(50)
+            self.slider_sol_arrow_thickness.blockSignals(False)
+        if hasattr(self, 'lbl_sol_arrow_thickness') and self.lbl_sol_arrow_thickness:
+            self.lbl_sol_arrow_thickness.setText("100%")
+        if hasattr(self, 'slider_sol_arrow_opacity') and self.slider_sol_arrow_opacity:
+            self.slider_sol_arrow_opacity.blockSignals(True)
+            self.slider_sol_arrow_opacity.setValue(90)
+            self.slider_sol_arrow_opacity.blockSignals(False)
+        if hasattr(self, 'lbl_sol_arrow_opacity') and self.lbl_sol_arrow_opacity:
+            self.lbl_sol_arrow_opacity.setText("90%")
+        if hasattr(self, 'chk_sol_arrow_outline') and self.chk_sol_arrow_outline:
+            self.chk_sol_arrow_outline.blockSignals(True)
+            self.chk_sol_arrow_outline.setChecked(True)
+            self.chk_sol_arrow_outline.blockSignals(False)
+        self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_style_changed(self, *args):
+        if hasattr(self, 'combo_sol_arrow_style'):
+            self.set_setting("solution_arrow_style", self.combo_sol_arrow_style.currentData() or "lichess")
+        self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_thickness_changed(self, value: int):
+        val = max(0, min(100, int(value)))
+        if hasattr(self, 'lbl_sol_arrow_thickness') and self.lbl_sol_arrow_thickness:
+            self.lbl_sol_arrow_thickness.setText(f"{round(drawing_thickness_to_scale(val) * 100)}%")
+        self.set_setting("solution_arrow_thickness", val)
+        self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_opacity_changed(self, value: int):
+        val = max(0, min(100, int(value)))
+        if hasattr(self, 'lbl_sol_arrow_opacity') and self.lbl_sol_arrow_opacity:
+            self.lbl_sol_arrow_opacity.setText(f"{val}%")
+        self.set_setting("solution_arrow_opacity", val)
+        self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_outline_toggled(self, checked: bool):
+        self.set_setting("solution_arrow_outline", bool(checked))
+        self._apply_solution_arrow_settings()
+
+    def _refresh_custom_drawing_color_buttons(self):
+        if not hasattr(self, '_custom_drawing_color_buttons'):
+            return
+        custom = getattr(self, '_drawing_custom_colors', None) or dict(DRAWING_PALETTES["modern"])
+        sw_px = max(12, scale(12))
+        for col_key, (btn, slot_name) in self._custom_drawing_color_buttons.items():
+            hex_col = custom.get(col_key, DRAWING_PALETTES["modern"][col_key])
+            c = QColor(hex_col)
+            if not c.isValid():
+                c = QColor(DRAWING_PALETTES["modern"][col_key])
+                hex_col = c.name().upper()
+            pix = QPixmap(sw_px * 2, sw_px * 2)
+            pix.fill(Qt.GlobalColor.transparent)
+            pix.setDevicePixelRatio(2)
+            p = QPainter(pix)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.setBrush(c)
+            p.setPen(QPen(QColor(15, 23, 42, 70), 1.0))
+            p.drawRoundedRect(QRectF(0.5, 0.5, sw_px - 1, sw_px - 1), 3.0, 3.0)
+            p.end()
+            btn.setIcon(QIcon(pix))
+            btn.setIconSize(QSize(sw_px, sw_px))
+            btn.setText(f" {slot_name}")
+            btn.setToolTip(hex_col)
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: #ffffff;
+                    color: #0f172a;
+                    border: 1px solid #cbd5e1;
+                    border-radius: {scale(6)}px;
+                    padding: {scale(2)}px {scale(10)}px;
+                    font-size: {scale(11)}px;
+                    font-weight: 600;
+                }}
+                QPushButton:hover {{
+                    background-color: #f1f5f9;
+                    border-color: #64748b;
+                }}
+            """)
+
+    def on_custom_drawing_color_clicked(self, col_key: str):
+        custom = getattr(self, '_drawing_custom_colors', None)
+        if not isinstance(custom, dict):
+            custom = dict(DRAWING_PALETTES["modern"])
+            self._drawing_custom_colors = custom
+        original_hex = custom.get(col_key, DRAWING_PALETTES["modern"][col_key])
+        current = QColor(original_hex)
+        if not current.isValid():
+            current = QColor(DRAWING_PALETTES["modern"][col_key])
+
+        dlg = QColorDialog(current, self)
+        dlg.setWindowTitle(tr_ui("settings.solution_arrow_color_dlg_title", "Pfeilfarbe auswählen"))
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+
+        def _on_live_color(col: QColor):
+            if col.isValid():
+                self._drawing_custom_colors[col_key] = col.name().upper()
+                self._refresh_custom_drawing_color_buttons()
+                self._apply_drawing_style_settings()
+
+        dlg.currentColorChanged.connect(_on_live_color)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selectedColor().isValid():
+            self._drawing_custom_colors[col_key] = dlg.selectedColor().name().upper()
+            self.set_setting("drawing_custom_colors", dict(self._drawing_custom_colors))
+            self._refresh_custom_drawing_color_buttons()
+            self._apply_drawing_style_settings()
+        else:
+            self._drawing_custom_colors[col_key] = original_hex
+            self._refresh_custom_drawing_color_buttons()
+            self._apply_drawing_style_settings()
+
+    def _refresh_drawing_shortcut_legend(self):
+        """Populates the drawing keybinding legend dynamically from get_drawing_keybindings() and active palette."""
+        if not hasattr(self, '_drawing_shortcut_dots') or not self._drawing_shortcut_dots:
+            return
+        palette_name = (
+            self.combo_drawing_palette.currentData()
+            if hasattr(self, 'combo_drawing_palette') and self.combo_drawing_palette
+            else (self.get_setting("drawing_palette", "modern") or "modern")
+        )
+        if palette_name == "custom":
+            palette = getattr(self, '_drawing_custom_colors', None) or DRAWING_PALETTES["modern"]
+        else:
+            palette = DRAWING_PALETTES.get(palette_name, DRAWING_PALETTES["modern"])
+        custom_bindings = self.get_setting("drawing_keybindings", None)
+        bindings = get_drawing_keybindings(custom_bindings)
+        lang = getattr(translator, "current_lang", None) or self.get_setting("ui_language", "de") or "de"
+
+        for col_key, dot in self._drawing_shortcut_dots.items():
+            hex_col = palette.get(col_key, "#22C55E")
+            dot.setStyleSheet(
+                f"background-color: {hex_col}; border: 1px solid rgba(15, 23, 42, 0.22); border-radius: {scale(3)}px;"
+            )
+            lbl = self._drawing_shortcut_labels.get(col_key)
+            if lbl is not None:
+                lbl.setText(format_drawing_shortcut(bindings.get(col_key, []), lang=lang))
+
+    def _apply_drawing_style_settings(self):
+        palette = self.combo_drawing_palette.currentData() if hasattr(self, 'combo_drawing_palette') else "modern"
+        custom_cols = getattr(self, '_drawing_custom_colors', None)
+        hl_style = self.combo_drawing_hl_style.currentData() if hasattr(self, 'combo_drawing_hl_style') else "frame"
+        frame_fill = self.chk_drawing_frame_fill.isChecked() if hasattr(self, 'chk_drawing_frame_fill') else False
+        frame_fill_op = self.slider_drawing_frame_fill_op.value() if hasattr(self, 'slider_drawing_frame_fill_op') else 15
+        thickness = self.slider_drawing_thickness.value() if hasattr(self, 'slider_drawing_thickness') else 7
+        arr_style = self.combo_drawing_arrow_style.currentData() if hasattr(self, 'combo_drawing_arrow_style') else "lichess"
+        arr_op = self.slider_drawing_arrow_op.value() if hasattr(self, 'slider_drawing_arrow_op') else 100
+        hl_op = self.slider_drawing_hl_op.value() if hasattr(self, 'slider_drawing_hl_op') else 100
+
+        if hasattr(self, 'w_custom_drawing_colors') and self.w_custom_drawing_colors:
+            self.w_custom_drawing_colors.setVisible(palette == "custom")
+        if hasattr(self, 'row_drawing_frame_fill') and self.row_drawing_frame_fill:
+            self.row_drawing_frame_fill.setVisible(hl_style == "frame")
+        self._refresh_drawing_shortcut_legend()
+        if hasattr(self, '_lbl_legend_creator_dot') and self._lbl_legend_creator_dot:
+            creator_green_hex = (
+                (custom_cols or DRAWING_PALETTES["modern"]).get("green", "#22C55E")
+                if palette == "custom"
+                else DRAWING_PALETTES.get(palette, DRAWING_PALETTES["modern"]).get("green", "#22C55E")
+            )
+            self._lbl_legend_creator_dot.setStyleSheet(
+                f"background-color: {creator_green_hex}; border: 1px solid rgba(15, 23, 42, 0.2); border-radius: {scale(3)}px;"
+            )
+        if hasattr(self, 'solution_arrow_preview_widget') and self.solution_arrow_preview_widget:
+            self.solution_arrow_preview_widget.set_preview_state(
+                creator_palette=palette,
+                creator_custom_colors=custom_cols,
+                creator_arrow_opacity=arr_op,
+                creator_arrow_thickness=thickness,
+                creator_arrow_style=arr_style,
+            )
+        if hasattr(self, 'creator_drawings_preview_widget') and self.creator_drawings_preview_widget:
+            theme_name = self.combo_theme.currentData() if hasattr(self, 'combo_theme') else None
+            self.creator_drawings_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                palette=palette,
+                custom_colors=custom_cols,
+                highlight_style=hl_style,
+                frame_fill_enabled=frame_fill,
+                frame_fill_opacity=frame_fill_op,
+                arrow_opacity=arr_op,
+                highlight_opacity=hl_op,
+                arrow_thickness=thickness,
+                arrow_style=arr_style,
+            )
+        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_drawing_style'):
+            self.main_window.board_widget.set_drawing_style(
+                palette=palette,
+                custom_colors=custom_cols,
+                highlight_style=hl_style,
+                frame_fill_enabled=frame_fill,
+                frame_fill_opacity=frame_fill_op,
+                arrow_opacity=arr_op,
+                highlight_opacity=hl_op,
+                arrow_thickness=thickness,
+                arrow_style=arr_style,
+            )
+        app = QApplication.instance()
+        if app:
+            for w in app.topLevelWidgets():
+                try:
+                    if not sip.isdeleted(w) and hasattr(w, 'board_widget') and hasattr(w.board_widget, 'set_drawing_style'):
+                        w.board_widget.set_drawing_style(
+                            palette=palette,
+                            custom_colors=custom_cols,
+                            highlight_style=hl_style,
+                            frame_fill_enabled=frame_fill,
+                            frame_fill_opacity=frame_fill_op,
+                            arrow_opacity=arr_op,
+                            highlight_opacity=hl_op,
+                            arrow_thickness=thickness,
+                            arrow_style=arr_style,
+                        )
+                except Exception:
+                    pass
+
+    def on_drawing_frame_fill_toggled(self, checked: bool):
+        enabled = bool(checked)
+        if hasattr(self, 'slider_drawing_frame_fill_op') and self.slider_drawing_frame_fill_op:
+            self.slider_drawing_frame_fill_op.setEnabled(enabled)
+        if hasattr(self, 'lbl_drawing_frame_fill_op') and self.lbl_drawing_frame_fill_op:
+            self.lbl_drawing_frame_fill_op.setEnabled(enabled)
+        self.set_setting("drawing_frame_fill_enabled", enabled)
+        self._apply_drawing_style_settings()
+
+    def on_drawing_frame_fill_opacity_changed(self, value: int):
+        val = max(0, min(100, int(value)))
+        if hasattr(self, 'lbl_drawing_frame_fill_op') and self.lbl_drawing_frame_fill_op:
+            self.lbl_drawing_frame_fill_op.setText(f"{val}%")
+        self.set_setting("drawing_frame_fill_opacity", val)
+        self._apply_drawing_style_settings()
+
+    def on_drawing_style_changed(self, *args):
+        if hasattr(self, 'combo_drawing_palette'):
+            self.set_setting("drawing_palette", self.combo_drawing_palette.currentData() or "modern")
+        if hasattr(self, 'combo_drawing_hl_style'):
+            self.set_setting("drawing_highlight_style", self.combo_drawing_hl_style.currentData() or "frame")
+        if hasattr(self, 'combo_drawing_arrow_style'):
+            self.set_setting("drawing_arrow_style", self.combo_drawing_arrow_style.currentData() or "lichess")
+        self._apply_drawing_style_settings()
+
+    def on_drawing_thickness_changed(self, value: int):
+        val = max(0, min(100, int(value)))
+        if hasattr(self, 'lbl_drawing_thickness') and self.lbl_drawing_thickness:
+            self.lbl_drawing_thickness.setText(f"{round(drawing_thickness_to_scale(val) * 100)}%")
+        self.set_setting("drawing_arrow_thickness", val)
+        self._apply_drawing_style_settings()
+
+    def on_drawing_arrow_opacity_changed(self, value: int):
+        val = max(20, min(100, int(value)))
+        if hasattr(self, 'lbl_drawing_arrow_op') and self.lbl_drawing_arrow_op:
+            self.lbl_drawing_arrow_op.setText(f"{val}%")
+        self.set_setting("drawing_arrow_opacity", val)
+        self._apply_drawing_style_settings()
+
+    def on_drawing_hl_opacity_changed(self, value: int):
+        val = max(20, min(100, int(value)))
+        if hasattr(self, 'lbl_drawing_hl_op') and self.lbl_drawing_hl_op:
+            self.lbl_drawing_hl_op.setText(f"{val}%")
+        self.set_setting("drawing_highlight_opacity", val)
+        self._apply_drawing_style_settings()
+
+    def on_drawing_visibility_changed(self, *args):
+        if hasattr(self, 'chk_drawings_learn_new'):
+            self.set_setting("show_drawings_learn_new", bool(self.chk_drawings_learn_new.isChecked()))
+        if hasattr(self, 'chk_drawings_review_end'):
+            self.set_setting("show_drawings_review_end", bool(self.chk_drawings_review_end.isChecked()))
+
+    def on_drawing_style_reset(self):
+        """Resets all Creator drawing appearance & visibility settings to defaults."""
+        self._drawing_custom_colors = dict(DRAWING_PALETTES["modern"])
+        defaults = {
+            "drawing_palette": "modern",
+            "drawing_custom_colors": dict(DRAWING_PALETTES["modern"]),
+            "drawing_highlight_style": "frame",
+            "drawing_frame_fill_enabled": False,
+            "drawing_frame_fill_opacity": 15,
+            "drawing_arrow_style": "lichess",
+            "drawing_arrow_thickness": 7,
+            "drawing_arrow_opacity": 100,
+            "drawing_highlight_opacity": 100,
+            "show_drawings_learn_new": True,
+            "show_drawings_review_end": True,
+        }
+        for k, v in defaults.items():
+            self.set_setting(k, v)
+        for combo, val in [
+            (self.combo_drawing_palette, "modern"),
+            (self.combo_drawing_hl_style, "frame"),
+            (self.combo_drawing_arrow_style, "lichess"),
+        ]:
+            idx = combo.findData(val)
+            if idx >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(idx)
+                combo.blockSignals(False)
+        self._refresh_custom_drawing_color_buttons()
+        if hasattr(self, 'chk_drawing_frame_fill'):
+            self.chk_drawing_frame_fill.blockSignals(True)
+            self.chk_drawing_frame_fill.setChecked(False)
+            self.chk_drawing_frame_fill.blockSignals(False)
+            self.slider_drawing_frame_fill_op.blockSignals(True)
+            self.slider_drawing_frame_fill_op.setValue(15)
+            self.slider_drawing_frame_fill_op.setEnabled(False)
+            self.slider_drawing_frame_fill_op.blockSignals(False)
+            self.lbl_drawing_frame_fill_op.setText("15%")
+            self.lbl_drawing_frame_fill_op.setEnabled(False)
+        self.slider_drawing_thickness.blockSignals(True)
+        self.slider_drawing_thickness.setValue(7)
+        self.slider_drawing_thickness.blockSignals(False)
+        self.lbl_drawing_thickness.setText("70%")
+        self.slider_drawing_arrow_op.blockSignals(True)
+        self.slider_drawing_arrow_op.setValue(100)
+        self.slider_drawing_arrow_op.blockSignals(False)
+        self.lbl_drawing_arrow_op.setText("100%")
+        self.slider_drawing_hl_op.blockSignals(True)
+        self.slider_drawing_hl_op.setValue(100)
+        self.slider_drawing_hl_op.blockSignals(False)
+        self.lbl_drawing_hl_op.setText("100%")
+        self.chk_drawings_learn_new.blockSignals(True)
+        self.chk_drawings_learn_new.setChecked(True)
+        self.chk_drawings_learn_new.blockSignals(False)
+        self.chk_drawings_review_end.blockSignals(True)
+        self.chk_drawings_review_end.setChecked(True)
+        self.chk_drawings_review_end.blockSignals(False)
+        self._apply_drawing_style_settings()
+
+    def on_volume_changed(self, value):
+        self.lbl_volume.setText(f"{value}%")
+        self.set_setting("master_volume", value)
+        if self.main_window and hasattr(self.main_window, 'set_master_volume'):
+            self.main_window.set_master_volume(value)
+        elif self.main_window and hasattr(self.main_window, 'sounds'):
+            gain = volume_percent_to_gain(value)
+            for s in self.main_window.sounds.values():
+                s.setVolume(gain)
+
+    def on_volume_slider_released(self):
+        if not hasattr(self, 'volume_slider') or self.volume_slider.value() <= 0:
+            return
+        if self.main_window and hasattr(self.main_window, 'play_sound'):
+            try:
+                self.main_window.play_sound("move")
+            except Exception:
+                pass
+
+    def on_notation_language_changed(self, *args):
+        lang = self.combo_notation.currentData()
+        self.set_setting("notation_language", lang)
+        if self.main_window and hasattr(self.main_window, "update_notation_display"):
+            self.main_window.update_notation_display()
+        for w in QApplication.instance().topLevelWidgets():
+            try:
+                if hasattr(w, "update_ui_from_fen") and not sip.isdeleted(w):
+                    w.update_ui_from_fen()
+            except: pass
+
+    def on_ui_language_changed(self, *args):
+        new_lang = self.combo_ui_lang.currentData()
+        curr_lang = self.get_setting("ui_language", "de")
+        if not new_lang or new_lang == curr_lang:
+            return
+
+        title = tr_ui("settings.lang_change_title", "Sprachwechsel")
+        msg = tr_ui("settings.lang_change_restart_prompt", "Das Ändern der Sprache erfordert einen Neustart des Programms. Möchtest du die Sprache jetzt ändern und das Programm neu starten?")
+
+        reply = QMessageBox.question(
+            self,
+            title,
+            msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            self.set_setting("ui_language", new_lang)
+            try:
+                import os
+                import json
+                from opening_fenix.core.data_tools import get_user_dir
+                config_path = os.path.join(get_user_dir(), "config.json")
+                config = {}
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        config = json.load(f)
+                config["ui_language"] = new_lang
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=4)
+            except Exception as e:
+                logger.error(f"Failed to update ui_language in config.json: {e}")
+
+            self.restart_application()
+        else:
+            self.combo_ui_lang.blockSignals(True)
+            idx = self.combo_ui_lang.findData(curr_lang)
+            if idx >= 0:
+                self.combo_ui_lang.setCurrentIndex(idx)
+            self.combo_ui_lang.blockSignals(False)
+
+    def restart_application(self):
+        """
+        Restarts the application cleanly.
+        Flags main.py to relaunch AFTER DB cleanup, shutdown cloud push, and session lock release
+        so the new instance never races against the closing instance.
+        """
+        from opening_fenix.core.utils import request_app_restart
+        from opening_fenix.gui.native_close_filter import close_all_windows_and_quit
+        request_app_restart(True)
+        close_all_windows_and_quit()
+
+    def save_creator_tab_settings(self):
+        active = []
+        if self.chk_details.isChecked(): active.append("DETAILS")
+        if self.chk_analysis.isChecked(): active.append("ANALYSIS")
+        if self.chk_transpositions.isChecked(): active.append("TRANSPOSITIONS")
+        if self.chk_holes.isChecked(): active.append("HOLES")
+        if self.chk_kontrolle.isChecked(): active.append("KONTROLLE")
+        cfg = self.get_config()
+        cfg["creator_active_tabs"] = active
+        self.save_config()
+        if self.main_window and hasattr(self.main_window, 'apply_tab_visibility'):
+            self.main_window.apply_tab_visibility()
+

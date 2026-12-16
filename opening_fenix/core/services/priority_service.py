@@ -143,6 +143,44 @@ def _upsert_move_priorities(session: Session, elo_category: str, scores_by_move_
             session.bulk_insert_mappings(MovePriority, to_insert[i:i + 2000])
 
 
+def _get_rep_move_activity_sets(
+    session: Session, move_ids: Optional[List[int]] = None
+) -> Tuple[Set[int], Set[int]]:
+    """
+    Returns (active_rep_ids, inactive_rep_ids).
+    - active_rep_ids: move IDs that have at least one active RepertoireMove row.
+    - inactive_rep_ids: move IDs that have RepertoireMove row(s), none of which are active.
+      (Moves without any RepertoireMove row remain out of inactive_rep_ids so legacy
+      fixtures/DBs without opponent RepertoireMove rows still propagate opponent moves.)
+    """
+    q = session.query(RepertoireMove.move_id, RepertoireMove.is_active)
+    if move_ids is not None:
+        if not move_ids:
+            return set(), set()
+        rows = []
+        for i in range(0, len(move_ids), 900):
+            rows.extend(q.filter(RepertoireMove.move_id.in_(move_ids[i:i + 900])).all())
+    else:
+        rows = q.all()
+    active_ids = {m_id for m_id, is_act in rows if is_act}
+    inactive_ids = {m_id for m_id, is_act in rows if not is_act} - active_ids
+    return active_ids, inactive_ids
+
+
+def _is_move_active_for_turn(
+    move_id: int,
+    clean_from_fen: str,
+    user_turn_char: str,
+    active_rep_ids: Set[int],
+    inactive_rep_ids: Set[int],
+) -> bool:
+    if clean_from_fen:
+        parts = clean_from_fen.split(" ")
+        if len(parts) > 1 and parts[1] == user_turn_char:
+            return move_id in active_rep_ids
+    return move_id not in inactive_rep_ids
+
+
 def calculate_priority_scores(
     repo_name: str,
     elo_category: str,
@@ -158,19 +196,7 @@ def calculate_priority_scores(
         all_moves_rows = session.query(
             Move.id, Move.from_position_id, Move.to_position_id, Move.uci, Move.san, Move.priority_score
         ).all()
-        rep_move_ids = {
-            rm_id for (rm_id,) in session.query(RepertoireMove.move_id).filter_by(is_active=True).all()
-        }
-
-        outgoing_moves_cache: Dict[int, list] = defaultdict(list)
-        outgoing_targets: Dict[int, List[int]] = defaultdict(list)
-        incoming_pos_ids: Set[int] = set()
-        for row in all_moves_rows:
-            m_id, from_id, to_id, uci, san, old_prio = row
-            outgoing_moves_cache[from_id].append((m_id, to_id, uci, san))
-            if to_id:
-                outgoing_targets[from_id].append(to_id)
-                incoming_pos_ids.add(to_id)
+        rep_move_ids, inactive_rep_move_ids = _get_rep_move_activity_sets(session)
 
         all_positions_info = session.query(Position.id, Position.fen).all()
         id_to_clean_fen: Dict[int, str] = {}
@@ -184,6 +210,21 @@ def calculate_priority_scores(
                     start_pos_id = pid
             else:
                 id_to_clean_fen[pid] = ""
+
+        user_turn_char = get_meta(session, "color", "w")
+        user_turn_marker = f" {user_turn_char} "
+
+        outgoing_moves_cache: Dict[int, list] = defaultdict(list)
+        outgoing_targets: Dict[int, List[int]] = defaultdict(list)
+        incoming_pos_ids: Set[int] = set()
+        for row in all_moves_rows:
+            m_id, from_id, to_id, uci, san, old_prio = row
+            outgoing_moves_cache[from_id].append((m_id, to_id, uci, san))
+            if to_id:
+                incoming_pos_ids.add(to_id)
+                clean_from = id_to_clean_fen.get(from_id, "")
+                if _is_move_active_for_turn(m_id, clean_from, user_turn_char, rep_move_ids, inactive_rep_move_ids):
+                    outgoing_targets[from_id].append(to_id)
 
         if start_pos_id is not None:
             roots = [start_pos_id]
@@ -206,9 +247,6 @@ def calculate_priority_scores(
         for ld_fen, ld_json in lichess_rows:
             if ld_fen and ld_json:
                 lichess_data_cache[_norm_fen4(ld_fen)] = json.loads(ld_json)
-
-        user_turn_char = get_meta(session, "color", "w")
-        user_turn_marker = f" {user_turn_char} "
 
         total_depths = len(positions_by_depth)
         for depth, pos_ids in enumerate(positions_by_depth):
@@ -237,13 +275,19 @@ def calculate_priority_scores(
                             if to_id and current_prob > id_probabilities.get(to_id, 0.0):
                                 id_probabilities[to_id] = current_prob
                 else:
+                    active_outgoing_moves = [
+                        item for item in all_outgoing_moves if item[0] not in inactive_rep_move_ids
+                    ]
+                    if not active_outgoing_moves:
+                        continue
+
                     lichess_move_data = lichess_data_cache.get(clean_pos_fen) or {}
                     total_from_lichess = sum(m_info.get('total', 0) for m_info in lichess_move_data.values()) if lichess_move_data else 0
 
                     moves_with_stats = []
                     rare_moves_with_weights = []
 
-                    for m_id, to_id, uci, san in all_outgoing_moves:
+                    for m_id, to_id, uci, san in active_outgoing_moves:
                         lichess_info = lichess_move_data.get(uci) or lichess_move_data.get(san)
                         if not lichess_info:
                             alt_uci = _CASTLING_ALT.get(uci)
@@ -285,8 +329,8 @@ def calculate_priority_scores(
                             if to_id and next_prob > id_probabilities.get(to_id, 0.0):
                                 id_probabilities[to_id] = next_prob
                     else:
-                        split_prob = current_prob / len(all_outgoing_moves)
-                        for m_id, to_id, _uci, _san in all_outgoing_moves:
+                        split_prob = current_prob / len(active_outgoing_moves)
+                        for m_id, to_id, _uci, _san in active_outgoing_moves:
                             new_scores[m_id] = split_prob
                             if to_id and split_prob > id_probabilities.get(to_id, 0.0):
                                 id_probabilities[to_id] = split_prob
@@ -368,19 +412,35 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
         if not start_pos:
             return False, "Position not found."
 
+        user_turn_char = get_meta(session, "color", "w")
         incoming_moves = session.query(Move).filter_by(to_position_id=start_pos_id).all()
-        start_fen_normalized = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
-        clean_start_fen = " ".join(start_pos.fen.split(" ")[:4])
-        
+        start_fen_normalized = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"
+        clean_start_fen = _norm_fen4(start_pos.fen)
+
         if clean_start_fen == start_fen_normalized or not incoming_moves:
             start_prob = 1.0
         else:
-            start_prob = max(((m.priority_score or 0.0) for m in incoming_moves), default=0.0)
-            
-        if start_prob <= 0 and clean_start_fen != "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR":
-            return True, "No probability to propagate."
-
-        user_turn_char = get_meta(session, "color", "w")
+            inc_move_ids = [m.id for m in incoming_moves]
+            inc_active_ids, inc_inactive_ids = _get_rep_move_activity_sets(session, inc_move_ids)
+            inc_from_ids = list({m.from_position_id for m in incoming_moves if m.from_position_id})
+            inc_from_fens = {}
+            if inc_from_ids:
+                for pid, p_fen in session.query(Position.id, Position.fen).filter(Position.id.in_(inc_from_ids)).all():
+                    inc_from_fens[pid] = _norm_fen4(p_fen) if p_fen else ""
+            start_prob = max(
+                (
+                    (m.priority_score or 0.0)
+                    for m in incoming_moves
+                    if _is_move_active_for_turn(
+                        m.id,
+                        inc_from_fens.get(m.from_position_id, ""),
+                        user_turn_char,
+                        inc_active_ids,
+                        inc_inactive_ids,
+                    )
+                ),
+                default=0.0,
+            )
 
         # ── Fast-path: evaluate immediate outgoing moves of start_pos_id first ──
         # Only traverse descendant subtrees whose incoming move probability actually changed
@@ -393,69 +453,77 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
         new_scores = {}
         is_start_user_turn = clean_start_fen.split(" ")[1] == user_turn_char
 
-        if is_start_user_turn:
-            active_rep_ids = {
-                rm_id for (rm_id,) in session.query(RepertoireMove.move_id)
-                .filter(RepertoireMove.move_id.in_([m.id for m in start_out_moves]), RepertoireMove.is_active == True)
-                .all()
-            }
+        if start_prob <= 0.0:
+            for m in start_out_moves:
+                new_scores[m.id] = 0.0
+        elif is_start_user_turn:
+            active_rep_ids, _ = _get_rep_move_activity_sets(session, [m.id for m in start_out_moves])
             for m in start_out_moves:
                 new_scores[m.id] = start_prob if m.id in active_rep_ids else 0.0
         else:
-            ld_row = session.query(LichessData).filter_by(fen=clean_start_fen, elo_range=elo_category).first()
-            lichess_move_data = json.loads(ld_row.moves_json) if (ld_row and ld_row.moves_json) else {}
-            total_from_lichess = sum(m_info.get('total', 0) for m_info in lichess_move_data.values())
-
-            moves_with_stats = []
-            missing_rare_moves = []
+            _, start_inactive_ids = _get_rep_move_activity_sets(session, [m.id for m in start_out_moves])
+            active_start_out_moves = []
             for m in start_out_moves:
-                info = lichess_move_data.get(m.uci) or lichess_move_data.get(m.san)
-                if not info:
-                    alt_uci = _CASTLING_ALT.get(m.uci)
-                    if alt_uci:
-                        info = lichess_move_data.get(alt_uci)
-                if info and info.get('total', 0) > 0:
-                    moves_with_stats.append((m, info))
+                if m.id in start_inactive_ids:
+                    new_scores[m.id] = 0.0
                 else:
-                    missing_rare_moves.append(m)
+                    active_start_out_moves.append(m)
 
-            rare_moves_with_weights = []
-            if missing_rare_moves:
-                rare_child_ids = list({m.to_position_id for m in missing_rare_moves if m.to_position_id})
-                child_clean_fens = {}
-                if rare_child_ids:
-                    for pid, p_fen in session.query(Position.id, Position.fen).filter(Position.id.in_(rare_child_ids)).all():
-                        if p_fen:
-                            child_clean_fens[pid] = _norm_fen4(p_fen)
-                child_ld_map = {}
-                unique_child_fens = list(set(child_clean_fens.values()))
-                if unique_child_fens:
-                    for ld_fen, ld_json in session.query(LichessData.fen, LichessData.moves_json).filter(
-                        LichessData.fen.in_(unique_child_fens), LichessData.elo_range == elo_category
-                    ).all():
-                        if ld_json:
-                            child_data = json.loads(ld_json)
-                            child_ld_map[_norm_fen4(ld_fen)] = max(1, sum(mi.get('total', 0) for mi in child_data.values()))
-                for m in missing_rare_moves:
-                    cf = child_clean_fens.get(m.to_position_id, "")
-                    weight = child_ld_map.get(cf, 1)
-                    rare_moves_with_weights.append((m, weight))
+            if active_start_out_moves:
+                ld_row = session.query(LichessData).filter_by(fen=clean_start_fen, elo_range=elo_category).first()
+                lichess_move_data = json.loads(ld_row.moves_json) if (ld_row and ld_row.moves_json) else {}
+                total_from_lichess = sum(m_info.get('total', 0) for m_info in lichess_move_data.values())
 
-            if moves_with_stats:
-                min_lichess_total = min(stats['total'] for _, stats in moves_with_stats)
-                rare_moves_with_weights = [(m, min(w, min_lichess_total)) for m, w in rare_moves_with_weights]
+                moves_with_stats = []
+                missing_rare_moves = []
+                for m in active_start_out_moves:
+                    info = lichess_move_data.get(m.uci) or lichess_move_data.get(m.san)
+                    if not info:
+                        alt_uci = _CASTLING_ALT.get(m.uci)
+                        if alt_uci:
+                            info = lichess_move_data.get(alt_uci)
+                    if info and info.get('total', 0) > 0:
+                        moves_with_stats.append((m, info))
+                    else:
+                        missing_rare_moves.append(m)
 
-            total_rare_weight = sum(w for _, w in rare_moves_with_weights)
-            effective_total = total_from_lichess + total_rare_weight
-            if effective_total > 0:
-                for m, stats in moves_with_stats:
-                    new_scores[m.id] = start_prob * (stats['total'] / effective_total)
-                for m, weight in rare_moves_with_weights:
-                    new_scores[m.id] = start_prob * (weight / effective_total)
-            else:
-                split_prob = start_prob / len(start_out_moves)
-                for m in start_out_moves:
-                    new_scores[m.id] = split_prob
+                rare_moves_with_weights = []
+                if missing_rare_moves:
+                    rare_child_ids = list({m.to_position_id for m in missing_rare_moves if m.to_position_id})
+                    child_clean_fens = {}
+                    if rare_child_ids:
+                        for pid, p_fen in session.query(Position.id, Position.fen).filter(Position.id.in_(rare_child_ids)).all():
+                            if p_fen:
+                                child_clean_fens[pid] = _norm_fen4(p_fen)
+                    child_ld_map = {}
+                    unique_child_fens = list(set(child_clean_fens.values()))
+                    if unique_child_fens:
+                        for ld_fen, ld_json in session.query(LichessData.fen, LichessData.moves_json).filter(
+                            LichessData.fen.in_(unique_child_fens), LichessData.elo_range == elo_category
+                        ).all():
+                            if ld_json:
+                                child_data = json.loads(ld_json)
+                                child_ld_map[_norm_fen4(ld_fen)] = max(1, sum(mi.get('total', 0) for mi in child_data.values()))
+                    for m in missing_rare_moves:
+                        cf = child_clean_fens.get(m.to_position_id, "")
+                        weight = child_ld_map.get(cf, 1)
+                        rare_moves_with_weights.append((m, weight))
+
+                if moves_with_stats:
+                    min_lichess_total = min(stats['total'] for _, stats in moves_with_stats)
+                    rare_moves_with_weights = [(m, min(w, min_lichess_total)) for m, w in rare_moves_with_weights]
+
+                total_rare_weight = sum(w for _, w in rare_moves_with_weights)
+                effective_total = total_from_lichess + total_rare_weight
+                if effective_total > 0:
+                    for m, stats in moves_with_stats:
+                        new_scores[m.id] = start_prob * (stats['total'] / effective_total)
+                    for m, weight in rare_moves_with_weights:
+                        new_scores[m.id] = start_prob * (weight / effective_total)
+                else:
+                    split_prob = start_prob / len(active_start_out_moves)
+                    for m in active_start_out_moves:
+                        new_scores[m.id] = split_prob
 
         child_ids = [m.to_position_id for m in start_out_moves if m.to_position_id]
         uninit_children = set()
@@ -540,14 +608,39 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
         local_roots = [cid for cid in seed_child_ids if cid in reachable_ids]
         subtree_positions_by_depth = _compute_depths_topo(local_roots, outgoing_targets_local, allowed_ids=reachable_ids)
         
+        rep_move_ids, inactive_rep_move_ids = _get_rep_move_activity_sets(session)
+
+        ext_from_ids = list({
+            m.from_position_id
+            for pid in reachable_ids
+            for m in incoming_moves_cache.get(pid, [])
+            if m.from_position_id and m.from_position_id not in reachable_ids
+        })
+        ext_from_clean_fens: Dict[int, str] = {}
+        for i in range(0, len(ext_from_ids), chunk_size):
+            chunk = ext_from_ids[i:i + chunk_size]
+            for pid, p_fen in session.query(Position.id, Position.fen).filter(Position.id.in_(chunk)).all():
+                ext_from_clean_fens[pid] = _norm_fen4(p_fen) if p_fen else ""
+
         id_probabilities = {pid: 0.0 for pid in reachable_ids}
         for pid in reachable_ids:
             incoming = incoming_moves_cache.get(pid, [])
-            ext_prob = max(((m.priority_score or 0.0) for m in incoming if m.from_position_id not in reachable_ids), default=0.0)
+            ext_prob = max(
+                (
+                    (m.priority_score or 0.0)
+                    for m in incoming
+                    if m.from_position_id not in reachable_ids
+                    and _is_move_active_for_turn(
+                        m.id,
+                        ext_from_clean_fens.get(m.from_position_id, ""),
+                        user_turn_char,
+                        rep_move_ids,
+                        inactive_rep_move_ids,
+                    )
+                ),
+                default=0.0,
+            )
             id_probabilities[pid] = ext_prob
-
-        rep_moves_db = session.query(RepertoireMove.move_id).filter_by(is_active=True).all()
-        rep_move_ids = {rm.move_id for rm in rep_moves_db}
         
         reachable_pos = []
         reachable_ids_list = list(reachable_ids)
@@ -567,16 +660,23 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
 
         for depth_list in subtree_positions_by_depth:
             for pos_id in depth_list:
+                out_moves = outgoing_moves_cache.get(pos_id, [])
+                if not out_moves:
+                    continue
+
                 current_prob = id_probabilities.get(pos_id, 0.0)
-                if current_prob <= 0: continue
+                if current_prob <= 0.0:
+                    # Explicitly zero out deactivated/unreachable outgoing moves so stale scores
+                    # never linger and inflate downstream transpositions.
+                    for m in out_moves:
+                        m.priority_score = 0.0
+                    continue
                 
                 fen = id_to_fen_dict.get(pos_id)
-                if not fen: continue
+                if not fen:
+                    continue
                 clean_fen = " ".join(fen.split(" ")[:4])
                 is_user_turn = clean_fen.split(" ")[1] == user_turn_char
-                
-                out_moves = outgoing_moves_cache.get(pos_id, [])
-                if not out_moves: continue
                 
                 if is_user_turn:
                     user_rep_moves = [m for m in out_moves if m.id in rep_move_ids]
@@ -594,6 +694,15 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
                                 )
                     # No else needed as all were reset to 0.0 above
                 else:
+                    active_out_moves = []
+                    for m in out_moves:
+                        if m.id in inactive_rep_move_ids:
+                            m.priority_score = 0.0
+                        else:
+                            active_out_moves.append(m)
+                    if not active_out_moves:
+                        continue
+
                     # LICESS DATA & TOTAL GAMES LOGIC
                     lichess_move_data = lichess_data_cache.get(clean_fen) or {}
                     total_from_lichess = sum(m_info.get('total', 0) for m_info in lichess_move_data.values())
@@ -601,7 +710,7 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
                     moves_with_stats = []
                     rare_moves_with_weights = []
                     
-                    for m in out_moves:
+                    for m in active_out_moves:
                         info = lichess_move_data.get(m.uci) or lichess_move_data.get(m.san)
                         if not info:
                             alt_uci = None
@@ -657,9 +766,9 @@ def _calculate_local_priority_scores_single(session: Session, start_pos_id: int,
                         continue
 
                     # Fallback for no data
-                    if out_moves:
-                        split_prob = current_prob / len(out_moves)
-                        for m in out_moves:
+                    if active_out_moves:
+                        split_prob = current_prob / len(active_out_moves)
+                        for m in active_out_moves:
                             m.priority_score = split_prob
                             if m.to_position_id in id_probabilities:
                                 id_probabilities[m.to_position_id] = max(
@@ -710,14 +819,15 @@ def detect_islands(repo_name: str) -> Tuple[bool, str]:
         user_turn_char = get_meta(session, "color", "w")
         dead_end_user_turns = []
 
-        # Pre-fetch move graph and repertoire move IDs in bulk to avoid N+1 queries during BFS
+        # Pre-fetch move graph and active repertoire move IDs in bulk to avoid N+1 queries during BFS
         all_moves_rows = session.query(Move.id, Move.from_position_id, Move.to_position_id).all()
-        rep_move_ids = {rm_mid for (rm_mid,) in session.query(RepertoireMove.move_id).all()}
+        rep_move_ids, inactive_rep_move_ids = _get_rep_move_activity_sets(session)
 
         outgoing_by_pos = {}
         user_rep_by_pos = {}
         for m_id, from_id, to_id in all_moves_rows:
-            outgoing_by_pos.setdefault(from_id, []).append(to_id)
+            if m_id not in inactive_rep_move_ids:
+                outgoing_by_pos.setdefault(from_id, []).append(to_id)
             if m_id in rep_move_ids:
                 user_rep_by_pos.setdefault(from_id, []).append(to_id)
 

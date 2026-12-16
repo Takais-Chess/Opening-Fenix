@@ -1,8 +1,7 @@
 import os
 import re
 import json
-from PyQt6.QtCore import QObject, pyqtSignal, QTranslator, QLibraryInfo
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import QObject, pyqtSignal, QTranslator, QLibraryInfo, QCoreApplication
 from opening_fenix.core.utils import get_base_path, get_user_dir
 from opening_fenix.core.logger import logger
 
@@ -73,7 +72,7 @@ class TranslationManager:
                 self._loaded_json_lang = None
 
         # 2. Load Native Qt translation for standard buttons/dialogs
-        app = QApplication.instance()
+        app = QCoreApplication.instance()
         if app:
             from PyQt6 import sip
             if self._loaded_qt_lang == lang_code and not sip.isdeleted(self.qt_translator):

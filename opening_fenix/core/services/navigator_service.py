@@ -123,6 +123,7 @@ class RepertoireNavigator:
         forward_moves_cache = cache_data['forward_moves_cache']
         move_parent_cache = cache_data['move_parent_cache']
         rep_move_cache = cache_data.get('rep_move_cache') or {}
+        inactive_move_ids = cache_data.get('inactive_move_ids') or set()
         
         if valid_move_ids is None and variation_filter:
             valid_move_ids = self.build_variation_move_set(variation_filter, cache_data)
@@ -153,6 +154,11 @@ class RepertoireNavigator:
                         if m.to_position_id not in visited:
                             visited.add(m.to_position_id); queue.append(m.to_position_id)
                 else:
+                    if m.id in inactive_move_ids:
+                        continue
+                    rep = rep_move_cache.get(m.id)
+                    if rep is not None and rep.level > max_lvl:
+                        continue
                     if m.to_position_id not in visited:
                         visited.add(m.to_position_id); queue.append(m.to_position_id)
         return reachable

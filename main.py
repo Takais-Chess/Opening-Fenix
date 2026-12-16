@@ -13,6 +13,7 @@ gc.set_threshold(50000, 50, 50)
 from PyQt6.QtGui import QIcon
 
 from opening_fenix.core.utils import get_base_path, get_user_dir, is_store_version
+from opening_fenix.core import config_service
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.gui.styles import set_consistent_icon, setup_light_palette
 from opening_fenix.gui.window_manager import WindowManager
@@ -66,14 +67,7 @@ def ensure_default_engine_path():
     executable is found in any bundled 'engines' folder, sets it as default.
     Returns the loaded/updated config dictionary to avoid duplicate config reads at startup.
     """
-    config_path = os.path.join(get_user_dir(), "config.json")
-    config = {}
-    if os.path.exists(config_path):
-        try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                config = json.load(f)
-        except Exception as e:
-            logger.warning(f"Error loading config.json: {e}")
+    config = config_service.load_config()
     
     current_engine = config.get("engine_path")
     if not current_engine or not os.path.exists(current_engine):
@@ -98,12 +92,8 @@ def ensure_default_engine_path():
 
         if found_engine:
             config["engine_path"] = found_engine
-            try:
-                with open(config_path, "w", encoding="utf-8") as f_out:
-                    json.dump(config, f_out, indent=4, ensure_ascii=False)
-                logger.info(f"Set default engine path to {found_engine}")
-            except Exception as e:
-                logger.error(f"Could not save config with default engine path: {e}")
+            config_service.save_config(config)
+            logger.info(f"Set default engine path to {found_engine}")
     return config
 
 if __name__ == "__main__":
@@ -179,14 +169,7 @@ if __name__ == "__main__":
 
         # Pre-load UI language BEFORE cloud sync dialogs so startup warnings are properly localized
         from opening_fenix.core.translation import translator, tr_ui
-        _pre_cfg_path = os.path.join(get_user_dir(), "config.json")
-        _pre_cfg = {}
-        if os.path.exists(_pre_cfg_path):
-            try:
-                with open(_pre_cfg_path, "r", encoding="utf-8") as _f:
-                    _pre_cfg = json.load(_f)
-            except Exception:
-                _pre_cfg = {}
+        _pre_cfg = config_service.load_config()
         if "ui_language" in _pre_cfg:
             _pre_lang = _pre_cfg["ui_language"]
         else:
@@ -273,7 +256,6 @@ if __name__ == "__main__":
             from opening_fenix.core.migration import migrate_legacy_profiles
             migrate_legacy_profiles()
             
-        config_path = os.path.join(get_user_dir(), "config.json")
         config = ensure_default_engine_path() or {}
         auto_login_profile = config.get("auto_login_profile")
         ui_lang = "de"
@@ -287,12 +269,8 @@ if __name__ == "__main__":
             sys_locale = QLocale.system().name().lower()  # e.g., 'de_at', 'de_de', 'en_us'
             ui_lang = "de" if sys_locale.startswith("de") else "en"
             config["ui_language"] = ui_lang
-            try:
-                with open(config_path, "w", encoding="utf-8") as f:
-                    json.dump(config, f, indent=4)
-                logger.info(f"First start: Detected system locale '{sys_locale}', saved '{ui_lang}' to config.json.")
-            except Exception as e:
-                logger.error(f"Failed to persist initial ui_language to config.json: {e}")
+            config_service.save_config(config)
+            logger.info(f"First start: Detected system locale '{sys_locale}', saved '{ui_lang}' to config.json.")
 
         # Re-apply TranslationManager in case CloudSync pulled a synced language preference
         translator.load_language(ui_lang)
@@ -336,31 +314,8 @@ if __name__ == "__main__":
         except Exception:
             pass
         try:
-            from PyQt6 import sip as _sip
-            _detached_pools = []
-            _mw_mod = sys.modules.get("opening_fenix.gui.main_window")
-            if _mw_mod is not None and hasattr(_mw_mod, "MainWindow"):
-                _detached_pools.append(getattr(_mw_mod.MainWindow, "_detached_threads", None))
-            _cw_mod = sys.modules.get("opening_fenix.creator.creator_window")
-            if _cw_mod is not None and hasattr(_cw_mod, "CreatorWindow"):
-                _detached_pools.append(getattr(_cw_mod.CreatorWindow, "_detached_threads", None))
-            _us_mod = sys.modules.get("opening_fenix.gui.dialogs.unified_settings_dialog")
-            if _us_mod is not None:
-                _detached_pools.append(getattr(_us_mod, "_detached_threads_keepalive", None))
-            for _pool in _detached_pools:
-                if not _pool:
-                    continue
-                for _th in list(_pool):
-                    try:
-                        if _th is not None and not (isinstance(_th, _sip.simplewrapper) and _sip.isdeleted(_th)) and _th.isRunning():
-                            if hasattr(_th, "stop"):
-                                _th.stop()
-                            if hasattr(_th, "cancel"):
-                                _th.cancel()
-                            _th.requestInterruption()
-                            _th.wait(3000)
-                    except Exception:
-                        pass
+            from opening_fenix.core.thread_registry import shutdown_all_detached_threads
+            shutdown_all_detached_threads(timeout_ms=3000)
         except Exception:
             pass
         cleanup_temp_db_files()

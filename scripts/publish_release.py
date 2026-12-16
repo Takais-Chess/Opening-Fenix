@@ -170,6 +170,28 @@ def main():
         print(f"Failed to upload asset: {e.code} - {e.read().decode('utf-8')}")
         sys.exit(1)
 
+    # 4. Compute SHA-256 and upload SHA256SUMS.txt
+    import hashlib
+    sha256_hex = hashlib.sha256(file_data).hexdigest().lower()
+    sums_name = "SHA256SUMS.txt"
+    sums_bytes = f"{sha256_hex}  {asset_name}\n".encode("utf-8")
+    for a in existing_assets:
+        if a["name"] == sums_name:
+            del_req = urllib.request.Request(f"https://api.github.com/repos/{repo}/releases/assets/{a['id']}", headers=headers, method="DELETE")
+            with urllib.request.urlopen(del_req, context=ssl_context):
+                pass
+    sums_headers = dict(headers)
+    sums_headers["Content-Type"] = "text/plain; charset=utf-8"
+    sums_headers["Content-Length"] = str(len(sums_bytes))
+    sums_req = urllib.request.Request(
+        f"{upload_url_base}?name={urllib.parse.quote(sums_name)}",
+        data=sums_bytes,
+        headers=sums_headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(sums_req, context=ssl_context) as resp:
+        print(f" -> Uploaded {sums_name} ({sha256_hex})")
+
     print(f"\nRelease v{APP_VERSION} successfully published!")
     print(f"View release: https://github.com/{repo}/releases/tag/{tag_name}")
 

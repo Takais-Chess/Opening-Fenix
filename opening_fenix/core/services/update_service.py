@@ -3,6 +3,7 @@ import sys
 import json
 import copy
 import re
+import hashlib
 import threading
 import urllib.request
 import urllib.error
@@ -13,6 +14,7 @@ from PyQt6 import sip
 
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.utils import get_user_dir, safe_urlopen, is_store_version
+from opening_fenix.core import config_service
 from opening_fenix.core.logger import logger
 from opening_fenix.core.translation import tr_ui
 
@@ -124,50 +126,11 @@ def _clean_mojibake(text: str) -> str:
     return text
 
 def get_config_dict() -> Dict[str, Any]:
-    config_path = os.path.join(get_user_dir(), "config.json")
-    try:
-        st = os.stat(config_path)
-        cache_key = (config_path, st.st_mtime_ns, st.st_size)
-    except OSError:
-        return {}
+    return config_service.load_config(user_dir=get_user_dir())
 
-    with _CONFIG_CACHE_LOCK:
-        if _CONFIG_CACHE["key"] == cache_key and _CONFIG_CACHE["data"] is not None:
-            return copy.deepcopy(_CONFIG_CACHE["data"])
-
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-            if isinstance(data, dict):
-                if "theme" in data and isinstance(data["theme"], str):
-                    data["theme"] = _clean_mojibake(data["theme"])
-                if "highlight_color" in data and isinstance(data["highlight_color"], str):
-                    data["highlight_color"] = _clean_mojibake(data["highlight_color"])
-                with _CONFIG_CACHE_LOCK:
-                    _CONFIG_CACHE["key"] = cache_key
-                    _CONFIG_CACHE["data"] = copy.deepcopy(data)
-                return data
-    except Exception as e:
-        logger.warning(f"Could not load config.json: {e}")
-    return {}
 
 def save_config_dict(cfg: Dict[str, Any]) -> None:
-    config_dir = get_user_dir()
-    os.makedirs(config_dir, exist_ok=True)
-    config_path = os.path.join(config_dir, "config.json")
-    try:
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, indent=4, ensure_ascii=False)
-        with _CONFIG_CACHE_LOCK:
-            try:
-                st = os.stat(config_path)
-                _CONFIG_CACHE["key"] = (config_path, st.st_mtime_ns, st.st_size)
-                _CONFIG_CACHE["data"] = copy.deepcopy(cfg)
-            except OSError:
-                _CONFIG_CACHE["key"] = None
-                _CONFIG_CACHE["data"] = None
-    except Exception as e:
-        logger.error(f"Could not write config.json: {e}")
+    config_service.save_config(cfg, user_dir=get_user_dir())
 
 class _UpdateSignals(QObject):
     check_completed = pyqtSignal(str)
@@ -272,6 +235,25 @@ def set_snooze_period(snooze_type: str, tag_name: str) -> None:
 
     save_config_dict(cfg)
 
+def parse_sha256_sums(content: str, asset_name: str) -> Optional[str]:
+    """Parses a SHA256SUMS.txt or single .sha256 file and returns the 64-char hex digest for asset_name."""
+    if not content or not asset_name:
+        return None
+    target_name = os.path.basename(asset_name).lower()
+    for raw_line in content.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([0-9a-fA-F]{64})(?:\s+\*?(.+))?$", line)
+        if not m:
+            continue
+        digest = m.group(1).lower()
+        fname = (m.group(2) or "").strip()
+        if not fname or os.path.basename(fname).lower() == target_name:
+            return digest
+    return None
+
+
 class UpdateCheckWorker(QThread):
     """
     Worker thread that checks GitHub Releases API for the latest release.
@@ -318,21 +300,27 @@ class UpdateCheckWorker(QThread):
             except Exception as e:
                 logger.info(f"UpdateCheckWorker: GitHub API request failed ({e}), falling back to web release resolution...")
 
+            checksum_url = None
             if api_data:
                 tag_name = api_data.get("tag_name", "")
                 title = api_data.get("name", tag_name)
                 body = api_data.get("body", "")
                 html_url = api_data.get("html_url", f"https://github.com/{GITHUB_REPO}/releases/latest")
 
-                # Look for attached .exe installer asset
+                # Look for attached .exe installer asset and optional checksum file
                 download_url = None
                 asset_name = None
                 assets = api_data.get("assets", [])
                 for asset in assets:
                     name = asset.get("name", "")
-                    if name.lower().endswith(".exe"):
+                    if name.lower().endswith(".exe") and download_url is None:
                         download_url = asset.get("browser_download_url")
                         asset_name = name
+                for asset in assets:
+                    name = asset.get("name", "")
+                    name_low = name.lower()
+                    if name_low == "sha256sums.txt" or (asset_name and name_low == f"{asset_name.lower()}.sha256"):
+                        checksum_url = asset.get("browser_download_url")
                         break
             else:
                 # 2. Fallback: Query web redirect to latest release without API rate limits
@@ -350,6 +338,7 @@ class UpdateCheckWorker(QThread):
                     clean_tag = tag_name.lstrip("vV")
                     asset_name = f"OpeningFenix_Setup_v{clean_tag}_Public.exe"
                     download_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag_name}/{asset_name}"
+                    checksum_url = f"https://github.com/{GITHUB_REPO}/releases/download/{tag_name}/SHA256SUMS.txt"
 
             check_time = record_update_check_time()
             logger.info(f"UpdateCheckWorker: Check completed at {check_time}. Remote tag: {tag_name}, Local version: {APP_VERSION}")
@@ -366,7 +355,8 @@ class UpdateCheckWorker(QThread):
                     "body": body,
                     "html_url": html_url,
                     "download_url": download_url,
-                    "asset_name": asset_name
+                    "asset_name": asset_name,
+                    "checksum_url": checksum_url,
                 }
                 self.update_found.emit(release_info)
             else:
@@ -561,24 +551,37 @@ class DownloaderWorker(QThread):
     finished = pyqtSignal(str)       # local file path
     error = pyqtSignal(str)
 
-    def __init__(self, download_url: str, file_name: str, parent: Optional[QObject] = None):
+    def __init__(
+        self,
+        download_url: str,
+        file_name: str,
+        parent: Optional[QObject] = None,
+        expected_sha256: Optional[str] = None,
+        checksum_url: Optional[str] = None,
+    ):
         super().__init__(parent)
         self.download_url = download_url
         self.file_name = file_name
+        self.expected_sha256 = expected_sha256.strip().lower() if expected_sha256 else None
+        self.checksum_url = checksum_url
         self._is_cancelled = False
 
     def cancel(self):
         self._is_cancelled = True
 
+    @staticmethod
+    def _is_trusted_github_url(url: str) -> bool:
+        from urllib.parse import urlparse
+        parsed = urlparse(url)
+        allowed_hosts = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+        return parsed.scheme == "https" and any(
+            parsed.netloc == h or parsed.netloc.endswith("." + h) for h in allowed_hosts
+        )
+
     def run(self):
         import tempfile
-        from urllib.parse import urlparse
         try:
-            parsed = urlparse(self.download_url)
-            allowed_hosts = ("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
-            if parsed.scheme != "https" or not any(
-                parsed.netloc == h or parsed.netloc.endswith("." + h) for h in allowed_hosts
-            ):
+            if not self._is_trusted_github_url(self.download_url):
                 raise ValueError(f"Untrusted update download URL: {self.download_url}")
 
             safe_name = os.path.basename(self.file_name or "")
@@ -594,6 +597,7 @@ class DownloaderWorker(QThread):
                 self.download_url,
                 headers={"User-Agent": "OpeningFenix-App"}
             )
+            hasher = hashlib.sha256()
             with safe_urlopen(req, timeout=30) as resp:
                 total_size = int(resp.headers.get('Content-Length', 0))
                 downloaded = 0
@@ -610,8 +614,37 @@ class DownloaderWorker(QThread):
                         if not chunk:
                             break
                         f_out.write(chunk)
+                        hasher.update(chunk)
                         downloaded += len(chunk)
                         self.progress.emit(downloaded, total_size)
+
+            expected = self.expected_sha256
+            if not expected and self.checksum_url:
+                if self._is_trusted_github_url(self.checksum_url):
+                    try:
+                        csum_req = urllib.request.Request(
+                            self.checksum_url,
+                            headers={"User-Agent": "OpeningFenix-App"},
+                        )
+                        with safe_urlopen(csum_req, timeout=15) as cresp:
+                            csum_text = cresp.read().decode("utf-8", errors="replace")
+                        expected = parse_sha256_sums(csum_text, safe_name)
+                    except Exception as csum_err:
+                        logger.warning(f"Checksum manifest unavailable ({csum_err}); skipping SHA-256 verification for compatibility.")
+                else:
+                    logger.warning(f"Ignoring untrusted checksum URL: {self.checksum_url}")
+
+            if expected:
+                actual = hasher.hexdigest().lower()
+                if actual != expected:
+                    if os.path.exists(dest_path):
+                        try:
+                            os.remove(dest_path)
+                        except OSError:
+                            pass
+                    raise ValueError(
+                        f"Installer SHA-256 verification failed for {safe_name}: expected {expected}, got {actual}"
+                    )
 
             self.finished.emit(dest_path)
         except Exception as e:

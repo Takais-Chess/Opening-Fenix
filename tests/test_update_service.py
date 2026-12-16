@@ -389,3 +389,71 @@ def test_cleanup_old_installers(tmp_path, monkeypatch):
     assert removed_retry == 1
     assert locked_file.exists()
     assert not deletable_file.exists()
+
+
+def test_downloader_sha256_verification_modes(tmp_path, monkeypatch):
+    """Verifies SHA-256 pass, mismatch rejection + deletion, and older-release fallback when checksum is absent."""
+    import hashlib
+    from unittest.mock import MagicMock, patch
+    from opening_fenix.core.services.update_service import DownloaderWorker, parse_sha256_sums
+
+    payload = b"MZfake-installer-binary-content"
+    good_hex = hashlib.sha256(payload).hexdigest()
+    bad_hex = "0" * 64
+
+    assert parse_sha256_sums(f"{good_hex}  OpeningFenix_Setup_v2.0.0_Public.exe\n", "OpeningFenix_Setup_v2.0.0_Public.exe") == good_hex
+    assert parse_sha256_sums(f"{good_hex} *OpeningFenix_Setup_v2.0.0_Public.exe\n", "OpeningFenix_Setup_v2.0.0_Public.exe") == good_hex
+
+    monkeypatch.setattr("tempfile.gettempdir", lambda: str(tmp_path))
+
+    def _mock_resp(data: bytes):
+        resp = MagicMock()
+        resp.headers = {"Content-Length": str(len(data))}
+        resp.read.side_effect = [data, b""]
+        resp.__enter__.return_value = resp
+        return resp
+
+    # 1. Valid SHA-256 via checksum_url succeeds
+    sums_bytes = f"{good_hex}  OpeningFenix_Setup_v2.0.0_Public.exe\n".encode("utf-8")
+    def _fake_urlopen_ok(req, timeout=30):
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        return _mock_resp(sums_bytes if "SHA256SUMS" in url else payload)
+
+    w_ok = DownloaderWorker(
+        "https://github.com/Takais-Chess/Opening-Fenix/releases/download/v2.0.0/OpeningFenix_Setup_v2.0.0_Public.exe",
+        "OpeningFenix_Setup_v2.0.0_Public.exe",
+        checksum_url="https://github.com/Takais-Chess/Opening-Fenix/releases/download/v2.0.0/SHA256SUMS.txt",
+    )
+    ok_paths, ok_errs = [], []
+    w_ok.finished.connect(ok_paths.append)
+    w_ok.error.connect(ok_errs.append)
+    with patch("opening_fenix.core.services.update_service.safe_urlopen", side_effect=_fake_urlopen_ok):
+        w_ok.run()
+    assert len(ok_paths) == 1 and os.path.isfile(ok_paths[0]) and not ok_errs
+
+    # 2. Mismatched SHA-256 deletes file and emits error
+    w_bad = DownloaderWorker(
+        "https://github.com/Takais-Chess/Opening-Fenix/releases/download/v2.0.0/OpeningFenix_Setup_v2.0.0_Public.exe",
+        "OpeningFenix_Setup_v2.0.0_Bad.exe",
+        expected_sha256=bad_hex,
+    )
+    bad_paths, bad_errs = [], []
+    w_bad.finished.connect(bad_paths.append)
+    w_bad.error.connect(bad_errs.append)
+    with patch("opening_fenix.core.services.update_service.safe_urlopen", return_value=_mock_resp(payload)):
+        w_bad.run()
+    assert not bad_paths
+    assert len(bad_errs) == 1 and "SHA-256" in bad_errs[0]
+    assert not (tmp_path / "OpeningFenix_Setup_v2.0.0_Bad.exe").exists()
+
+    # 3. Missing checksum_url (older release compatibility) succeeds
+    w_legacy = DownloaderWorker(
+        "https://github.com/Takais-Chess/Opening-Fenix/releases/download/v1.4.0/OpeningFenix_Setup_v1.4.0_Public.exe",
+        "OpeningFenix_Setup_v1.4.0_Public.exe",
+    )
+    leg_paths, leg_errs = [], []
+    w_legacy.finished.connect(leg_paths.append)
+    w_legacy.error.connect(leg_errs.append)
+    with patch("opening_fenix.core.services.update_service.safe_urlopen", return_value=_mock_resp(payload)):
+        w_legacy.run()
+    assert len(leg_paths) == 1 and not leg_errs

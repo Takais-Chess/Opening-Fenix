@@ -15,40 +15,7 @@ from opening_fenix.gui.scaling import scale
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.gui.native_close_filter import install_taskbar_close_filter, uninstall_taskbar_close_filter
 
-_cover_path_cache = {}
-
-
-def get_repertoire_cover_path(name):
-    from opening_fenix.core.data_tools import get_user_dir
-    repo_base = os.path.join(get_user_dir(), "repertoires")
-    normal_dir = os.path.join(repo_base, name)
-    test_dir = os.path.join(repo_base, "test", name)
-
-    for folder in (normal_dir, test_dir):
-        try:
-            st = os.stat(folder)
-        except OSError:
-            continue
-        cached = _cover_path_cache.get(folder)
-        if cached is not None and cached[0] == st.st_mtime_ns:
-            if cached[1] is not None:
-                return cached[1]
-            continue
-        found = None
-        try:
-            for f in os.listdir(folder):
-                f_lower = f.lower()
-                if f_lower.startswith("cover."):
-                    ext = f_lower.split(".")[-1]
-                    if ext in ("png", "jpg", "jpeg"):
-                        found = os.path.join(folder, f)
-                        break
-        except Exception:
-            pass
-        _cover_path_cache[folder] = (st.st_mtime_ns, found)
-        if found is not None:
-            return found
-    return None
+from opening_fenix.core.paths import get_repertoire_cover_path, _cover_path_cache
 
 class NewRepertoireDialog(QDialog):
     def __init__(self, parent=None):

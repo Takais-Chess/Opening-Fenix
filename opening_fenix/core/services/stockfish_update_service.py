@@ -255,31 +255,8 @@ def release_running_engines_for_update() -> List[Tuple[Any, bool]]:
     Stockfish binary can be safely replaced or deleted on Windows.
     Must be called on the Qt main thread. Returns [(window, was_active), ...].
     """
-    released: List[Tuple[Any, bool]] = []
-    try:
-        from PyQt6.QtWidgets import QApplication
-
-        app = QApplication.instance()
-        if app is None:
-            return released
-
-        for w in list(app.topLevelWidgets()):
-            if isinstance(w, sip.simplewrapper) and sip.isdeleted(w):
-                continue
-            eng_thread = getattr(w, "engine_thread", None)
-            if eng_thread is not None:
-                was_active = bool(
-                    getattr(w, "btn_engine_toggle", None) is not None
-                    and w.btn_engine_toggle.isChecked()
-                )
-                try:
-                    eng_thread.release_engine()
-                except Exception as e:
-                    logger.debug(f"release_running_engines_for_update warning: {e}")
-                released.append((w, was_active))
-    except Exception as e:
-        logger.debug(f"release_running_engines_for_update error: {e}")
-    return released
+    from opening_fenix.core.events import app_events
+    return app_events.release_engines_for_update()
 
 
 def apply_updated_engine_path_to_open_windows(
@@ -291,47 +268,8 @@ def apply_updated_engine_path_to_open_windows(
     and restarts live analysis for any CreatorWindow that was active before the update.
     Must be called on the Qt main thread.
     """
-    try:
-        from PyQt6.QtWidgets import QApplication
-
-        app = QApplication.instance()
-        if app is not None:
-            for w in list(app.topLevelWidgets()):
-                if isinstance(w, sip.simplewrapper) and sip.isdeleted(w):
-                    continue
-                cfg = getattr(w, "config", None)
-                if isinstance(cfg, dict):
-                    cfg["engine_path"] = new_engine_path
-                txt_path = getattr(w, "txt_engine_path", None)
-                if txt_path is not None and not (isinstance(txt_path, sip.simplewrapper) and sip.isdeleted(txt_path)):
-                    try:
-                        txt_path.blockSignals(True)
-                        txt_path.setText(new_engine_path)
-                        txt_path.blockSignals(False)
-                    except Exception:
-                        pass
-    except Exception as e:
-        logger.debug(f"apply_updated_engine_path_to_open_windows UI sync warning: {e}")
-
-    for w, was_active in released_windows or []:
-        if isinstance(w, sip.simplewrapper) and sip.isdeleted(w):
-            continue
-        eng_thread = getattr(w, "engine_thread", None)
-        if eng_thread is not None:
-            try:
-                eng_thread.stop_engine()
-                eng_thread.wait(1000)
-            except Exception:
-                pass
-            try:
-                w.engine_thread = None
-            except Exception:
-                pass
-        if was_active and hasattr(w, "toggle_engine"):
-            try:
-                w.toggle_engine(True)
-            except Exception as e:
-                logger.debug(f"Failed to restart live engine after Stockfish update: {e}")
+    from opening_fenix.core.events import app_events
+    app_events.apply_updated_engine_path(new_engine_path, released_windows)
 
 
 class StockfishUpdateCheckWorker(QThread):

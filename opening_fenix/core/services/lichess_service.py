@@ -644,14 +644,8 @@ def run_lichess_import(
     db = DatabaseManager(db_path)
     session = db.get_session()
     
-    config = {}
-    config_path = os.path.join(get_user_dir(), "config.json")
-    if os.path.exists(config_path):
-        with open(config_path, "r") as f:
-            try:
-                config = json.load(f)
-            except json.JSONDecodeError:
-                pass
+    from opening_fenix.core import config_service
+    config = config_service.load_config(user_dir=get_user_dir())
     
     raw_token = os.environ.get("LICHESS_TOKEN") or config.get("lichess_token", "")
     lichess_token = clean_lichess_token(raw_token)

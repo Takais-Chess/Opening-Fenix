@@ -84,16 +84,8 @@ class WindowManager:
                     self.current_profile = None
                     # Clear auto-login on profile switch
                     try:
-                        import os
-                        import json
-                        from opening_fenix.core.utils import get_user_dir
-                        config_path = os.path.join(get_user_dir(), "config.json")
-                        if os.path.exists(config_path):
-                            with open(config_path, "r") as f:
-                                config = json.load(f)
-                            config["auto_login_profile"] = None
-                            with open(config_path, "w") as f:
-                                json.dump(config, f, indent=4)
+                        from opening_fenix.core import config_service
+                        config_service.update_config({"auto_login_profile": None})
                     except Exception as e:
                         logger.warning(f"Could not clear auto_login_profile on switch: {e}")
                     # Clean up old window

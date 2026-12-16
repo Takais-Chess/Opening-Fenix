@@ -2668,6 +2668,12 @@ class MainWindow(QMainWindow):
                 if t not in MainWindow._detached_threads:
                     MainWindow._detached_threads.append(t)
                     try:
+                        from opening_fenix.core.thread_registry import register_detached_thread, unregister_detached_thread
+                        register_detached_thread(t)
+                        t.finished.connect(lambda _t=t: unregister_detached_thread(_t))
+                    except Exception:
+                        pass
+                    try:
                         t.setParent(None)
                     except Exception:
                         pass

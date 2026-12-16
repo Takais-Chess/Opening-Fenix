@@ -81,19 +81,6 @@ def test_repertoire_selection_dialog(qtbot, mock_user_dir):
     dialog.on_accept()
     assert dialog.selected_repos == [repo_name]
 
-def test_creator_debug_info(creator_window, qtbot, complex_backend):
-    """Test the debug position info from creator/new.py."""
-    from opening_fenix.creator.new import show_debug_position_info
-    try:
-        def close_dialogs():
-            for widget in QApplication.topLevelWidgets():
-                if isinstance(widget, QDialog) and "Debug" in widget.windowTitle():
-                    widget.accept()
-        QTimer.singleShot(100, close_dialogs)
-        show_debug_position_info(creator_window)
-    except Exception as e:
-        pytest.fail(f"show_debug_position_info failed: {e}")
-
 def test_flash_widget_logic(qtbot, mock_user_dir):
     """Test the flash animation styling logic directly."""
     dialog = RepertoireSelectionDialog()

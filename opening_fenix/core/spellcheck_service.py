@@ -145,12 +145,9 @@ class SpellCheckService:
 
     def _load_config_state(self):
         try:
-            from opening_fenix.core.utils import get_user_dir
-            cfg_path = os.path.join(get_user_dir(), "config.json")
-            if os.path.exists(cfg_path):
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg = json.load(f)
-                    self._enabled = bool(cfg.get("spellcheck_enabled", True))
+            from opening_fenix.core import config_service
+            cfg = config_service.load_config()
+            self._enabled = bool(cfg.get("spellcheck_enabled", True))
         except Exception:
             self._enabled = True
 

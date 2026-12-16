@@ -826,14 +826,9 @@ def enrich_position(repo_name: str, fen: str, elo_category: str, engine_path: st
         # ── Phase 2: Lock-free external I/O & Engine evaluation ──
         lichess_token = os.environ.get("LICHESS_TOKEN")
         if not lichess_token:
-            config_path = os.path.join(get_user_dir(), "config.json")
-            if os.path.exists(config_path):
-                try:
-                    with open(config_path, "r") as f:
-                        conf = json.load(f)
-                        lichess_token = conf.get("lichess_token")
-                except Exception as e:
-                    logger.debug(f"Could not read config.json for Lichess token: {e}")
+            from opening_fenix.core import config_service
+            conf = config_service.load_config(user_dir=get_user_dir())
+            lichess_token = conf.get("lichess_token")
 
         fetched_lichess: List[Tuple[str, str]] = []
         for p_clean in missing_lichess_fens:

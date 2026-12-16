@@ -143,6 +143,7 @@ class TrainingManager:
         self._active_filter_name = None
         self._forward_moves_cache = None
         self._rep_move_cache = None
+        self._inactive_move_ids = set()
         self._pos_cache = None
         self._td_cache = None
         
@@ -511,6 +512,7 @@ class TrainingManager:
         self._active_filter_name = None
         self._forward_moves_cache = None
         self._rep_move_cache = None
+        self._inactive_move_ids = set()
         self._pos_cache = None
         self._td_cache = None
         self._norm_td_cache = None
@@ -693,7 +695,7 @@ class TrainingManager:
                 "SELECT id, from_position_id, to_position_id, uci, san, priority_score, nag FROM moves ORDER BY COALESCE(priority_score, 0.0) DESC"
             ).fetchall()
             rm_rows = cur.execute(
-                "SELECT move_id, level, is_active FROM repertoire_moves WHERE is_active = 1"
+                "SELECT move_id, level, is_active FROM repertoire_moves"
             ).fetchall()
         except Exception:
             return False
@@ -719,12 +721,32 @@ class TrainingManager:
             if from_pos is not None:
                 move_by_fen_uci_cache[(from_pos.fen, m.uci)] = m
 
-        all_rep_moves = [_CachedRepMove(r[0], r[1] if r[1] is not None else 1, bool(r[2])) for r in rm_rows]
+        all_rep_moves = []
+        inactive_move_ids = set()
+        for r in rm_rows:
+            if r[2]:
+                all_rep_moves.append(_CachedRepMove(r[0], r[1] if r[1] is not None else 1, True))
+            else:
+                inactive_move_ids.add(r[0])
         rep_move_cache = {rm.move_id: rm for rm in all_rep_moves}
+        active_reachable_pos = None
+        root_ids = [pid for pid, p in pos_cache.items() if p.fen and p.fen.startswith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")]
+        if root_ids:
+            active_reachable_pos = set(root_ids)
+            q_reach = deque(root_ids)
+            while q_reach:
+                pid = q_reach.popleft()
+                for m in forward_moves_cache.get(pid, ()):
+                    if m.id in rep_move_cache and m.to_position_id not in active_reachable_pos:
+                        active_reachable_pos.add(m.to_position_id)
+                        q_reach.append(m.to_position_id)
+
         moves_by_level: Dict[int, List[int]] = {}
         for rm in all_rep_moves:
             lvl = rm.level if rm.level is not None else 1
             m = move_by_id_cache.get(rm.move_id)
+            if active_reachable_pos is not None and m and m.from_position_id not in active_reachable_pos:
+                continue
             if m and m.from_position_id in pos_cache:
                 fen = pos_cache[m.from_position_id].fen
                 parts = fen.split()
@@ -745,6 +767,7 @@ class TrainingManager:
             'move_by_fen_uci_cache': move_by_fen_uci_cache,
             'move_parent_cache': move_parent_cache,
             'rep_move_cache': rep_move_cache,
+            'inactive_move_ids': inactive_move_ids,
             'moves_by_level': moves_by_level,
         })
         return True
@@ -881,6 +904,7 @@ class TrainingManager:
                     self._move_by_fen_uci_cache = cached_graph['move_by_fen_uci_cache']
                     self._move_parent_cache = cached_graph['move_parent_cache']
                     self._rep_move_cache = cached_graph['rep_move_cache']
+                    self._inactive_move_ids = cached_graph.get('inactive_move_ids', set())
                     self._moves_by_level = cached_graph['moves_by_level']
                     return
 
@@ -940,20 +964,44 @@ class TrainingManager:
                     self._move_parent_cache[k].sort(key=lambda m: (m.priority_score or 0.0), reverse=True)
             
         if self._rep_move_cache is None or self._moves_by_level is None:
+            inactive_move_ids = set()
             if isinstance(self.repertoire_manager.repo_session, Session):
                 rm_rows = self.repertoire_manager.repo_session.connection().exec_driver_sql(
-                    "SELECT move_id, level, is_active FROM repertoire_moves WHERE is_active = 1"
+                    "SELECT move_id, level, is_active FROM repertoire_moves"
                 ).fetchall()
-                all_rep_moves = [_CachedRepMove(r[0], r[1] if r[1] is not None else 1, bool(r[2])) for r in rm_rows]
+                all_rep_moves = []
+                for r in rm_rows:
+                    if r[2]:
+                        all_rep_moves.append(_CachedRepMove(r[0], r[1] if r[1] is not None else 1, True))
+                    else:
+                        inactive_move_ids.add(r[0])
             else:
                 all_rep_moves = self.repertoire_manager.core.get_all_active_repertoire_moves()
             self._rep_move_cache = {rm.move_id: rm for rm in all_rep_moves}
+            self._inactive_move_ids = inactive_move_ids
             self._moves_by_level = {}
             side = (self.repertoire_manager.get_repertoire_color() or 'w').lower() if self.repertoire_manager else 'w'
+            active_reachable_pos = None
+            if self._pos_cache:
+                root_ids = [
+                    pid for pid, p in self._pos_cache.items()
+                    if getattr(p, 'fen', None) and p.fen.startswith("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
+                ]
+                if root_ids:
+                    active_reachable_pos = set(root_ids)
+                    q_reach = deque(root_ids)
+                    while q_reach:
+                        pid = q_reach.popleft()
+                        for m in self._forward_moves_cache.get(pid, ()):
+                            if m.id in self._rep_move_cache and m.to_position_id not in active_reachable_pos:
+                                active_reachable_pos.add(m.to_position_id)
+                                q_reach.append(m.to_position_id)
             for rm in all_rep_moves:
                 lvl = rm.level if rm.level is not None else 1
                 # Only count trainable moves (where it is the player's turn to move)
                 m = self._move_by_id_cache.get(rm.move_id) if self._move_by_id_cache else None
+                if active_reachable_pos is not None and m and m.from_position_id not in active_reachable_pos:
+                    continue
                 if m and m.from_position_id in self._pos_cache:
                     fen = self._pos_cache[m.from_position_id].fen
                     parts = fen.split()
@@ -977,6 +1025,7 @@ class TrainingManager:
                     'move_by_fen_uci_cache': self._move_by_fen_uci_cache,
                     'move_parent_cache': self._move_parent_cache,
                     'rep_move_cache': self._rep_move_cache,
+                    'inactive_move_ids': self._inactive_move_ids,
                     'moves_by_level': self._moves_by_level,
                 })
 
@@ -1055,7 +1104,8 @@ class TrainingManager:
             'pos_cache': self._pos_cache,
             'forward_moves_cache': self._forward_moves_cache,
             'move_parent_cache': self._move_parent_cache,
-            'rep_move_cache': self._rep_move_cache
+            'rep_move_cache': self._rep_move_cache,
+            'inactive_move_ids': getattr(self, '_inactive_move_ids', set()),
         }
         
         return self.navigator.calculate_reachable_moves(variation_filter, max_lvl, side, cache_data, valid_move_ids=valid_move_ids)
@@ -1490,7 +1540,12 @@ class TrainingManager:
                         if m.to_position_id not in visited:
                             visited.add(m.to_position_id); queue.append((m.to_position_id, depth + 1, path + [m.san]))
                 else:
-                    # Always follow opponent moves
+                    # Follow active opponent moves within max_lvl (allow legacy moves with no RepertoireMove row)
+                    if m.id in (getattr(self, '_inactive_move_ids', None) or ()):
+                        continue
+                    rep = self._rep_move_cache.get(m.id)
+                    if rep is not None and rep.level > max_lvl:
+                        continue
                     if m.to_position_id not in visited:
                         visited.add(m.to_position_id); queue.append((m.to_position_id, depth + 1, path + [m.san]))
         return None, []

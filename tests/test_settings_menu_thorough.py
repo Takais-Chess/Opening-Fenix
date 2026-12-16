@@ -38,20 +38,28 @@ def test_translations_coverage_and_completeness():
                 return None
         return curr if isinstance(curr, str) else None
 
-    with open(dialog_path, "r", encoding="utf-8") as f:
-        tree = ast.parse(f.read())
+    dialog_paths = [os.path.join(base_dir, "opening_fenix", "gui", "dialogs", "unified_settings_dialog.py")]
+    settings_pkg_dir = os.path.join(base_dir, "opening_fenix", "gui", "dialogs", "settings")
+    if os.path.isdir(settings_pkg_dir):
+        for fn in sorted(os.listdir(settings_pkg_dir)):
+            if fn.endswith(".py"):
+                dialog_paths.append(os.path.join(settings_pkg_dir, fn))
 
     used_keys = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            fn = None
-            if isinstance(node.func, ast.Name):
-                fn = node.func.id
-            elif isinstance(node.func, ast.Attribute):
-                fn = node.func.attr
-            if fn in ("tr_ui", "tr_widget") and len(node.args) >= 1:
-                if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
-                    used_keys.add(node.args[0].value)
+    for dpath in dialog_paths:
+        with open(dpath, "r", encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = None
+                if isinstance(node.func, ast.Name):
+                    fn = node.func.id
+                elif isinstance(node.func, ast.Attribute):
+                    fn = node.func.attr
+                if fn in ("tr_ui", "tr_widget") and len(node.args) >= 1:
+                    if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        used_keys.add(node.args[0].value)
 
     assert len(used_keys) >= 400
 

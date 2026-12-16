@@ -242,7 +242,13 @@ class UpdateDialog(QDialog):
         self.progress_container.show()
         self.lbl_progress_status.setText(tr_ui("update.starting_download", "Download wird gestartet..."))
 
-        self.downloader_worker = DownloaderWorker(download_url, asset_name, self)
+        self.downloader_worker = DownloaderWorker(
+            download_url,
+            asset_name,
+            self,
+            expected_sha256=self.release_info.get("expected_sha256"),
+            checksum_url=self.release_info.get("checksum_url"),
+        )
         self.downloader_worker.progress.connect(self.on_download_progress)
         self.downloader_worker.finished.connect(self.on_download_finished)
         self.downloader_worker.error.connect(self.on_download_error)

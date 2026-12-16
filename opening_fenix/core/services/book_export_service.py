@@ -15,6 +15,7 @@ Features:
 import os
 import sys
 import re
+import html
 import math
 import json
 import base64
@@ -474,6 +475,36 @@ def extract_clean_comment(raw: Optional[str], language: str = "de") -> Tuple[str
     return clean_text, {"arrows": list(arrows), "highlights": list(highlights)}
 
 
+def _esc_html(val: Any) -> str:
+    """Escapes user/course-supplied text for safe HTML interpolation."""
+    return html.escape(str(val or ""), quote=True)
+
+
+def _esc_css_str(val: Any) -> str:
+    """Escapes user/course-supplied text for safe CSS quoted string interpolation."""
+    s = str(val or "")
+    s = s.replace("\\", "\\\\").replace('"', '\\"').replace("\r", " ").replace("\n", " ")
+    # Prevent </style> breakout inside <style> blocks
+    return s.replace("<", "\\3c ")
+
+
+def _render_comment_html(clean_text: str) -> str:
+    """Renders escaped plain-text comment paragraphs/bullet lists to HTML."""
+    if not clean_text:
+        return ""
+    lines = [line.strip() for line in clean_text.split("\n") if line.strip()]
+    if not lines:
+        return ""
+    if len(lines) > 1 and any(l.startswith("-") or l.startswith("•") for l in lines[1:]):
+        bullet_items = "".join(
+            f"<li>{_esc_html(l.lstrip('-•').strip())}</li>"
+            for l in lines[1:]
+            if l.strip()
+        )
+        return f"<p>{_esc_html(lines[0])}</p>\n<ul class='book-list'>{bullet_items}</ul>\n"
+    return "".join(f"<p>{_esc_html(line)}</p>\n" for line in lines)
+
+
 def append_move_to_path(path: str, m_num: int, white_turn: bool, loc_san: str) -> str:
     """Helper to format SAN paths smoothly with move numbers."""
     if not path:
@@ -526,7 +557,7 @@ def get_course_icon_data_uri(db_path: Optional[str] = None, repo_name: str = "")
             candidates.append(os.path.join(db_dir, f"icon.{ext}"))
     if repo_name:
         try:
-            from opening_fenix.creator.repo_selection_dialog import get_repertoire_cover_path
+            from opening_fenix.core.paths import get_repertoire_cover_path
             cp = get_repertoire_cover_path(repo_name)
             if cp:
                 candidates.append(cp)
@@ -563,10 +594,14 @@ def build_book_html(
     if language == "en":
         color_label = "Black" if repo_color.lower() == 'b' else "White"
 
-    title_text = f"{repo_name} — Lehrbuch" if language == "de" else f"{repo_name} — Textbook"
-    sub_text = f"Repertoire für {color_label} • {level_name}" if language == "de" else f"Repertoire for {color_label} • {level_name}"
-    created_with_text = "Erstellt mit Opening-Fenix" if language == "de" else "Created with Opening-Fenix"
+    title_text = _esc_html(f"{repo_name} — Lehrbuch" if language == "de" else f"{repo_name} — Textbook")
+    sub_text = _esc_html(f"Repertoire für {color_label} • {level_name}" if language == "de" else f"Repertoire for {color_label} • {level_name}")
+    created_with_text = _esc_html("Erstellt mit Opening-Fenix" if language == "de" else "Created with Opening-Fenix")
     toc_heading = "Inhaltsverzeichnis" if language == "de" else "Table of Contents"
+
+    css_repo_name = _esc_css_str(repo_name)
+    css_level_name = _esc_css_str(level_name)
+    safe_repo_name = _esc_html(repo_name)
 
     course_icon_uri = metadata.get("course_icon_data_uri") or metadata.get("cover_data_uri")
     if course_icon_uri:
@@ -592,17 +627,19 @@ def build_book_html(
 
         subvar_html = ""
         if chap.get("subvars"):
-            subvar_list = " · ".join(
+            subvar_list = _esc_html(" · ".join(
                 parse_variation_name(sv, lang=language, default_lang="de" if language == "de" else "en")
                 for sv in chap["subvars"][:6]
                 if sv
-            )
+            ))
             subvar_html = f'<div class="toc-subvar-row"><span class="toc-subvar-icon">↳</span> <span class="toc-subvar-text">{subvar_list}</span></div>'
 
+        safe_c_title = _esc_html(c_title)
+        safe_prefix = _esc_html(prefix)
         toc_items_html.append(f"""
         <div class="toc-row">
-            <span class="toc-title"><a href="#chapter-{idx}">Kapitel {idx}: {c_title}</a></span>
-            <span class="toc-sub">{prefix} {moves_info}</span>
+            <span class="toc-title"><a href="#chapter-{idx}">Kapitel {idx}: {safe_c_title}</a></span>
+            <span class="toc-sub">{safe_prefix} {moves_info}</span>
             {dots_html}
             {p_info}
         </div>
@@ -637,7 +674,7 @@ def build_book_html(
     chapter_page_rules_list.append(f"""
         @page toc-page {{
             @top-left {{
-                content: "{repo_name} · {toc_label}";
+                content: "{css_repo_name} · {_esc_css_str(toc_label)}";
             }}
         }}
         .toc-section {{
@@ -645,7 +682,7 @@ def build_book_html(
         }}
         @page var-index {{
             @top-left {{
-                content: "{repo_name} · {idx_label}";
+                content: "{css_repo_name} · {_esc_css_str(idx_label)}";
             }}
         }}
         .index-section {{
@@ -657,11 +694,12 @@ def build_book_html(
     chapters_html = []
     for idx, chap in enumerate(chapters, start=1):
         c_title = parse_variation_name(chap["title"], lang=language, default_lang="de" if language == "de" else "en")
-        clean_c_title = c_title.replace('"', '\\"')
+        clean_c_title = _esc_css_str(c_title)
+        safe_c_title = _esc_html(c_title)
         chapter_page_rules_list.append(f"""
         @page chapter-{idx} {{
             @top-left {{
-                content: "{repo_name} · {clean_c_title}";
+                content: "{css_repo_name} · {clean_c_title}";
             }}
         }}
         #chapter-{idx} {{
@@ -669,14 +707,14 @@ def build_book_html(
         }}
         """)
 
-        prefix = chap.get("san_prefix", "")
+        prefix = _esc_html(chap.get("san_prefix", ""))
         content_html = chap.get("content_html", "")
 
         chap_block = f"""
         <div class="chapter-container" id="chapter-{idx}">
             <div class="chapter-header">
                 <div class="chapter-tag">Kapitel {idx}</div>
-                <h2 class="chapter-title">{c_title}</h2>
+                <h2 class="chapter-title">{safe_c_title}</h2>
                 <div class="chapter-prefix">{prefix}</div>
             </div>
             <div class="two-columns">
@@ -697,7 +735,7 @@ def build_book_html(
             size: A4 portrait;
             margin: 15mm 16mm 16mm 16mm;
             @top-left {{
-                content: "{repo_name} · {level_name}";
+                content: "{css_repo_name} · {css_level_name}";
                 font-family: Georgia, "Times New Roman", serif;
                 font-size: 8pt;
                 font-style: italic;
@@ -1188,7 +1226,7 @@ def build_book_html(
         <div class="cover-header">
             {icon_html}
             <div class="cover-text">
-                <h1 class="cover-title">{repo_name}</h1>
+                <h1 class="cover-title">{safe_repo_name}</h1>
                 <div class="cover-subtitle">{sub_text}</div>
                 <div class="cover-meta">{created_with_text}</div>
             </div>
@@ -1327,10 +1365,11 @@ def flatten_subtree(
                     p_str = f", S. {page_map[t_chap]}" if language == "de" else f", p. {page_map[t_chap]}"
                 elif page_map is None and emit_page_placeholders:
                     p_str = f"<!--FENIX_TRANS_PAGE:{t_chap}-->"
+                safe_t_title = _esc_html(t_title)
                 if language == "de":
-                    note = f"↳ Zugumstellung auf <a href='#chapter-{t_chap}' title='{t_title}'>Kapitel {t_chap}</a>{p_str}"
+                    note = f"↳ Zugumstellung auf <a href='#chapter-{t_chap}' title='{safe_t_title}'>Kapitel {t_chap}</a>{p_str}"
                 else:
-                    note = f"↳ Transposition to <a href='#chapter-{t_chap}' title='{t_title}'>Chapter {t_chap}</a>{p_str}"
+                    note = f"↳ Transposition to <a href='#chapter-{t_chap}' title='{safe_t_title}'>Chapter {t_chap}</a>{p_str}"
                 return (t_chap, t_title, note)
 
         # Option A: Transposition to another chapter's root / tabiya (even if not visited yet)
@@ -1345,10 +1384,11 @@ def flatten_subtree(
                     p_str = f", S. {page_map[t_chap]}" if language == "de" else f", p. {page_map[t_chap]}"
                 elif page_map is None and emit_page_placeholders:
                     p_str = f"<!--FENIX_TRANS_PAGE:{t_chap}-->"
+                safe_t_title = _esc_html(t_title)
                 if language == "de":
-                    note = f"↳ Zugumstellung auf <a href='#chapter-{t_chap}' title='{t_title}'>Kapitel {t_chap}</a>{p_str}"
+                    note = f"↳ Zugumstellung auf <a href='#chapter-{t_chap}' title='{safe_t_title}'>Kapitel {t_chap}</a>{p_str}"
                 else:
-                    note = f"↳ Transposition to <a href='#chapter-{t_chap}' title='{t_title}'>Chapter {t_chap}</a>{p_str}"
+                    note = f"↳ Transposition to <a href='#chapter-{t_chap}' title='{safe_t_title}'>Chapter {t_chap}</a>{p_str}"
                 return (t_chap, t_title, note)
 
         return None
@@ -1401,7 +1441,7 @@ def flatten_subtree(
             if pending_moves:
                 html_blocks.append(f"<p class='moves'>{' '.join(pending_moves)}</p>")
                 pending_moves = []
-            html_blocks.append(f"<div class='mainline-variation-heading'><span class='subvar-badge'>Variante</span> <span class='subvar-title'>{main_var}</span></div>")
+            html_blocks.append(f"<div class='mainline-variation-heading'><span class='subvar-badge'>Variante</span> <span class='subvar-title'>{_esc_html(main_var)}</span></div>")
 
         visited_positions[to_pos] = {
             "chap_idx": chap_idx,
@@ -1440,14 +1480,7 @@ def flatten_subtree(
                 caption = f"Stellung nach {num_prefix}{loc_san}" if language == "de" else f"Position after {num_prefix}{loc_san}"
                 diag_svg = render_board_svg(fen, parsed_anno, color=color, caption=caption, size=195)
 
-            comment_html = ""
-            if clean_text:
-                lines = [l.strip() for l in clean_text.split("\n") if l.strip()]
-                if len(lines) > 1 and any(l.startswith("-") or l.startswith("•") for l in lines[1:]):
-                    bullet_items = "".join(f"<li>{l.lstrip('-•').strip()}</li>" for l in lines[1:] if l.strip())
-                    comment_html = f"<p>{lines[0]}</p>\n<ul class='book-list'>{bullet_items}</ul>\n"
-                else:
-                    comment_html = "".join(f"<p>{line}</p>\n" for line in lines)
+            comment_html = _render_comment_html(clean_text)
 
             if diag_svg:
                 # Keep move(s) leading to the diagram together with the diagram and comment
@@ -1477,7 +1510,7 @@ def flatten_subtree(
             s_has_drawings = bool(s_parsed_anno.get("arrows") or s_parsed_anno.get("highlights"))
 
             side_var = extract_variation_name(s_v1, s_v2, s_v3, exclude_title=chap_title, language=language)
-            var_suffix = f" <span class='variation-name'>– {side_var}</span>" if side_var else ""
+            var_suffix = f" <span class='variation-name'>– {_esc_html(side_var)}</span>" if side_var else ""
 
             # Direct transposition on sideline move
             s_trans_info = get_transposition_info(s_to_pos)
@@ -1505,7 +1538,7 @@ def flatten_subtree(
 
                 if not side_var:
                     side_var = extract_variation_name(r_v1, r_v2, r_v3, exclude_title=chap_title, language=language)
-                    var_suffix = f" <span class='variation-name'>– {side_var}</span>" if side_var else ""
+                    var_suffix = f" <span class='variation-name'>– {_esc_html(side_var)}</span>" if side_var else ""
 
                 r_clean_text, r_parsed_anno = extract_clean_comment(r_raw_c, language)
                 r_has_drawings = bool(r_parsed_anno.get("arrows") or r_parsed_anno.get("highlights"))
@@ -1547,14 +1580,7 @@ def flatten_subtree(
                         caption = f"Stellung nach {m_num}...{r_loc_san}" if language == "de" else f"Position after {m_num}...{r_loc_san}"
                         diag_svg = render_board_svg(r_fen, r_parsed_anno, color=color, caption=caption, size=195)
 
-                    comment_html = ""
-                    if r_clean_text:
-                        lines = [line.strip() for line in r_clean_text.split("\n") if line.strip()]
-                        if len(lines) > 1 and any(l.startswith("-") or l.startswith("•") for l in lines[1:]):
-                            bullet_items = "".join(f"<li>{l.lstrip('-•').strip()}</li>" for l in lines[1:] if l.strip())
-                            comment_html = f"<p>{lines[0]}</p>\n<ul class='book-list'>{bullet_items}</ul>\n"
-                        else:
-                            comment_html = "".join(f"<p>{line}</p>\n" for line in lines)
+                    comment_html = _render_comment_html(r_clean_text)
 
                     if diag_svg and comment_html:
                         html_blocks.append(f"<div class='diagram-comment-group'>\n{heading_html}\n{diag_svg}\n{comment_html}</div>")
@@ -1597,14 +1623,7 @@ def flatten_subtree(
                     s_caption = f"Stellung nach {s_num_prefix}{s_loc_san}" if language == "de" else f"Position after {s_num_prefix}{s_loc_san}"
                     diag_svg = render_board_svg(s_fen, s_parsed_anno, color=color, caption=s_caption, size=195)
 
-                comment_html = ""
-                if s_clean_text:
-                    lines = [line.strip() for line in s_clean_text.split("\n") if line.strip()]
-                    if len(lines) > 1 and any(l.startswith("-") or l.startswith("•") for l in lines[1:]):
-                        bullet_items = "".join(f"<li>{l.lstrip('-•').strip()}</li>" for l in lines[1:] if l.strip())
-                        comment_html = f"<p>{lines[0]}</p>\n<ul class='book-list'>{bullet_items}</ul>\n"
-                    else:
-                        comment_html = "".join(f"<p>{line}</p>\n" for line in lines)
+                comment_html = _render_comment_html(s_clean_text)
 
                 if diag_svg and comment_html:
                     html_blocks.append(f"<div class='diagram-comment-group'>\n{heading_html}\n{diag_svg}\n{comment_html}</div>")
@@ -1950,8 +1969,8 @@ def generate_variation_index(
 
         chain_text = " ".join(chain)
         chap_idx = curr.chapter_idx
-        trans_text = f" <span class='index-trans'>({curr.transposition_note})</span>" if curr.transposition_note else ""
-        var_text = f" <span class='index-varname'>({' · '.join(node_vars)})</span>" if node_vars else ""
+        trans_text = f" <span class='index-trans'>({_esc_html(curr.transposition_note)})</span>" if curr.transposition_note else ""
+        var_text = f" <span class='index-varname'>({_esc_html(' · '.join(node_vars))})</span>" if node_vars else ""
 
         branch_char = "└── " if is_last else "├── "
 

@@ -2,6 +2,18 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.9] - 2026-12-16
+
+### Added & Improved
+- **DAG-Aware Level Health & Actionable Auto-Repair**: Replaced tree-style level propagation with a unified active-path bottleneck reconciler (`compute_active_path_levels`, `reconcile_repertoire_levels`) in `repair_service.py`, upgraded the Creator `Level-Gesundheit` audit tab with entry-point grouping, per-row 1-click repairs, and bulk safe auto-repair with preview confirmation, added active/unreachable badges to `Stellungs-Analyse (Debug)`, and integrated real level-health checks into `DiagnosticDialog`.
+- **Day-Boundary Alignment & Pull-Forward Line Due-Date Sync**: Improved SRS scheduling so due dates align cleanly to day boundaries and pull-forward training lines stay synchronized.
+- **Modular Codebase Architecture**: Refactored `CreatorWindow`, `CreatorBackend`, `UnifiedSettingsDialog`, and `core/utils.py` into dedicated tab, mixin, settings-page, and core utility modules (`creator/tabs/`, `core/services/creator/`, `gui/dialogs/settings/`, `paths.py`, `config_service.py`, `chess_text.py`, `net_utils.py`, `events.py`, `thread_registry.py`) with automated architecture boundary tests.
+- **Release & Update Improvements**: Enhanced update/Stockfish update services, book export handling, and chess translation glossary coverage.
+
+### Fixed
+- **Inactive-Move Priority Score Inflation**: Fixed global (`calculate_priority_scores`) and local (`calculate_local_priority_scores`) priority calculations to exclude inactive opponent moves, zero deactivated subtrees across both `Move.priority_score` and multi-Elo `MovePriority` rows, and recompute surviving transposition targets on move toggle or deletion; filtered inactive incoming moves out of `_get_pos_prio`, `hole_finder_service`, `detect_islands`, `transposition_mixin`, and `explorer_service`.
+- **Active-Path Navigation & Training Gating**: Prioritized active root-reachable paths in `get_path_to_fen` (preventing inactive branches from hijacking navigation to transpositions) and hardened opponent-move active/level gating across `training_service.py`, `navigator_service.py`, and `statistics_service.py`.
+
 ## [1.4.8] - 2026-12-14
 
 ### Added & Improved

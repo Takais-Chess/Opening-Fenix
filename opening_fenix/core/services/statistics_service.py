@@ -127,10 +127,6 @@ def _get_stats_graph_snapshot(db_path: str) -> Optional[Dict[str, Any]]:
                 incoming_to_ids.add(to_id)
             if is_active:
                 eff_lvl = level if level is not None else 1
-                total_moves += 1
-                if to_id is not None:
-                    all_active_to_pos.add(to_id)
-                    level_to_pos_sets[eff_lvl].add(to_id)
                 rep_moves_from[from_id].append({
                     "id": m_id,
                     "to_id": to_id,
@@ -138,6 +134,36 @@ def _get_stats_graph_snapshot(db_path: str) -> Optional[Dict[str, Any]]:
                     "san": san,
                     "level": eff_lvl,
                 })
+
+        if not root_row and pos_data:
+            no_inc = [pid for pid in pos_data if pid not in incoming_to_ids]
+            if no_inc:
+                r_id = min(no_inc)
+                root_row = (r_id, pos_data[r_id][0])
+            elif min_pid is not None:
+                root_row = (min_pid, pos_data[min_pid][0])
+
+        active_reachable_pos = None
+        if root_row:
+            active_reachable_pos = {root_row[0]}
+            q_reach = collections.deque([root_row[0]])
+            while q_reach:
+                pid = q_reach.popleft()
+                for rm_info in rep_moves_from.get(pid, ()):
+                    tid = rm_info["to_id"]
+                    if tid is not None and tid not in active_reachable_pos:
+                        active_reachable_pos.add(tid)
+                        q_reach.append(tid)
+
+        for m_id, from_id, to_id, uci, san, level, is_active in all_moves:
+            if is_active:
+                if active_reachable_pos is not None and from_id not in active_reachable_pos:
+                    continue
+                eff_lvl = level if level is not None else 1
+                total_moves += 1
+                if to_id is not None:
+                    all_active_to_pos.add(to_id)
+                    level_to_pos_sets[eff_lvl].add(to_id)
                 p_info = pos_data.get(from_id)
                 if p_info is not None:
                     p_fen, p_cf, p_turn, _ = p_info
@@ -150,14 +176,6 @@ def _get_stats_graph_snapshot(db_path: str) -> Optional[Dict[str, Any]]:
                         moves_by_level[eff_lvl] += 1
                 else:
                     moves_by_level[eff_lvl] += 1
-
-        if not root_row and pos_data:
-            no_inc = [pid for pid in pos_data if pid not in incoming_to_ids]
-            if no_inc:
-                r_id = min(no_inc)
-                root_row = (r_id, pos_data[r_id][0])
-            elif min_pid is not None:
-                root_row = (min_pid, pos_data[min_pid][0])
 
         root_positions = [pid for pid in pos_data if pid not in incoming_to_ids]
         if not root_positions and min_pid is not None:

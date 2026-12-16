@@ -1,4 +1,5 @@
 import collections
+import heapq
 import json
 import os
 import sys
@@ -788,88 +789,149 @@ def find_level_mismatches(session: Session, cancel_check: Optional[Callable[[], 
     allowed_pids = _resolve_variation_allowed_pids(session, variation_filter)
 
     m = session.query(Metadata).filter_by(key="color").first()
-    player_color = m.value if m else 'w'
+    player_color = m.value[0].lower() if (m and m.value) else 'w'
 
     all_rep_moves = session.query(Move, RepertoireMove).join(
         RepertoireMove, Move.id == RepertoireMove.move_id
     ).filter(RepertoireMove.is_active == True).all()
 
     moves_from = collections.defaultdict(list)
+    moves_to = collections.defaultdict(list)
     for move, rm in all_rep_moves:
         moves_from[move.from_position_id].append((move, rm))
+        if move.to_position_id is not None:
+            moves_to[move.to_position_id].append((move, rm))
 
     sp = session.query(Position.id).filter(
         Position.fen.like("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR%")
     ).first()
-    if not sp: return []
+    if not sp:
+        return []
     root_id = sp[0]
-    
-    # Pre-fetch all FENs for active positions
-    # It's fast enough to just fetch all of them
+
     id_to_fen = dict(session.query(Position.id, Position.fen).all())
-    
+
     root_fen = id_to_fen.get(root_id)
-    if not root_fen: return []
+    if not root_fen:
+        return []
     root_norm = " ".join(root_fen.split(" ")[:4])
-    
+
     # path_lvl[fen_norm] = the minimum required level to reach this exact board state
     path_lvl = {root_norm: 0}
     depth_map = {root_norm: 0}
-    bfs_queue = collections.deque([(root_id, 0)])
-    
-    while bfs_queue:
+    pq = [(0, 0, root_id)]
+
+    while pq:
         if cancel_check and cancel_check():
             return []
-        curr_id, curr_depth = bfs_queue.popleft()
+        curr_lvl, curr_depth, curr_id = heapq.heappop(pq)
         curr_fen = id_to_fen.get(curr_id)
-        if not curr_fen: continue
+        if not curr_fen:
+            continue
         curr_norm = " ".join(curr_fen.split(" ")[:4])
-        curr_lvl = path_lvl.get(curr_norm, 0)
-        
+        if curr_lvl > path_lvl.get(curr_norm, float("inf")):
+            continue
+
         for move, rm in moves_from.get(curr_id, []):
             tid = move.to_position_id
             if tid:
                 tfen = id_to_fen.get(tid)
-                if not tfen: continue
+                if not tfen:
+                    continue
                 tnorm = " ".join(tfen.split(" ")[:4])
-                
-                new_lvl = max(curr_lvl, rm.level)
+
+                eff_rm_lvl = rm.level if rm.level is not None else 1
+                new_lvl = max(curr_lvl, eff_rm_lvl)
                 new_depth = curr_depth + 1
                 if tnorm not in depth_map or new_depth < depth_map[tnorm]:
                     depth_map[tnorm] = new_depth
 
                 if tnorm not in path_lvl or new_lvl < path_lvl[tnorm]:
                     path_lvl[tnorm] = new_lvl
-                    bfs_queue.append((tid, new_depth))
+                    heapq.heappush(pq, (new_lvl, new_depth, tid))
+
+    # Pre-compute parent_priority for each reachable position
+    parent_priority_map = {}
+    for pid, inc_list in moves_to.items():
+        max_p = 0.0
+        for in_m, _ in inc_list:
+            p_fen = id_to_fen.get(in_m.from_position_id)
+            if p_fen and " ".join(p_fen.split(" ")[:4]) in path_lvl:
+                p_val = (in_m.priority_score or 0.0) * 100.0
+                if p_val > max_p:
+                    max_p = p_val
+        parent_priority_map[pid] = max_p
+
+    # Pre-identify all orphaned moves for entry-point & subtree counting
+    orphaned_by_id = {}
+    orphaned_from_pos = collections.defaultdict(list)
+    orphaned_to_pos = collections.defaultdict(list)
+    for curr_id, out_moves in moves_from.items():
+        curr_fen = id_to_fen.get(curr_id)
+        if not curr_fen:
+            continue
+        curr_norm = " ".join(curr_fen.split(" ")[:4])
+        if curr_norm not in path_lvl:
+            continue
+        lvl = path_lvl[curr_norm]
+        if lvl <= 0:
+            continue
+        for move, rm in out_moves:
+            eff_rm_lvl = rm.level if rm.level is not None else 1
+            if eff_rm_lvl < lvl:
+                orphaned_by_id[move.id] = (curr_id, lvl, move, rm)
+                orphaned_from_pos[curr_id].append(move)
+                if move.to_position_id is not None:
+                    orphaned_to_pos[move.to_position_id].append(move.id)
+
+    def _count_orphaned_subtree(start_move):
+        seen_mids = {start_move.id}
+        seen_pids = set()
+        if start_move.to_position_id is not None:
+            seen_pids.add(start_move.to_position_id)
+        q = collections.deque([start_move.to_position_id] if start_move.to_position_id is not None else [])
+        while q:
+            pid = q.popleft()
+            for om in orphaned_from_pos.get(pid, ()):
+                if om.id not in seen_mids:
+                    seen_mids.add(om.id)
+                    if om.to_position_id is not None and om.to_position_id not in seen_pids:
+                        seen_pids.add(om.to_position_id)
+                        q.append(om.to_position_id)
+        return len(seen_mids)
 
     # 2. Check for mismatches
     mismatches = []
-    seen_mismatches = set() # (fen_norm, move_san, type)
-    
+    seen_mismatches = set()  # (fen_norm, move_san, type)
+
     for curr_id, out_moves in moves_from.items():
         if cancel_check and cancel_check():
             return []
         curr_fen = id_to_fen.get(curr_id)
-        if not curr_fen: continue
+        if not curr_fen:
+            continue
         curr_norm = " ".join(curr_fen.split(" ")[:4])
-        
+
         # If position is completely unreachable from root, skip
-        if curr_norm not in path_lvl: continue
+        if curr_norm not in path_lvl:
+            continue
         lvl = path_lvl[curr_norm]
         pos_depth = depth_map.get(curr_norm, 0)
         if max_ply is not None and (pos_depth + 1) > max_ply:
             continue
-        
+
         parts = curr_fen.split(" ")
         is_user_turn = len(parts) > 1 and parts[1] == player_color
-        
+        p_prio = parent_priority_map.get(curr_id, 0.0)
+
         if is_user_turn:
             all_higher = True
             for move, rm in out_moves:
-                if rm.level <= lvl or lvl == 0:
+                eff_rm_lvl = rm.level if rm.level is not None else 1
+                if eff_rm_lvl <= lvl or lvl == 0:
                     all_higher = False
                     break
-            
+
             if all_higher:
                 for move, rm in out_moves:
                     if allowed_pids is not None and curr_id not in allowed_pids and move.to_position_id not in allowed_pids:
@@ -877,33 +939,60 @@ def find_level_mismatches(session: Session, cancel_check: Optional[Callable[[], 
                     key = (curr_norm, move.san, "level_mismatch")
                     if key not in seen_mismatches:
                         seen_mismatches.add(key)
+                        eff_rm_lvl = rm.level if rm.level is not None else 1
                         mismatches.append({
                             "fen": curr_norm,  # Return BEFORE position FEN
                             "move_san": move.san,
+                            "move_uci": move.uci,
+                            "move_id": move.id,
+                            "from_position_id": curr_id,
+                            "to_position_id": move.to_position_id,
                             "type": "level_mismatch",
                             "from_level": lvl,
-                            "to_level": rm.level,
+                            "to_level": eff_rm_lvl,
                             "popularity": 0,
                             "ply_depth": pos_depth,
+                            "is_entry_point": True,
+                            "subtree_count": 1,
+                            "parent_priority": p_prio,
                         })
-        
+
+        has_orphaned_parent = len(orphaned_to_pos.get(curr_id, ())) > 0
         for move, rm in out_moves:
             if allowed_pids is not None and curr_id not in allowed_pids and move.to_position_id not in allowed_pids:
                 continue
-            if rm.level < lvl and lvl > 0:
+            eff_rm_lvl = rm.level if rm.level is not None else 1
+            if eff_rm_lvl < lvl and lvl > 0:
                 key = (curr_norm, move.san, "orphaned_move")
                 if key not in seen_mismatches:
                     seen_mismatches.add(key)
+                    is_entry = not has_orphaned_parent
+                    sub_cnt = _count_orphaned_subtree(move) if is_entry else 1
                     mismatches.append({
                         "fen": curr_norm,  # Return BEFORE position FEN
                         "move_san": move.san,
+                        "move_uci": move.uci,
+                        "move_id": move.id,
+                        "from_position_id": curr_id,
+                        "to_position_id": move.to_position_id,
                         "type": "orphaned_move",
                         "from_level": lvl,
-                        "to_level": rm.level,
+                        "to_level": eff_rm_lvl,
                         "popularity": 0,
                         "ply_depth": pos_depth,
+                        "is_entry_point": is_entry,
+                        "subtree_count": sub_cnt,
+                        "parent_priority": p_prio,
                     })
 
+    mismatches.sort(
+        key=lambda x: (
+            x.get("ply_depth", 0),
+            0 if x.get("type") == "level_mismatch" else 1,
+            -x.get("subtree_count", 1),
+            x.get("move_san", ""),
+        )
+    )
     return mismatches
 
 def find_priority_mismatches(session: Session, level: int, threshold_pct: float, find_rare: bool = False, only_opponent: bool = True, cancel_check: Optional[Callable[[], bool]] = None,
@@ -1030,12 +1119,16 @@ def find_priority_mismatches(session: Session, level: int, threshold_pct: float,
         return max(1, len(changed_pos)), max(1, len(final_changed))
 
     # Pre-build in-memory parent map to construct path strings for UI context without query overhead
+    # Prefer active reachable moves so inactive branches never hijack displayed move paths.
     parent_map = {}
-    for from_pos_id, to_pos_id, san, prio in session.query(Move.from_position_id, Move.to_position_id, Move.san, Move.priority_score).all():
+    for m_id, from_pos_id, to_pos_id, san, prio in session.query(
+        Move.id, Move.from_position_id, Move.to_position_id, Move.san, Move.priority_score
+    ).all():
         prio_val = prio or 0.0
+        is_act_reach = (m_id in move_levels) and (from_pos_id in reachable_pos_ids)
         existing = parent_map.get(to_pos_id)
-        if not existing or prio_val > existing[2]:
-            parent_map[to_pos_id] = (from_pos_id, san, prio_val)
+        if not existing or (is_act_reach, prio_val) > (existing[3], existing[2]):
+            parent_map[to_pos_id] = (from_pos_id, san, prio_val, is_act_reach)
 
     # Build path strings in memory
     def get_path_to_pos(pid, visited=None):
@@ -1155,6 +1248,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
     rep_moves_from_id = collections.defaultdict(list)
     rep_adj_fen = collections.defaultdict(set)
     inactive_adj_fen = collections.defaultdict(set)
+    active_move_ids = set()
     for move, rm in all_rep_moves:
         f_fen = id_to_clean_fen.get(move.from_position_id)
         u = move.uci.strip().lower()
@@ -1165,6 +1259,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                 alts.add(alt)
 
         if rm.is_active:
+            active_move_ids.add(move.id)
             rep_moves_from_id[move.from_position_id].append(move)
             if f_fen:
                 rep_adj_fen[f_fen].update(alts)
@@ -1279,7 +1374,14 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
             if p_reach <= 0.0 and from_pos_id:
                 p_obj = fen_to_pos.get(from_fen)
                 if p_obj and p_obj.incoming_moves:
-                    p_reach = max((m.priority_score or 0.0 for m in p_obj.incoming_moves), default=0.0)
+                    p_reach = max(
+                        (
+                            m.priority_score or 0.0
+                            for m in p_obj.incoming_moves
+                            if m.id in active_move_ids and m.from_position_id in visited_ids
+                        ),
+                        default=0.0,
+                    )
         
         if p_reach <= 0.0 and from_fen != root_norm:
             p_reach = 1.0
@@ -1364,7 +1466,14 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
         if prob <= 0.0 and pid:
             prob = reach_probs.get(pid, 0.0)
         if prob <= 0.0 and p_obj and p_obj.incoming_moves:
-            prob = max((m.priority_score or 0.0 for m in p_obj.incoming_moves), default=0.0)
+            prob = max(
+                (
+                    m.priority_score or 0.0
+                    for m in p_obj.incoming_moves
+                    if m.id in active_move_ids and m.from_position_id in visited_ids
+                ),
+                default=0.0,
+            )
         return prob or 0.0
 
     def get_position_total_games(f):

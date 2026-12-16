@@ -39,8 +39,7 @@ def commit_with_retry(session: Session, max_retries: int = 15, initial_delay: fl
                 # On Qt main thread, process non-input events during retry delay so GUI stays responsive and doesn't freeze
                 try:
                     from PyQt6.QtCore import QCoreApplication, QThread, QEventLoop
-                    from PyQt6.QtWidgets import QApplication
-                    app = QApplication.instance()
+                    app = QCoreApplication.instance()
                     is_main_thread = app is not None and QThread.currentThread() == app.thread()
                 except Exception:
                     is_main_thread = False

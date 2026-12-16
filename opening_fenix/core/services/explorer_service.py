@@ -194,14 +194,23 @@ class ExplorerService:
                 "box": box, "player_moves": player_moves, "opponent_moves": opponent_moves
             }
 
-        # Fallback DB path (batched, no N+1 queries)
+        # Fallback DB path (batched, no N+1 queries) — prefer active incoming moves
         move_that_led_here = (
             self.repo_session.query(Move)
             .options(joinedload(Move.from_position))
-            .filter(Move.to_position_id == pos.id)
+            .join(RepertoireMove, RepertoireMove.move_id == Move.id)
+            .filter(Move.to_position_id == pos.id, RepertoireMove.is_active == True)
             .order_by(Move.priority_score.desc())
             .first()
         )
+        if not move_that_led_here:
+            move_that_led_here = (
+                self.repo_session.query(Move)
+                .options(joinedload(Move.from_position))
+                .filter(Move.to_position_id == pos.id)
+                .order_by(Move.priority_score.desc())
+                .first()
+            )
         if move_that_led_here and tm:
             priority_score = move_that_led_here.priority_score
             repo_name = getattr(getattr(tm, "repertoire_manager", None), "active_repertoire_name", None)

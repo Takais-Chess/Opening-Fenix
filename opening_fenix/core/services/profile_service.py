@@ -104,33 +104,10 @@ def delete_repertoire_from_profiles_globally(repo_name: str) -> int:
                 except Exception:
                     pass
 
-    # Also clean up any active in-memory Qt sessions and caches
+    # Also clean up any active in-memory Qt sessions and caches via registered lifecycle hooks
     try:
-        from PyQt6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app:
-            for w in app.topLevelWidgets():
-                # Check MainWindow training_manager
-                tm = getattr(w, "training_manager", None)
-                if tm:
-                    if getattr(tm, "user_session", None):
-                        try:
-                            from opening_fenix.core.db.models import UserRepertoireSettings, TrainingData
-                            tm.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=repo_name).delete()
-                            tm.user_session.query(TrainingData).filter_by(repertoire_name=repo_name).delete()
-                            tm.user_session.commit()
-                        except Exception:
-                            pass
-                    if hasattr(tm, "_user_settings_cache"):
-                        tm._user_settings_cache = None
-                    if hasattr(tm, "_reachable_moves_cache"):
-                        tm._reachable_moves_cache = None
-                    if hasattr(tm, "_last_stats_cache"):
-                        tm._last_stats_cache = None
-                # Check sorted_repo_names on MainWindow
-                if hasattr(w, "sorted_repo_names") and isinstance(w.sorted_repo_names, list):
-                    if repo_name in w.sorted_repo_names:
-                        w.sorted_repo_names.remove(repo_name)
+        from opening_fenix.core.events import app_events
+        app_events.emit_repertoire_deleted(repo_name)
     except Exception:
         pass
 

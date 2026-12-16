@@ -156,3 +156,39 @@ def test_translate_chess_comment_preserves_chessbase_tags_and_eval(monkeypatch):
     assert "[%cal Ge2e4,Rf1b5]" in out
     assert "Volle Kompensation für den Bauern." in out
     assert out.endswith("±")
+
+
+def test_concatenated_file_pawn_and_chess_words():
+    en = "Push the cpawn and hpawns, open the cfile, control the d4square, and watch the backrank."
+    rewritten = apply_pre_rewrites(en, "en", "de")
+    assert "c-pawn" in rewritten
+    assert "h-pawns" in rewritten
+    assert "c-file" in rewritten
+    assert "d4 square" in rewritten
+    assert "first rank" in rewritten
+
+    # Square+pawn should split before masking so the square is preserved and translated
+    def mock_mt(text, src, tgt):
+        return (
+            text.replace("c-pawn", "C-Bauer")
+            .replace("-pawn", "-Bauer")
+        )
+
+    res = translate_chess_verbal_text(
+        "Attack the cpawn and the e4pawn.",
+        src_lang="en",
+        tgt_lang="de",
+        translate_fn=mock_mt,
+    )
+    assert "c-Bauer" in res
+    assert "e4-Bauer" in res
+
+    # Post-rule fallback if MT leaves concatenated word untranslated
+    post_de = apply_post_rules("Der cpawn auf der cfile.", "en", "de")
+    assert "c-Bauer" in post_de
+    assert "c-Linie" in post_de
+
+    # DE -> EN concatenated terms
+    pre_de = apply_pre_rewrites("Der cBauer auf der dLinie.", "de", "en")
+    assert "c-Bauer" in pre_de
+    assert "d-Linie" in pre_de

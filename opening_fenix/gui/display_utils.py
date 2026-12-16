@@ -84,11 +84,8 @@ def get_widget_screen(widget: Optional[QWidget]) -> Optional[QScreen]:
 def load_last_display_info() -> Optional[Dict[str, Any]]:
     """Loads the saved last_display dict from local config.json, or None."""
     try:
-        config_path = os.path.join(get_user_dir(), "config.json")
-        if not os.path.exists(config_path):
-            return None
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        from opening_fenix.core import config_service
+        data = config_service.load_config(user_dir=get_user_dir())
         info = data.get(LAST_DISPLAY_CONFIG_KEY)
         if isinstance(info, dict):
             return info
@@ -162,25 +159,12 @@ def save_last_display(screen_or_widget: Any) -> bool:
         return False
 
     try:
-        user_dir = get_user_dir()
-        os.makedirs(user_dir, exist_ok=True)
-        config_path = os.path.join(user_dir, "config.json")
-        config: Dict[str, Any] = {}
-        if os.path.exists(config_path):
-            try:
-                with open(config_path, "r", encoding="utf-8") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    config = loaded
-            except Exception:
-                config = {}
-
+        from opening_fenix.core import config_service
+        u_dir = get_user_dir()
+        config = config_service.load_config(user_dir=u_dir)
         if config.get(LAST_DISPLAY_CONFIG_KEY) == payload:
             return True
-
-        config[LAST_DISPLAY_CONFIG_KEY] = payload
-        with open(config_path, "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=4, ensure_ascii=False)
+        config_service.update_config({LAST_DISPLAY_CONFIG_KEY: payload}, user_dir=u_dir)
         return True
     except Exception as e:
         logger.debug(f"Could not save {LAST_DISPLAY_CONFIG_KEY} to config.json: {e}")
