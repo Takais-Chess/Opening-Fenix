@@ -1654,6 +1654,120 @@ class TrainingManager:
 
             return calculated_elo
 
+    @staticmethod
+    def _compute_aligned_next_due(now: datetime.datetime, interval: datetime.timedelta) -> datetime.datetime:
+        """
+        Compute next_due, snapping Box 2+ intervals (>= 1 day) to 04:00 AM local time
+        so moves scheduled for the same training day stay aligned regardless of time of day.
+        """
+        if interval < datetime.timedelta(days=1):
+            return now + interval
+        logical_now = now - datetime.timedelta(hours=4)
+        target_date = (logical_now + interval).date()
+        return datetime.datetime.combine(target_date, datetime.time(4, 0, 0))
+
+    @staticmethod
+    def _get_max_pull_delta(box: int, interval: datetime.timedelta) -> datetime.timedelta:
+        """
+        Return the maximum amount a move may be pulled forward to sync with its line:
+        10% of its interval, with Box 4+ allowed at least 1 day so Box 4 (9d) can pull 1 day.
+        """
+        if box < 2 or interval < datetime.timedelta(days=1):
+            return datetime.timedelta(0)
+        ten_percent = datetime.timedelta(seconds=interval.total_seconds() * 0.10)
+        if box >= 4:
+            return max(datetime.timedelta(days=1), ten_percent)
+        return ten_percent
+
+    def _collect_line_neighbor_moves(self, move: Any) -> List[Any]:
+        """
+        Collect ancestor moves (stopping at root or transpositions with >1 parent)
+        and forced descendant moves (stopping at leaves or branch points with >1 child).
+        """
+        neighbors: List[Any] = []
+        parent_cache = getattr(self, '_move_parent_cache', None)
+        forward_cache = getattr(self, '_forward_moves_cache', None)
+        if not parent_cache or not forward_cache:
+            return neighbors
+
+        # Walk backward while each position has a single unambiguous parent move
+        cur_pos_id = move.from_position_id
+        visited_back = {move.to_position_id, cur_pos_id}
+        while cur_pos_id is not None:
+            parents = parent_cache.get(cur_pos_id, ())
+            if len(parents) != 1:
+                break
+            pm = parents[0]
+            neighbors.append(pm)
+            prev_pos_id = pm.from_position_id
+            if prev_pos_id in visited_back:
+                break
+            visited_back.add(prev_pos_id)
+            cur_pos_id = prev_pos_id
+
+        # Walk forward while each position has a single non-branching continuation
+        cur_pos_id = move.to_position_id
+        visited_fwd = {move.from_position_id, cur_pos_id}
+        while cur_pos_id is not None:
+            children = forward_cache.get(cur_pos_id, ())
+            if len(children) != 1:
+                break
+            cm = children[0]
+            neighbors.append(cm)
+            next_pos_id = cm.to_position_id
+            if next_pos_id in visited_fwd:
+                break
+            visited_fwd.add(next_pos_id)
+            cur_pos_id = next_pos_id
+
+        return neighbors
+
+    def _get_td_for_move(self, m: Any) -> Optional[TrainingData]:
+        pos = self._pos_cache.get(m.from_position_id) if self._pos_cache else None
+        if not pos:
+            return None
+        td = None
+        if self._td_cache is not None:
+            td = self._td_cache.get((pos.fen, m.uci))
+            if td is None and getattr(self, '_norm_td_cache', None) is not None:
+                td = self._norm_td_cache.get((_norm_fen4(pos.fen), m.uci))
+        return td
+
+    def _sync_line_due_dates(self, move: Any, entry: TrainingData, now: datetime.datetime) -> None:
+        """
+        Single-pass, pull-forward-only due-date sync along the active move's corridor.
+        Pulls `entry` forward to an earlier neighbor if within entry's pull budget,
+        and pulls later neighbors forward to `entry.next_due` if within their pull budget.
+        """
+        neighbor_tds: List[TrainingData] = []
+        for m in self._collect_line_neighbor_moves(move):
+            td = self._get_td_for_move(m)
+            if td is None or td is entry:
+                continue
+            if (td.box or 0) < 2 or not td.next_due or td.next_due <= now:
+                continue
+            neighbor_tds.append(td)
+
+        if not neighbor_tds:
+            return
+
+        # Direction 2: pull `entry` forward to the earliest upcoming neighbor if within cap
+        earliest_due = min((td.next_due for td in neighbor_tds if td.next_due < entry.next_due), default=None)
+        if earliest_due is not None:
+            c_interval = self.get_box_interval(entry.box)
+            c_max_pull = self._get_max_pull_delta(entry.box, c_interval)
+            if (entry.next_due - earliest_due) <= c_max_pull:
+                entry.next_due = earliest_due
+
+        # Direction 1: pull later neighbors forward to `entry.next_due` if within their cap
+        target_due = entry.next_due
+        for td in neighbor_tds:
+            if td.next_due > target_due:
+                m_interval = self.get_box_interval(td.box)
+                m_max_pull = self._get_max_pull_delta(td.box, m_interval)
+                if (td.next_due - target_due) <= m_max_pull:
+                    td.next_due = target_due
+
     def register_success(self, move_id, success, had_alternate_attempt=False, was_new=False, defer_commit=False):
         # In free training, if move is correct, mark it as learned for the session.
         # If move is wrong, don't create/update entry so it remains in the queue.
@@ -1732,7 +1846,8 @@ class TrainingManager:
             entry.box = 1
             entry.streak = 0
             
-        entry.next_due = now + self.get_box_interval(entry.box)
+        interval = self.get_box_interval(entry.box)
+        entry.next_due = self._compute_aligned_next_due(now, interval)
         entry.last_review = now
         
         # Update cache in-place FIRST so rating calculation sees updated box
@@ -1740,6 +1855,10 @@ class TrainingManager:
             self._td_cache[(fen, move.uci)] = entry
             if getattr(self, '_norm_td_cache', None) is not None:
                 self._norm_td_cache[(_norm_fen4(fen), move.uci)] = entry
+
+        # Sync due dates along the line (Box 2+ only; single non-cascading pass)
+        if entry.box >= 2 and interval >= datetime.timedelta(days=1):
+            self._sync_line_due_dates(move, entry, now)
 
         # Update Rating in-memory (no standalone commit)
         self.update_rating(move_id, success, auto_commit=False)
