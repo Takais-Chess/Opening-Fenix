@@ -1,5 +1,5 @@
 import os
-from typing import Optional, Dict, Any, List, Callable
+from typing import Optional, Dict, Any, List
 
 from PyQt6.QtWidgets import (
     QDialog,

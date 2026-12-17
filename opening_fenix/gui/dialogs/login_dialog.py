@@ -1,14 +1,12 @@
 import os
 import json
 from PyQt6.QtWidgets import (
-    QApplication, QDialog, QVBoxLayout, QLabel, QListWidget, QListWidgetItem,
-    QPushButton, QGroupBox, QFrame, QLineEdit, QMessageBox,
+    QApplication, QDialog, QVBoxLayout, QLabel, QPushButton, QFrame, QLineEdit, QMessageBox,
     QHBoxLayout, QCheckBox, QScrollArea, QWidget, QGridLayout, QMenu,
-    QGraphicsDropShadowEffect, QButtonGroup, QSizePolicy
+    QButtonGroup, QSizePolicy
 )
-from PyQt6.QtGui import QPixmap, QColor, QAction, QFont, QIcon, QFontMetrics
-from PyQt6.QtCore import Qt, QSize, QPropertyAnimation, QEasingCurve, QTimer, pyqtSignal
-from PyQt6.QtWidgets import QGraphicsOpacityEffect
+from PyQt6.QtGui import QPixmap, QAction, QFontMetrics
+from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
 
 from opening_fenix.core.utils import get_base_path, get_user_dir, is_free_training_profile
 # Import centralized styles
@@ -251,7 +249,17 @@ class RepertoireSelectionDialog(QDialog):
         lang_layout.addStretch()
         layout.addLayout(lang_layout)
         
-        layout.addSpacing(scale(20))
+        layout.addSpacing(scale(14))
+
+        self.lbl_selection_hint = QLabel(
+            tr_ui("login.select_at_least_one_hint", "Bitte mindestens 1 Repertoire auswählen.")
+        )
+        self.lbl_selection_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_selection_hint.setStyleSheet(
+            f"color: #8d6e63; font-size: {scale(12)}px; font-weight: 600; background: transparent;"
+        )
+        layout.addWidget(self.lbl_selection_hint)
+        layout.addSpacing(scale(6))
 
         self.btn_ok = QPushButton("✔  " + tr_ui("login.create", "Profil erstellen"))
         self.btn_ok.setObjectName("PrimaryAction")
@@ -272,10 +280,15 @@ class RepertoireSelectionDialog(QDialog):
             QPushButton#PrimaryAction:pressed {{
                 background-color: #ba4a00;
             }}
+            QPushButton#PrimaryAction:disabled {{
+                background-color: rgba(121, 85, 72, 0.25);
+                color: rgba(62, 39, 35, 0.45);
+            }}
         """)
-        self.btn_ok.setEnabled(True) # Always enabled, validate on click
+        self.btn_ok.setEnabled(False)
         self.btn_ok.clicked.connect(self.on_accept)
         layout.addWidget(self.btn_ok)
+        self.validate_selection()
 
     def _populate_repertoires(self, auto_select_names=None):
         """Populates or refreshes the repertoire grid while preserving checked selections."""
@@ -314,6 +327,7 @@ class RepertoireSelectionDialog(QDialog):
             )
             self.grid_layout.addWidget(self.empty_repos_label, 0, 0, 1, 2, Qt.AlignmentFlag.AlignCenter)
             self.grid_layout.setRowStretch(1, 1)
+            self.validate_selection()
             return
 
         row, col = 0, 0
@@ -321,6 +335,7 @@ class RepertoireSelectionDialog(QDialog):
             btn = RepertoireButton(name)
             if name in checked_names:
                 btn.setChecked(True)
+            btn.toggled.connect(self.validate_selection)
             self.repo_buttons.append(btn)
             self.grid_layout.addWidget(btn, row, col)
             col += 1
@@ -329,6 +344,7 @@ class RepertoireSelectionDialog(QDialog):
                 row += 1
 
         self.grid_layout.setRowStretch(self.grid_layout.rowCount(), 1)
+        self.validate_selection()
 
     def create_empty_repertoire_dialog(self):
         """Prompts to create a new empty repertoire, initializes it, and selects it automatically."""
@@ -387,9 +403,13 @@ class RepertoireSelectionDialog(QDialog):
         QTimer.singleShot(800, lambda: widget.setStyleSheet(original_style))
 
     def validate_selection(self):
-        """Visual feedback when language is selected."""
-        # We could add a checkmark or something here later
-        pass
+        """Enables Confirm only when at least one repertoire and a notation language are selected."""
+        has_repo = any(btn.isChecked() for btn in self.repo_buttons)
+        has_lang = hasattr(self, "lang_group") and self.lang_group.checkedButton() is not None
+        if hasattr(self, "btn_ok"):
+            self.btn_ok.setEnabled(has_repo and has_lang)
+        if hasattr(self, "lbl_selection_hint"):
+            self.lbl_selection_hint.setVisible(not has_repo)
 
     def on_accept(self):
         selected_repos = []
@@ -825,6 +845,8 @@ class LoginDialog(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
+        if getattr(self, "login_in_progress", False) or getattr(self, "open_creator_requested", False):
+            return
         if not getattr(self, '_auto_create_checked', False):
             self._auto_create_checked = True
             profiles_dir = os.path.join(get_user_dir(), "profiles")
@@ -835,10 +857,18 @@ class LoginDialog(QDialog):
                     for f in os.listdir(profiles_dir)
                 )
             if not has_profiles:
-                QTimer.singleShot(0, self.create_new_profile)
+                QTimer.singleShot(0, self._auto_prompt_create_profile)
             else:
                 QTimer.singleShot(80, self._start_idle_prewarm)
                 QTimer.singleShot(150, self._check_for_updates_async)
+
+    def _auto_prompt_create_profile(self):
+        from PyQt6 import sip
+        if sip.isdeleted(self) or not self.isVisible():
+            return
+        if getattr(self, "login_in_progress", False) or getattr(self, "open_creator_requested", False):
+            return
+        self.create_new_profile()
 
     def _start_idle_prewarm(self):
         import sys
@@ -907,6 +937,7 @@ class LoginDialog(QDialog):
     def show_loading_state(self, profile_name):
         """Displays a loading message and disables interaction."""
         self.login_in_progress = True
+        self._auto_create_checked = True
         self.lbl_loading.setText(tr_ui("login.loading_trainer", "Trainer wird geladen...\n({profile_name})", profile_name=profile_name))
         self.loading_overlay.show()
         self.loading_overlay.raise_()
@@ -937,7 +968,7 @@ class LoginDialog(QDialog):
             if seconds < 60: return tr_ui("login.relative_time_now", "Gerade eben")
             if seconds < 3600: return tr_ui("login.relative_time_minutes", "Vor {minutes} Min.", minutes=seconds // 60)
             return tr_ui("login.relative_time_hours", "Vor {hours} Std.", hours=seconds // 3600)
-        except: return None
+        except Exception: return None
 
     def load_profiles(self):
         self.scroll_content.setUpdatesEnabled(False)
@@ -960,7 +991,7 @@ class LoginDialog(QDialog):
                     with open(config_path, "r") as f:
                         config = json.load(f)
                         last_used_map = config.get("profile_last_used", {})
-                except: pass
+                except Exception: pass
 
             # Get all profile names
             all_profile_names = {f.replace(".db", "") for f in os.listdir(profiles_dir) if f.endswith(".db")}
@@ -1051,14 +1082,14 @@ class LoginDialog(QDialog):
                 try:
                     with open(settings_path, "r") as f:
                         profile_settings = json.load(f)
-                except:
+                except Exception:
                     pass
             
             profile_settings["ui_language"] = translator.current_lang
             try:
                 with open(settings_path, "w") as f:
                     json.dump(profile_settings, f, indent=4)
-            except:
+            except Exception:
                 pass
         except Exception as e:
             from opening_fenix.core.logger import logger
@@ -1485,6 +1516,8 @@ class LoginDialog(QDialog):
         return line_edit.text(), result == QDialog.DialogCode.Accepted
 
     def create_new_profile(self):
+        if getattr(self, "login_in_progress", False):
+            return
         try:
             from opening_fenix.core.logger import logger
             logger.info("create_new_profile called")

@@ -1,91 +1,25 @@
-import os
-import math
-import sqlite3
-import re
-import json
-import datetime
 import multiprocessing
-import threading
-from collections import OrderedDict
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional
 
-from PyQt6 import sip
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QBoxLayout, QWidget, QFormLayout, QComboBox, 
-    QLabel, QScrollArea, QFrame, QGroupBox, QSpinBox, QDoubleSpinBox, 
-    QPushButton, QCheckBox, QProgressBar, QSlider, QLineEdit, QFileDialog, 
-    QMessageBox, QStackedWidget, QTextEdit, QPlainTextEdit, QGridLayout, 
-    QApplication, QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
-    QInputDialog, QAbstractItemView, QLayout, QColorDialog, QStyle, QStyleOptionSlider
+    QVBoxLayout, QHBoxLayout, QWidget, QFormLayout, QLabel, QFrame, QGroupBox, QPushButton, QCheckBox, QProgressBar, QMessageBox, QHeaderView, QTableWidget, QTableWidgetItem, QAbstractItemView
 )
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QEvent, QPointF
-from PyQt6.QtGui import QIcon, QFont, QFontMetrics, QPixmap, QPainter, QPainterPath, QColor, QBrush, QPen, QPolygonF, QImageReader, QMouseEvent
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import Qt, QThread
 
-from opening_fenix.core.version import APP_VERSION
-from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_default_user_dir, get_custom_data_dir,
-    get_local_workspace_dir, set_custom_data_dir, migrate_user_data, get_meta, set_meta,
-    copy_repertoire_comments, copy_repertoire_variations
-)
 from opening_fenix.core.utils import (
-    get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
-    get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
-    ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
+    get_elo_display, get_elo_internal
 )
-from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
-from opening_fenix.core.services.repertoire_core_service import (
-    RepertoireService, fetch_repertoire_info, fetch_repertoire_levels,
-    get_repertoire_levels_fast, get_repertoire_meta_fast, invalidate_repertoire_levels_cache
-)
-from opening_fenix.core.services.backup_service import (
-    create_repertoire_backup, list_repertoire_backups, restore_repertoire_from_backup,
-    export_portable_backup_zip, import_repertoire_from_external_zip, validate_backup_zip,
-)
+from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.services.update_service import (
-    UpdateCheckWorker, get_config_dict, save_config_dict,
-    get_last_update_check_time, update_signals
-)
 from opening_fenix.core.threads import (
-    AnalysisThread, LichessImportThread, MaintenanceThread, RepertoireStatsWorker
+    MaintenanceThread, RepertoireStatsWorker
 )
-from opening_fenix.gui.widgets.board_widget import (
-    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
-    DRAWING_PALETTES, DRAWING_THICKNESS_FACTORS, get_drawing_keybindings,
-    format_drawing_shortcut, resolve_drawing_palette_color,
-    drawing_thickness_to_scale, normalize_drawing_thickness_slider,
-    ARROW_STYLE_CHOICES, paint_styled_arrow,
-)
-from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
+from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.scaling import scale
 
 
-from opening_fenix.core.paths import get_repertoire_cover_path
 from opening_fenix.gui.widgets.controls import (
-    NoWheelComboBox, NoWheelSpinBox, CenteredSpinBoxCell,
-    NoWheelDoubleSpinBox, NoWheelSlider, ToggleSwitch, DualModeCell,
-)
-from opening_fenix.gui.widgets.board_previews import (
-    _get_preview_piece_renderer, ResizablePreviewBoardFrame,
-    ResponsiveSplitCardBody, LiveBoardPreviewWidget,
-    SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
-)
-from opening_fenix.gui.dialogs.settings.subdialogs import (
-    _detached_threads_keepalive, _fmt_int, _fmt_float,
-    _MAX_PIXMAP_CACHE, invalidate_scaled_pixmap_cache, predecode_scaled_qimage,
-    _PREWARM_ASSETS_LOCK, get_priority_prewarm_repertoires,
-    prewarm_priority_repertoire_assets, get_cached_scaled_pixmap,
-    TrainerRepoStatsWorker, _get_title_font_metrics, RepertoireConfigCard,
-    DiagnosticDialog, AddLevelDialog, DeleteLevelDialog,
-    _SidebarItemCompat, _SidebarCompat, TRAINER_SETTINGS_KEYS,
-    SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
+    NoWheelComboBox, NoWheelSpinBox, DualModeCell,
 )
 
 
@@ -690,7 +624,10 @@ class MaintenancePageMixin:
                                 cov_str = f"{actual_cov:.1f}% ✓"
                                 cell_c.show_text(cov_str, f"Lichess-Import abgeschlossen (Coverage: {actual_cov:.1f}%)")
                             except Exception:
-                                cell_c.show_text("Fertig ✓", "Lichess-Import abgeschlossen")
+                                cell_c.show_text(
+                                    tr_ui("repo_settings.status_done_badge", "✓ Fertig"),
+                                    tr_ui("repo_settings.status_lichess_import_done", "Lichess-Import abgeschlossen"),
+                                )
 
             # 3. Fortschritt column (Col 5)
             if pct >= 100 and task_type in active_tasks:
@@ -702,7 +639,14 @@ class MaintenancePageMixin:
             if pb:
                 pb.setValue(done_count)
                 if done_count >= total_tasks_count:
-                    pb.setFormat(f"{total_tasks_count}/{total_tasks_count} Fertig ✓")
+                    pb.setFormat(
+                        tr_ui(
+                            "repo_settings.status_done_progress",
+                            "{done}/{total} Fertig",
+                            done=total_tasks_count,
+                            total=total_tasks_count,
+                        )
+                    )
                     pb.setProperty("class", "SuccessBar")
                     pb.style().unpolish(pb)
                     pb.style().polish(pb)
@@ -715,7 +659,7 @@ class MaintenancePageMixin:
                     t_icon, t_name = task_labels[t]
                     t_pct, t_st = task_status_map[name].get(t, (0, "Wartend"))
                     if t in completed_tasks.get(name, set()):
-                        badge = "✓ Fertig"
+                        badge = tr_ui("repo_settings.status_done_badge", "✓ Fertig")
                     elif t_pct > 0 or t == task_type:
                         badge = f"▶ {t_pct}% ({t_st})"
                     else:
@@ -747,7 +691,14 @@ class MaintenancePageMixin:
                     if pb:
                         pb.setValue(done_count)
                         if done_count >= total_tasks_count:
-                            pb.setFormat(f"{total_tasks_count}/{total_tasks_count} Fertig ✓")
+                            pb.setFormat(
+                                tr_ui(
+                                    "repo_settings.status_done_progress",
+                                    "{done}/{total} Fertig",
+                                    done=total_tasks_count,
+                                    total=total_tasks_count,
+                                )
+                            )
                             pb.setProperty("class", "SuccessBar")
                             pb.style().unpolish(pb)
                             pb.style().polish(pb)
@@ -762,7 +713,7 @@ class MaintenancePageMixin:
                         for t in active_tasks:
                             t_icon, t_name = task_labels[t]
                             if t in done_set:
-                                badge = "✓ Fertig"
+                                badge = tr_ui("repo_settings.status_done_badge", "✓ Fertig")
                             else:
                                 badge = f"⏹ {tr_ui('repo_settings.status_aborted_short', 'Gestoppt')}"
                             tooltip_lines.append(f"• {t_icon} {t_name}: <b>{badge}</b>")

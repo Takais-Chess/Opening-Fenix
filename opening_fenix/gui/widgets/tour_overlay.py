@@ -1,6 +1,6 @@
 from PyQt6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame, QGraphicsDropShadowEffect, QSizePolicy
-from PyQt6.QtCore import Qt, QPoint, QRect, QRectF, pyqtSignal, QPropertyAnimation, QEasingCurve
-from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QRegion, QFont, QPainterPath
+from PyQt6.QtCore import Qt, QPoint, QRect, QRectF, pyqtSignal
+from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QPainterPath
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS
@@ -103,6 +103,27 @@ class GuidedTourOverlay(QWidget):
         """)
         self.btn_skip.clicked.connect(self.skip)
 
+        self.btn_back = QPushButton(tr_ui("tour.btn_back", "← ZURÜCK"))
+        self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_back.setStyleSheet(f"""
+            QPushButton {{
+                background-color: transparent;
+                color: {COLORS['brown_text']};
+                border: 1px solid {COLORS['glass_border']};
+                border-radius: {scale(15)}px;
+                font-size: {scale(12)}px;
+                font-weight: bold;
+                padding: {scale(7)}px {scale(14)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(0, 0, 0, 0.05);
+                color: {COLORS['burnt_orange']};
+                border-color: {COLORS['burnt_orange']};
+            }}
+        """)
+        self.btn_back.clicked.connect(self.go_back)
+        self.btn_back.setVisible(False)
+
         self.btn_next = QPushButton(tr_ui("tour.btn_next", "WEITER →"))
         self.btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_next.setStyleSheet(f"""
@@ -121,6 +142,7 @@ class GuidedTourOverlay(QWidget):
         footer.addWidget(self.lbl_step)
         footer.addStretch()
         footer.addWidget(self.btn_skip)
+        footer.addWidget(self.btn_back)
         footer.addWidget(self.btn_next)
         
         layout.addWidget(self.lbl_title)
@@ -205,6 +227,8 @@ class GuidedTourOverlay(QWidget):
         self.lbl_step.setText(f"{self.current_step + 1} / {len(self.steps)}")
         
         self.btn_skip.setText(tr_ui("tour.btn_skip", "Überspringen"))
+        self.btn_back.setText(tr_ui("tour.btn_back", "← ZURÜCK"))
+        self.btn_back.setVisible(self.current_step > 0)
         if self.current_step == len(self.steps) - 1:
             self.btn_next.setText(tr_ui("tour.btn_finish", "FERTIG ✓"))
             self.btn_skip.setVisible(False)
@@ -289,6 +313,11 @@ class GuidedTourOverlay(QWidget):
                 self.parent().removeEventFilter(self)
             except Exception:
                 pass
+
+    def go_back(self):
+        if self.current_step > 0:
+            self.current_step -= 1
+            self.update_step()
 
     def advance(self):
         self.current_step += 1

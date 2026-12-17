@@ -15,7 +15,7 @@ from opening_fenix.core.utils import get_repertoire_db_path, get_user_dir, parse
 PGN_PATH = r"C:\Users\Felix\Downloads\13.pgn"
 
 @pytest.mark.skipif(not os.path.exists(PGN_PATH), reason="13.pgn not found in Downloads")
-def test_import_13_pgn_subvariations_as_comments():
+def test_import_13_pgn_subvariations_as_comments(mock_user_dir):
     repo_name = "Test_KID_13_Subvar_Enabled"
     db_path = get_repertoire_db_path(repo_name)
     repo_dir = os.path.dirname(db_path)
@@ -89,7 +89,7 @@ def test_import_13_pgn_subvariations_as_comments():
             shutil.rmtree(repo_dir, ignore_errors=True)
 
 @pytest.mark.skipif(not os.path.exists(PGN_PATH), reason="13.pgn not found in Downloads")
-def test_import_13_pgn_subvariations_as_moves_when_disabled():
+def test_import_13_pgn_subvariations_as_moves_when_disabled(mock_user_dir):
     repo_name = "Test_KID_13_Subvar_Disabled"
     db_path = get_repertoire_db_path(repo_name)
     repo_dir = os.path.dirname(db_path)

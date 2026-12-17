@@ -1,62 +1,20 @@
-import sys
 import os
-import json
-from typing import Optional, List, Dict, Any, Tuple, Set
 from PyQt6 import sip
-import chess
-import chess.engine
-import chess.pgn
-import io
-import datetime
-import shutil
-import multiprocessing
-import re
-import collections
-import heapq
-import webbrowser
-import time
-import stat
-import unicodedata
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QTreeWidget, QTreeWidgetItem, QLabel, QLineEdit,
-    QPushButton, QFileDialog, QMessageBox, QSplitter, QFrame,
-    QComboBox, QInputDialog, QCheckBox, QGroupBox, QFormLayout,
-    QDialog, QTextEdit, QHeaderView, QMenu, QGridLayout,
-    QScrollArea, QSlider, QSpinBox, QDoubleSpinBox, QRadioButton, QButtonGroup,
-    QTabWidget, QProgressBar, QProgressDialog, QListWidget,
-    QTableWidget, QTableWidgetItem, QApplication, QToolBar, QToolTip, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
-    QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
+    QHBoxLayout,
+    QTreeWidgetItem, QLabel, QPushButton, QFrame,
+    QComboBox, QCheckBox, QMenu, QStyle, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QUrl, QRectF, QSize, QEvent, QThread
-from PyQt6.QtGui import QIcon, QAction, QColor, QPainter, QBrush, QPen, QPolygonF, QPalette, QFontMetrics, QFont, QPainterPath, QPixmap, QImage
-from PyQt6.QtMultimedia import QSoundEffect
-from sqlalchemy import or_, func, desc, text
-from sqlalchemy.orm import joinedload
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QSize, QThread
+from PyQt6.QtGui import QColor, QPainter, QPen, QFontMetrics, QFont, QPainterPath, QPixmap, QImage
 
-from opening_fenix.core.models import DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel, Metadata, LichessData, MovePriority
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
-from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
-from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain, get_default_engine_hash, resolve_engine_hash, migrate_legacy_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
-from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
+from opening_fenix.core.utils import natural_sort_key
 
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.engine import EngineThread
-from opening_fenix.gui.widgets.board_widget import ChessBoardWidget, THEMES
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.widgets.common import AspectRatioFrame, BoardCornerResizeController, WindowArrowKeyFilter
-from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog, DiagnosticDialog
-from opening_fenix.gui.dialogs.hole_recommendation_dialog import HoleRecommendationSettingsDialog
-from opening_fenix.gui.widgets.lichess_lockout_overlay import LichessLockoutOverlay
-from opening_fenix.core.services.lichess_lockout_service import LichessLockoutWorker
-from opening_fenix.core.logger import logger
-from opening_fenix.core.version import APP_VERSION
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, bring_window_to_front
-from opening_fenix.gui.widgets.title_bar import CustomTitleBar
-from opening_fenix.gui.scaling import scale, scaler, get_available_geometry
+from opening_fenix.gui.styles import COLORS, get_tooltip_style
+from opening_fenix.gui.scaling import scale
 from opening_fenix.core.translation import tr_ui
 
 
@@ -126,7 +84,6 @@ class CandidateMoveItemDelegate(QStyledItemDelegate):
         super().paint(painter, option, index)
 
 
-from .repo_selection_dialog import NewRepertoireDialog, get_repertoire_cover_path
 
 def get_rounded_pixmap(pixmap: QPixmap, size: QSize, radius: int) -> QPixmap:
     if size.width() <= 0 or size.height() <= 0:

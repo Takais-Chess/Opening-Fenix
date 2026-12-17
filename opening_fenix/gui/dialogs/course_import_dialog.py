@@ -1,6 +1,5 @@
 import os
 import shutil
-import sys
 import tempfile
 from typing import Optional, Dict, List
 from PyQt6.QtWidgets import (
@@ -10,8 +9,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QCheckBox, QApplication,
     QSpacerItem, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QSize, QTimer, QCoreApplication
-from PyQt6.QtGui import QFont, QPixmap
+from PyQt6.QtCore import Qt, QSize
 
 from opening_fenix.core.services.course_import_service import (
     analyze_course_pgns,
@@ -51,6 +49,14 @@ CATEGORY_BADGE_INFO = {
     CATEGORY_INTRO: ("📖", "Einleitung"),
     CATEGORY_IGNORE: ("🚫", "Ignoriert"),
 }
+
+
+def get_category_badge_info(cat: str):
+    if cat == CATEGORY_MODEL:
+        return ("🏆", tr_ui("course_import.badge_model", "Muster"))
+    if cat == CATEGORY_INTRO:
+        return ("📖", tr_ui("course_import.badge_intro", "Einleitung"))
+    return CATEGORY_BADGE_INFO.get(cat, ("", cat))
 
 class ChapterLinesDialog(QDialog):
     """
@@ -310,9 +316,9 @@ class ChapterLinesDialog(QDialog):
                 if g.is_puzzle:
                     txt_type = "🧩 Puzzle"
                 elif g.is_model:
-                    txt_type = "🏆 Muster"
+                    txt_type = f"🏆 {tr_ui('course_import.badge_model', 'Muster')}"
                 elif g.is_intro:
-                    txt_type = "📖 Einleitung"
+                    txt_type = f"📖 {tr_ui('course_import.badge_intro', 'Einleitung')}"
                 elif g.eco:
                     txt_type = f"ECO {g.eco}"
                 else:
@@ -482,7 +488,7 @@ class ChapterLinesDialog(QDialog):
             }
             for cat in sorted(counts.keys(), key=lambda c: order_map.get(c, 99)):
                 cnt = counts[cat]
-                icon, name = CATEGORY_BADGE_INFO.get(cat, ("", cat))
+                icon, name = get_category_badge_info(cat)
                 bg, border = badge_styles.get(cat, ("rgba(255,255,255,0.8)", COLORS['glass_border']))
                 b = QLabel(f"{icon} {cnt}× {name}")
                 b.setStyleSheet(f"""
@@ -1761,9 +1767,9 @@ class CourseImportDialog(QDialog):
             if g.is_puzzle:
                 g_item.setText(1, "🧩 Puzzle")
             elif g.is_model:
-                g_item.setText(1, "🏆 Muster")
+                g_item.setText(1, f"🏆 {tr_ui('course_import.badge_model', 'Muster')}")
             elif g.is_intro:
-                g_item.setText(1, "📖 Einleitung")
+                g_item.setText(1, f"📖 {tr_ui('course_import.badge_intro', 'Einleitung')}")
             elif g.eco:
                 g_item.setText(1, f"ECO {g.eco}")
             else:
@@ -1874,7 +1880,7 @@ class CourseImportDialog(QDialog):
             ]
             for cat in sorted_cats:
                 count = breakdown[cat]
-                icon, name = CATEGORY_BADGE_INFO.get(cat, ("", cat))
+                icon, name = get_category_badge_info(cat)
                 cat_labels.append(f"{icon} {count}")
                 tooltip_lines.append(f"• {count}× {icon} {name}")
             tooltip_lines.append("")

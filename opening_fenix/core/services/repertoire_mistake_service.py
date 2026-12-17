@@ -9,7 +9,6 @@ and synchronizes updates back to the repertoire database.
 import os
 import sys
 import json
-import subprocess
 import chess
 import chess.engine
 from typing import Tuple, Callable, Optional, List, Dict, Any

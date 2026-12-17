@@ -1,16 +1,8 @@
-import os
 import json
-import sqlite3
-import gc
-import time
-import chess
-from collections import deque
-from typing import List, Dict, Tuple, Any, Optional, Set
-from sqlalchemy import or_, text
-from sqlalchemy.orm import joinedload
-from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel, Base, TrainingData
-from opening_fenix.core.utils import get_user_dir
-from opening_fenix.core.db.meta_utils import get_meta, set_meta, delete_repertoire_db
+from typing import List, Dict, Tuple, Any, Optional
+from sqlalchemy import text
+from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel
+from opening_fenix.core.db.meta_utils import set_meta
 from opening_fenix.core.logger import logger
 
 from opening_fenix.core.services.repertoire_core_service import RepertoireService
@@ -106,6 +98,9 @@ class RepertoireManager:
     def get_repertoire_color(self) -> str:
         return self.core.get_repertoire_color()
 
+    def get_comment_language(self, default: str = "auto") -> str:
+        return self.core.get_comment_language(default=default)
+
     def get_repertoire_start_move(self) -> int:
         return self.core.get_start_move()
 
@@ -131,9 +126,9 @@ class RepertoireManager:
         if not self.nav: return {"roots": set(), "lead_up": set()}
         return self.nav.get_variation_filter_info(variation_name)
 
-    def get_variation_entry_point_fen(self, variation_name: str) -> Optional[str]:
+    def get_variation_entry_point_fen(self, variation_name: str, training_manager=None) -> Optional[str]:
         if not self.nav: return None
-        return self.nav.get_variation_entry_point_fen(variation_name)
+        return self.nav.get_variation_entry_point_fen(variation_name, training_manager=training_manager)
 
     def get_history_for_move(self, move_obj, variation_name: Optional[str] = None, training_manager=None):
         if not move_obj:

@@ -9,8 +9,6 @@ Startup display priority:
 4. Primary display (QGuiApplication.primaryScreen()).
 """
 
-import json
-import os
 from typing import Any, Dict, Optional
 
 from PyQt6.QtCore import QPoint, Qt

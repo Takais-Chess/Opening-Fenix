@@ -1,37 +1,20 @@
-import os
-import json
-import io
 import datetime
-import shutil
-import re
 import collections
-import unicodedata
-from typing import Optional, List, Dict, Any, Tuple, Set
+from typing import Optional
 
 import chess
 import chess.pgn
-from sqlalchemy import or_, func, desc, text
-from sqlalchemy.orm import joinedload
+from sqlalchemy import text
 
 from opening_fenix.core.models import (
-    DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel,
-    Metadata, LichessData, MovePriority,
+    DatabaseManager, Position, Move, RepertoireMove, Metadata,
 )
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
-from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_repertoire_analysis_status,
-    calculate_local_priority_scores,
-)
+from opening_fenix.core.db.database import commit_with_retry
 from opening_fenix.core.utils import (
+    get_user_dir,  # noqa: F401
     get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets,
-    localize_san, get_elo_display, get_elo_internal, parse_comment,
-    get_multilingual_comment_dict, combine_comments, format_multilingual_comment,
-    get_repertoire_comment_stats, format_move_notation, natural_sort_key,
-    clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol,
-    strip_eval_symbol, has_meaningful_comment, get_lang_display_label,
-    EVAL_SYMBOLS, translate_chess_comment,
+    combine_comments, natural_sort_key,
 )
-from opening_fenix.core.logger import logger
 
 
 def _cb_get_user_dir():
@@ -41,7 +24,7 @@ def _cb_get_user_dir():
 from opening_fenix.core.services.creator.move_editor_mixin import MoveEditorMixin
 from opening_fenix.core.services.creator.transposition_mixin import TranspositionMixin
 from opening_fenix.core.services.creator.level_mixin import LevelMixin
-from opening_fenix.core.services.creator.diagnostic_mixin import DiagnosticMixin, LocalizedExporter
+from opening_fenix.core.services.creator.diagnostic_mixin import DiagnosticMixin, LocalizedExporter  # noqa: F401
 
 
 class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, DiagnosticMixin):
@@ -227,7 +210,7 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             val = int(m.value) if m else 1
             self._cached_start_move = val
             return val
-        except:
+        except Exception:
             self._cached_start_move = 1
             return 1
 
@@ -785,7 +768,7 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
         if val:
             try:
                 return datetime.datetime.fromisoformat(val)
-            except:
+            except Exception:
                 return None
         return None
 
@@ -835,27 +818,40 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
         if key == "color":
             self._ui_cache.pop("__repo_color__", None)
 
-    def is_branch_fully_reviewed(self, pos_id, session_start):
+    def is_branch_fully_reviewed(self, pos_id, session_start, level=None):
         """
-        Checks if a position and all its reachable repertoire descendants have been
-        reviewed in the current session using a cached graph and memoized lookup.
+        Checks if a position and all its reachable repertoire descendants at or
+        within the given level (default 99 = all levels) have been reviewed in
+        the current session using a cached graph and memoized lookup.
         Automatically invalidated via clear_cache() when positions or moves change.
         """
         if not self.session or not session_start or not pos_id:
             return False
 
-        session_iso = session_start.isoformat() if hasattr(session_start, "isoformat") else str(session_start)
-        cache_key = ("branch_reviewed", pos_id, session_iso)
+        eff_level = 99 if level is None else int(level)
+        if isinstance(session_start, str):
+            try:
+                session_dt = datetime.datetime.fromisoformat(session_start)
+            except ValueError:
+                session_dt = session_start
+        else:
+            session_dt = session_start
+        session_iso = session_dt.isoformat() if hasattr(session_dt, "isoformat") else str(session_dt)
+        cache_key = ("branch_reviewed", pos_id, session_iso, eff_level)
         if cache_key in self._ui_cache:
             return self._ui_cache[cache_key]
 
         try:
-            graph_key = ("overhaul_review_graph", session_iso)
+            graph_key = ("overhaul_review_graph", session_iso, eff_level)
             if graph_key not in self._ui_cache:
-                unreviewed_rows = self.session.execute(
-                    text("SELECT id FROM positions WHERE last_overhaul_review IS NULL OR last_overhaul_review < :session_start"),
-                    {"session_start": session_iso}
-                ).fetchall()
+                unreviewed_rows = (
+                    self.session.query(Position.id)
+                    .filter(
+                        (Position.last_overhaul_review.is_(None))
+                        | (Position.last_overhaul_review < session_dt)
+                    )
+                    .all()
+                )
                 unreviewed_ids = {r[0] for r in unreviewed_rows}
 
                 edge_rows = self.session.execute(
@@ -863,8 +859,9 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
                         SELECT m.from_position_id, m.to_position_id
                         FROM moves m
                         INNER JOIN repertoire_moves rm ON m.id = rm.move_id
-                        WHERE rm.is_active = 1
-                    """)
+                        WHERE rm.is_active = 1 AND COALESCE(rm.level, 1) <= :level
+                    """),
+                    {"level": eff_level}
                 ).fetchall()
                 adj = {}
                 for from_id, to_id in edge_rows:

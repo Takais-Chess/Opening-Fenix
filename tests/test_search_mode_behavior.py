@@ -29,7 +29,7 @@ def test_search_mode_button_state_and_stop_click(creator_window, qapp, monkeypat
     # Mock long-running search that respects cancel_check
     def slow_task(*args, **kwargs):
         cancel_check = kwargs.get("cancel_check")
-        for _ in range(200):
+        for _ in range(1000):
             if cancel_check and cancel_check():
                 break
             time.sleep(0.005)
@@ -69,7 +69,7 @@ def test_search_mode_change_cancels_running_search(creator_window, qapp, monkeyp
 
     def slow_task(*args, **kwargs):
         cancel_check = kwargs.get("cancel_check")
-        for _ in range(200):
+        for _ in range(1000):
             if cancel_check and cancel_check():
                 break
             time.sleep(0.005)
@@ -166,7 +166,7 @@ def test_changing_level_or_threshold_cancels_running_search(creator_window, qapp
 
     def slow_task(*args, **kwargs):
         cancel_check = kwargs.get("cancel_check")
-        for _ in range(200):
+        for _ in range(1000):
             if cancel_check and cancel_check():
                 break
             time.sleep(0.005)

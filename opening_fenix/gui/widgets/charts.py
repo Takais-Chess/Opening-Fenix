@@ -1,5 +1,5 @@
 from PyQt6.QtWidgets import QWidget, QSizePolicy
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap
+from PyQt6.QtGui import QPainter, QColor, QPen, QPixmap
 from PyQt6.QtCore import Qt, QRectF
 from opening_fenix.gui.scaling import scale
 

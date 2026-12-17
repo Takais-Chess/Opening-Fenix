@@ -135,7 +135,7 @@ def test_delete_repertoire(complex_repertoire):
     # This might be destructive so we do it last
     repo_name = complex_repertoire.active_repertoire_name
     
-    with patch('opening_fenix.core.services.repertoire_service.delete_repertoire_db') as mock_del:
+    with patch('opening_fenix.core.services.repertoire_core_service.delete_repertoire_db') as mock_del:
         mock_del.return_value = (True, "Deleted")
         success, msg = complex_repertoire.delete_repertoire(repo_name)
         assert success is True

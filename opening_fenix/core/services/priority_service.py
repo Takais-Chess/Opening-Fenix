@@ -1,4 +1,3 @@
-import os
 import json
 from collections import deque, defaultdict
 import chess
@@ -9,8 +8,7 @@ from sqlalchemy.orm import Session
 from opening_fenix.core.db.models import Position, Move, RepertoireMove, LichessData, MovePriority
 from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
 from opening_fenix.core.db.meta_utils import get_meta
-from opening_fenix.core.utils import get_user_dir, get_repertoire_db_path, parse_elo_list
-from opening_fenix.core.services.lichess_service import ELO_MAPPING
+from opening_fenix.core.utils import get_repertoire_db_path, parse_elo_list
 
 _CASTLING_ALT = {
     'e1c1': 'e1a1',

@@ -1,10 +1,8 @@
-import os
 from PyQt6.QtWidgets import (
-    QWidget, QHBoxLayout, QPushButton, QScrollArea, QFrame, QButtonGroup, 
-    QLabel, QMenu, QGraphicsDropShadowEffect, QScroller
+    QWidget, QHBoxLayout, QPushButton, QFrame, QButtonGroup, 
+    QLabel, QScroller
 )
-from PyQt6.QtGui import QIcon, QAction, QColor
-from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QSize, QTimer
+from PyQt6.QtCore import Qt, pyqtSignal, QSize
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.widgets.common import FadingScrollArea

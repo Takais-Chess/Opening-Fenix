@@ -3,8 +3,8 @@ from PyQt6.QtWidgets import (
     QWidget, QHBoxLayout, QComboBox, QSpinBox, QDoubleSpinBox,
     QSlider, QAbstractButton, QStyle, QStyleOptionSlider, QLabel, QProgressBar
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QRectF
-from PyQt6.QtGui import QPainter, QColor, QPainterPath, QBrush
+from PyQt6.QtCore import Qt, QRectF
+from PyQt6.QtGui import QPainter, QColor, QBrush
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS
 

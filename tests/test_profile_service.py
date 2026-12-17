@@ -54,7 +54,8 @@ def test_update_repertoire_name_globally_basic(mock_user_dir):
 
 def test_update_repertoire_name_globally_missing_dir(mock_user_dir, monkeypatch):
     # Mock get_user_dir to point to a non-existent directory
-    monkeypatch.setattr("opening_fenix.core.services.profile_service.get_user_dir", lambda: "/non/existent/path")
+    monkeypatch.setenv("OPENING_FENIX_USER_DIR", "/non/existent/path")
+    monkeypatch.setattr("opening_fenix.core.utils.get_user_dir", lambda: "/non/existent/path")
     
     # This should not crash, but just log a warning and return
     update_repertoire_name_globally("Old", "New")

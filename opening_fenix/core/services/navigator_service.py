@@ -1,4 +1,3 @@
-import collections
 from typing import Set, Dict, List, Tuple, Optional
 from collections import deque
 from sqlalchemy import or_

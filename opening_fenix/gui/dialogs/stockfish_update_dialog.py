@@ -1,4 +1,3 @@
-import os
 from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QAction, QDesktopServices
 from PyQt6.QtWidgets import (
@@ -14,7 +13,6 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from opening_fenix.core.logger import logger
 from opening_fenix.core.markdown_renderer import markdown_to_github_html
 from opening_fenix.core.services.engine_downloader_service import StockfishDownloaderWorker
 from opening_fenix.core.services.stockfish_update_service import (

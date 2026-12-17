@@ -1,12 +1,10 @@
 import os
-import io
 import chess.pgn
 from typing import Tuple, Optional, Callable
 from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel
 from opening_fenix.core.db.database import DatabaseManager
-from opening_fenix.core.db.meta_utils import get_meta, set_meta
+from opening_fenix.core.db.meta_utils import set_meta
 from opening_fenix.core.utils import (
-    get_user_dir,
     get_repertoire_db_path,
     initialize_repertoire_assets,
     combine_comments,
@@ -63,7 +61,7 @@ def import_pgn_to_db(pgn_path: str, repo_name: str, side: str, level_name: str, 
             set_meta(session, "repertoire_display_name", repo_name)
             set_meta(session, "color", side)
             session.commit()
-            initialize_repertoire_assets(repo_name)
+            initialize_repertoire_assets(os.path.dirname(db_path))
         
         session.flush()
 

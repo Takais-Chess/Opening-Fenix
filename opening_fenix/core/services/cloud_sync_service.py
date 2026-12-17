@@ -1,5 +1,4 @@
 import os
-import io
 import re
 import gzip
 import json
@@ -11,7 +10,7 @@ import sqlite3
 import zipfile
 import tempfile
 import threading
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Dict, Any, Optional, List, Tuple, Callable, Iterable
 
 from opening_fenix.core.utils import (
@@ -19,7 +18,6 @@ from opening_fenix.core.utils import (
     get_custom_data_dir,
     get_configured_custom_data_dir,
     get_local_workspace_dir,
-    get_user_dir,
     is_cloud_sync_configured,
     is_cloud_dir_offline,
 )
@@ -291,8 +289,14 @@ def verify_sqlite_db(db_path: str) -> bool:
         if page_size == 1:
             page_size = 65536
         in_hdr_pages = int.from_bytes(hdr[28:32], "big")
-        wal_exists = os.path.exists(db_path + "-wal") and os.path.getsize(db_path + "-wal") > 0
-        journal_exists = os.path.exists(db_path + "-journal") and os.path.getsize(db_path + "-journal") > 0
+        def _has_nonempty_sidecar(sidecar_path: str) -> bool:
+            try:
+                return os.path.getsize(sidecar_path) > 0
+            except OSError:
+                return False
+
+        wal_exists = _has_nonempty_sidecar(db_path + "-wal")
+        journal_exists = _has_nonempty_sidecar(db_path + "-journal")
         if page_size >= 512 and in_hdr_pages > 0 and not wal_exists and not journal_exists:
             expected_size = in_hdr_pages * page_size
             if size < expected_size:

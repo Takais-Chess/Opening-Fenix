@@ -1,8 +1,7 @@
 import os
 import sqlite3
-import gc
 import time
-from sqlalchemy import func, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import List, Dict, Any, Optional, Tuple, Set
 from opening_fenix.core.db.models import RepertoireLevel, Base, Move, RepertoireMove, Position, LichessData
@@ -34,8 +33,10 @@ def fetch_repertoire_levels(session: Session) -> List[Dict[str, Any]]:
 
 _levels_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], List[Dict[str, Any]]]] = {}
 _meta_fast_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Dict[str, str]]] = {}
+_lichess_elos_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Tuple[Optional[str], List[str]]]] = {}
 _cached_all_repos: Optional[List[str]] = None
 _cached_all_repos_mtime: Optional[tuple] = None
+_UNSET = object()
 
 def _get_db_file_sig(abs_db_path: str) -> Tuple[int, int, int, int]:
     """Returns (db_mtime_ns, db_size, wal_mtime_ns, wal_size) so cached DB metadata self-invalidates on external writes."""
@@ -151,11 +152,12 @@ def clear_repertoire_comment_languages_meta(session: Optional[Session], repo_nam
 
 def invalidate_repertoire_meta_cache(repo_name: Optional[str] = None) -> None:
     """Clears cached fast metadata for a specific repertoire or all repertoires."""
-    if repo_name:
-        for k in [k for k in _meta_fast_cache if (k[0] == repo_name if isinstance(k, tuple) else k == repo_name)]:
-            _meta_fast_cache.pop(k, None)
-    else:
-        _meta_fast_cache.clear()
+    for cache_dict in (_meta_fast_cache, _lichess_elos_cache):
+        if repo_name:
+            for k in [k for k in cache_dict if (k[0] == repo_name if isinstance(k, tuple) else k == repo_name)]:
+                cache_dict.pop(k, None)
+        else:
+            cache_dict.clear()
 
 def invalidate_repertoire_levels_cache(repo_name: Optional[str] = None, clear_comment_languages: bool = False) -> None:
     """Clears cached levels for a specific repertoire or all repertoires."""
@@ -582,7 +584,7 @@ def get_repertoire_levels_fast(repo_name: str) -> List[Dict[str, Any]]:
 
 def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], List[str]]:
     """
-    Returns (default_elo, available_elos) for a course using a lightweight sqlite3 read.
+    Returns (default_elo, available_elos) for a course using a cached lightweight sqlite3 read.
     available_elos is derived from metadata 'lichess_elos' plus the primary 'lichess_elo'.
     """
     from opening_fenix.core.utils import parse_elo_list
@@ -591,9 +593,16 @@ def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], Lis
     db_path = get_repertoire_db_path(repo_name)
     if not os.path.exists(db_path):
         return None, []
+    abs_db_path = os.path.abspath(db_path)
+    cache_key = (repo_name, abs_db_path)
+    sig = _get_db_file_sig(abs_db_path)
+    cached_entry = _lichess_elos_cache.get(cache_key)
+    if cached_entry is not None and cached_entry[0] == sig:
+        return cached_entry[1][0], list(cached_entry[1][1])
+
     conn = None
     try:
-        conn = connect_sqlite_readonly(os.path.abspath(db_path), timeout=5)
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
         cur = conn.cursor()
         cur.execute("SELECT key, value FROM metadata WHERE key IN ('lichess_elo', 'lichess_elos')")
         meta = dict(cur.fetchall())
@@ -616,6 +625,7 @@ def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], Lis
             elos = parse_elo_list([default_elo])
         if default_elo not in elos:
             default_elo = elos[0] if elos else None
+        _lichess_elos_cache[cache_key] = (_get_db_file_sig(abs_db_path), (default_elo, list(elos)))
         return default_elo, elos
     except Exception:
         return None, []
@@ -832,6 +842,7 @@ class RepertoireService:
         self.repo_session = None
         self._cached_color: Optional[str] = None
         self._cached_start_move: Optional[int] = None
+        self._cached_comment_language: Any = _UNSET
 
     def get_all_repertoires(self) -> List[str]:
         global _cached_all_repos, _cached_all_repos_mtime
@@ -902,6 +913,7 @@ class RepertoireService:
         self.is_active_test = (is_test is True)
         self._cached_color = None
         self._cached_start_move = None
+        self._cached_comment_language = _UNSET
         
         if not repo_name: 
             return
@@ -918,6 +930,7 @@ class RepertoireService:
     def close(self) -> None:
         self._cached_color = None
         self._cached_start_move = None
+        self._cached_comment_language = _UNSET
         if self.repo_session:
             try:
                 self.repo_session.close()
@@ -1109,6 +1122,13 @@ class RepertoireService:
         if self._cached_color is None:
             self._cached_color = get_meta(self.repo_session, "color", "w")
         return self._cached_color
+
+    def get_comment_language(self, default: str = "auto") -> str:
+        if not self.repo_session:
+            return default
+        if self._cached_comment_language is _UNSET:
+            self._cached_comment_language = get_meta(self.repo_session, "comment_language", None)
+        return self._cached_comment_language if self._cached_comment_language is not None else default
 
     def get_start_move(self) -> int:
         if not self.repo_session: return 1

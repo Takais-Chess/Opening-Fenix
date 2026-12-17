@@ -45,7 +45,8 @@
         "btn_create_empty_repo": "Neues leeres Repertoire erstellen",
         "empty_repo_exists_title": "Repertoire existiert bereits",
         "empty_repo_exists_msg": "Ein Repertoire mit dem Namen '{name}' existiert bereits. Bitte wähle einen anderen Namen.",
-        "empty_repo_invalid_name_msg": "Der Repertoire-Name ist ungültig oder reserviert. Bitte wähle einen anderen Namen."
+        "empty_repo_invalid_name_msg": "Der Repertoire-Name ist ungültig oder reserviert. Bitte wähle einen anderen Namen.",
+        "select_at_least_one_hint": "Bitte mindestens 1 Repertoire auswählen."
     },
     "settings": {
         "lang_change_title": "Sprachwechsel",
@@ -277,7 +278,7 @@
         "ui_lang_sub": "Sprache aller Menüs, Dialoge und Hinweise in Opening Fenix.",
         "updates_page_sub": "Prüfe auf neue Versionen und verwalte automatische Update-Benachrichtigungen.",
         "volume_sub": "Lautstärke für Zuggeräusche, Schlag-Effekte und Trainings-Feedback.",
-        "leadup_title": "⏭️ Lead-up Animation (Varianten-Intro)",
+        "leadup_title": "⏭️ Varianten-Intro (Hinführung)",
         "leadup_mode_off": "Aus (Immer ab Zug 1)",
         "leadup_mode_leitner": "Nach Leitner-Box der Hinführung",
         "leadup_mode_once": "Einmal pro aktiver Session",
@@ -410,7 +411,10 @@
         "stockfish_not_stockfish_msg": "Die konfigurierte Engine ist keine offizielle stabile Stockfish-Version. Automatische Stockfish-Updates sind nur für offizielle Stockfish-Releases verfügbar.",
         "stockfish_no_engine_title": "Keine Engine eingerichtet",
         "stockfish_no_engine_msg": "Bitte wähle zuerst eine Stockfish-Engine aus oder lade sie herunter.",
-        "stockfish_update_error_title": "Fehler bei Stockfish-Update-Prüfung"
+        "stockfish_update_error_title": "Fehler bei Stockfish-Update-Prüfung",
+        "cloud_force_confirm_title": "Überschreiben bestätigen",
+        "cloud_force_push_confirm": "Möchtest du '{name}' in der Cloud wirklich mit deiner lokalen Version überschreiben? (Lokal → Cloud)",
+        "cloud_force_pull_confirm": "Möchtest du '{name}' lokal wirklich mit der Cloud-Version überschreiben? Vorher wird ein lokales Sicherheits-Backup erstellt. (Cloud → Lokal)"
     },
     "themes": {
         "Dunkel (Modern)": "Dunkel (Modern)",
@@ -455,7 +459,7 @@
         "step1_title": "Willkommen bei Opening Fenix!",
         "step1_text": "Lass uns kurz die wichtigsten Funktionen durchgehen, damit du direkt mit deinem Training starten kannst.",
         "step2_title": "Der Trainer",
-        "step2_text": "Das Programm besteht aus 2 Modulen. Dem Trainer und dem Creator. \nMit dem Trainer übst du deine Züge aus den Reperotires und lernst neue. Zum Creator wird später noch etwas gesagt.",
+        "step2_text": "Das Programm besteht aus 2 Modulen. Dem Trainer und dem Creator. \nMit dem Trainer übst du deine Züge aus den Repertoires und lernst neue. Zum Creator wird später noch etwas gesagt.",
         "step3_title": "Deine Repertoires",
         "step3_text": "Hier oben findest du alle Eröffnungen, die du für dieses Profil gewählt hast. Du kannst jederzeit zwischen ihnen wechseln.",
         "step4_title": "Dein Fortschritt (Elo)",
@@ -469,13 +473,13 @@
         "step8_title": "Neues lernen (🧠)",
         "step8_text": "Aktiviere das Gehirn-Icon, um gezielt neue Züge aus deinem Repertoire zu lernen, die du noch nicht kennst.",
         "step9_title": "Auto-Weiter (⚡)",
-        "step9_text": "Ist dieser Button aktiv, springt die App am Ende einer Variante automatisch zur nächsten fälligen Aufgabe. Ideal falls man Züge wiederholt und schon vertraut is mit der Eröffnung",
+        "step9_text": "Ist dieser Button aktiv, springt die App am Ende einer Variante automatisch zur nächsten fälligen Aufgabe. Ideal falls man Züge wiederholt und schon vertraut ist mit der Eröffnung",
         "step10_title": "Lichess Analyse",
         "step10_text": "Du verstehst nicht warum dein Zug falsch ist? Mit dem Lichess-Button kannst du die aktuelle Position direkt in der Lichess-Analyse mit der Engine prüfen.",
         "step11_title": "Repertoire Creator (✏️)",
         "step11_text": "Möchtest du das gesamte Repertoire durchstöbern oder das Repertoire bearbeiten? Mit dem Creator-Button (✏️) springst du direkt in den Editor.",
         "step12_title": "Fokussiertes Training",
-        "step12_text": "Nutze den Variantenfilter oben, um nur bestimmte Varianten zu trainieren oder lernen - ideal, wenn man eine neue Variante lernt und man möchte alle züge zu dieser Variante lernen bevor man etwas anderes lernt oder um sich auf eine spezielle Eröffnung vorzubereiten",
+        "step12_text": "Nutze den Variantenfilter oben, um nur bestimmte Varianten zu trainieren oder lernen - ideal, wenn man eine neue Variante lernt und man möchte alle Züge zu dieser Variante lernen bevor man etwas anderes lernt oder um sich auf eine spezielle Eröffnung vorzubereiten",
         "step13_title": "Ressourcen",
         "step13_text": "Hier findest du einen Ordner mit weiteren PGN Dateien die für den Kurs nützlich sind. Du kannst sie mithilfe von Lichess öffnen oder einem anderen Schach Programm",
         "step14_title": "Fehler melden",
@@ -491,7 +495,8 @@
         "lichess_token_title": "Lichess API-Token (Empfohlen)",
         "lichess_token_text": "Für den Download von Lichess-Eröffnungsstatistiken ohne strenge Abfragelimits wird ein kostenloses Lichess API-Token empfohlen. Du kannst es jetzt direkt einrichten oder später jederzeit in den Einstellungen hinterlegen.",
         "lichess_token_btn": "🔑 Lichess API-Token einrichten",
-        "lichess_token_saved": "✓ Lichess API-Token eingerichtet"
+        "lichess_token_saved": "✓ Lichess API-Token eingerichtet",
+        "btn_back": "← ZURÜCK"
     },
     "repo_settings": {
         "identity_title": "📋 Repertoire Identität",
@@ -749,7 +754,7 @@
         "dlg_rename_level_title": "Level Umbenennen",
         "dlg_rename_level_prompt": "Neuer Name für dieses Level:",
         "dlg_delete_repo_title": "Löschen",
-        "dlg_delete_repo_msg": "Repertoire wirklich unwiderruflich löschen?",
+        "dlg_delete_repo_msg": "Möchtest du '{name}' wirklich unwiderruflich löschen?",
         "dlg_export_progress": "Exportiere...",
         "dlg_export_cancel": "Abbrechen",
         "dlg_export_save_title": "Export Speichern",
@@ -1036,7 +1041,32 @@
         "dlg_import_backup_overwrite_existing": "Das Repertoire '{repo}' existiert bereits. Möchtest du es mit diesem Backup überschreiben?",
         "dlg_import_backup_success_title": "Backup importiert",
         "dlg_import_backup_success_msg": "Das Repertoire '{repo}' wurde erfolgreich aus dem Backup importiert.",
-        "dlg_import_backup_error_msg": "Import fehlgeschlagen: {err}"
+        "dlg_import_backup_error_msg": "Import fehlgeschlagen: {err}",
+        "header_actions": "Aktionen",
+        "tooltip_rename_level": "Level umbenennen",
+        "tooltip_edit_elo": "Ziel-Elo ändern",
+        "tooltip_delete_level": "Level löschen",
+        "dlg_prune_preview_zero": "Keine Züge mit Priorität < {threshold}% gefunden.",
+        "dlg_prune_preview_msg": "{count} Züge (inkl. Teilbaum) mit Priorität < {threshold}% werden gelöscht.",
+        "dlg_prune_confirm_title": "Züge unwiderruflich löschen?",
+        "dlg_prune_confirm_msg": "{count} Züge (inkl. Folgevarianten) unter {threshold}% Priorität werden unwiderruflich gelöscht.\n\nMöchtest du fortfahren?",
+        "dlg_prune_done_msg": "{count} Züge gelöscht.",
+        "dlg_prio_confirm_title": "Prio-Leveling anwenden?",
+        "dlg_prio_confirm_msg": "{count} Züge mit Priorität ≥ {threshold}% (inkl. Folgevarianten) werden auf '{target}' hochgestuft.\n\nMöchtest du fortfahren?",
+        "dlg_repo_deleted_msg": "Repertoire '{name}' wurde gelöscht.",
+        "dlg_reset_analysis_error": "Fehler beim Zurücksetzen der Analyse: {error}",
+        "dlg_pgn_export_done": "PGN erfolgreich exportiert.",
+        "dlg_book_export_error_title": "Exportfehler",
+        "dlg_book_export_error_msg": "Fehler beim Erstellen des Lehrbuchs:\n{error}",
+        "dlg_course_copied_msg": "Kurs wurde als '{name}' kopiert.",
+        "dlg_all_levels_exported_msg": "Alle Level wurden als separate PGNs exportiert.",
+        "dlg_dedupe_done_msg": "{count} doppelte Kommentare bereinigt.",
+        "dlg_comments_copied_msg": "Kommentare kopiert.",
+        "dlg_var_names_repaired_msg": "Variantennamen repariert.",
+        "dlg_orphans_cleaned_msg": "{count} verwaiste Züge bereinigt.",
+        "status_done_badge": "✓ Fertig",
+        "status_done_progress": "{done}/{total} Fertig",
+        "status_lichess_import_done": "Lichess-Import abgeschlossen"
     },
     "course_intro": {
         "default_repo_name": "Dein neues Repertoire",
@@ -1232,13 +1262,16 @@
         "dlg_reset_ignored_done": "Alle ignorierten Stellungen wurden zurückgesetzt ({count} Stellung(en)).",
         "dlg_reset_ignored_none": "Es sind keine ignorierten Stellungen vorhanden.",
         "hole_mode_holes_desc": "Sucht unbekannte Züge, welche laut Datenbank eine gewisse Popularität haben.",
-        "hole_mode_priority_desc": "Findet Züge in einem Level, die häufiger als die angegebene Popularität gespielt werden.",
-        "hole_mode_level_down_desc": "Findet Züge in einem Level, die seltener als die angegebene Popularität gespielt werden.",
-        "hole_mode_level_check_desc": "Findet Probleme mit der Level einstufung",
+        "hole_mode_priority_desc": "Findet Züge ab dem gewählten Level (und tiefer), die häufiger als die angegebene Popularität gespielt werden.",
+        "hole_mode_level_down_desc": "Findet Züge bis zum gewählten Level (und höher), die seltener als die angegebene Popularität gespielt werden.",
+        "hole_mode_level_check_desc": "Findet Probleme mit der Level-Einstufung",
         "hole_no_promotion_levels": "Kein Aufstiegs-Level verfügbar",
         "hole_no_demotion_levels": "Kein Abstiegs-Level verfügbar",
         "hole_no_levels": "Keine Level verfügbar",
         "hole_choose_level": "Wähle Level...",
+        "hole_level_and_deeper": "Level {order} & tiefer (→ L{target})",
+        "hole_level_and_higher": "Level {first}–{order} (→ L{target})",
+        "hole_level_single_target": "Level {order} ({name}) → L{target}",
         "btn_promote_level": "⬆️ Aufsteigen zu Level {target}",
         "btn_promote_general": "⬆️ Aufsteigen",
         "btn_demote_level": "⬇️ Abstufen zu Level {target}",
@@ -1307,7 +1340,7 @@
         "hole_mode_unanalyzed_tooltip": "Sucht nach Zügen, die noch nicht im Repertoire sind.",
         "hole_mode_unanswered_tooltip": "Findet Stellungen, in denen das Repertoire nach einem Gegnerzug endet und noch keine eigene Antwort vorliegt.",
         "hole_mode_priority_tooltip": "Prüft, ob Züge im Repertoire das richtige Level haben.",
-        "hole_mode_level_down_tooltip": "Findet Züge, die abstellen sollten, weil sie selten vorkommen.",
+        "hole_mode_level_down_tooltip": "Findet Züge, die absteigen sollten, weil sie selten vorkommen.",
         "hole_mode_level_check_tooltip": "Findet Repertoire-Lücken zwischen Leveln.",
         "hole_mode_transpositions_tooltip": "Findet ungenutzte Überleitungen im gesamten Repertoire (1- und 2-zügig).",
         "hole_btn_scan": "Suchen",
@@ -1503,7 +1536,8 @@
         "transpos_card_deep_cta": "Suchen →",
         "transpos_card_scan_title": "Repertoire nach 2-Zug-Überleitungen scannen",
         "transpos_card_scan_sub": "Durchsucht dein gesamtes Repertoire nach allen 1- & 2-Zug-Überleitungen.",
-        "transpos_card_scan_cta": "Scannen →"
+        "transpos_card_scan_cta": "Scannen →",
+        "menu_hide_tab": "Tab '{tab}' ausblenden"
     },
     "main_window": {
         "window_title": "Opening Fenix - {profile}",
@@ -1649,7 +1683,10 @@
         "btn_resources": "📁 Ressourcen",
         "dlg_db_defective_title": "Datenbank defekt",
         "dlg_folder_not_found_title": "Ordner nicht gefunden",
-        "dlg_error_title": "Fehler"
+        "dlg_error_title": "Fehler",
+        "dlg_db_defective_msg": "Das Repertoire '{repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {error}",
+        "dlg_inconsistency_title": "Inkonsistenz gefunden",
+        "dlg_inconsistency_msg": "In diesem Repertoire wurden {count} verwaiste (beschädigte) Züge gefunden.\n\nMöchtest du diese automatisch bereinigen?"
     },
     "training": {
         "lbl_notation": "NOTATION",
@@ -1818,7 +1855,9 @@
         "dlg_warning_title": "Import mit Hinweisen",
         "file_placeholder": "z. B. Part 1.pgn, Part 2.pgn...",
         "zip_extract_error": "ZIP-Archiv '{name}' konnte nicht gelesen werden:\n{err}",
-        "zip_no_pgns": "In '{names}' wurden keine PGN-Dateien gefunden."
+        "zip_no_pgns": "In '{names}' wurden keine PGN-Dateien gefunden.",
+        "badge_model": "Muster",
+        "badge_intro": "Einleitung"
     },
     "stats": {
         "window_title": "Repertoire-Statistiken & Insights",
@@ -2084,7 +2123,8 @@
     "variation_popover": {
         "start_position": "Start Position",
         "prio_label": "Prio",
-        "moves_label": "Züge"
+        "moves_label": "Züge",
+        "disabled_badge": "Inaktiv"
     },
     "stockfish_update": {
         "window_title": "Stockfish - Update verfügbar",

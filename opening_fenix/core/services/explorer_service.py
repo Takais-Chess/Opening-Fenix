@@ -1,8 +1,7 @@
 import chess
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any
 from sqlalchemy.orm import joinedload
 from opening_fenix.core.db.models import Position, Move, RepertoireMove, TrainingData
-from opening_fenix.core.logger import logger
 
 
 def _norm_fen4(fen: str) -> str:

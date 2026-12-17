@@ -9,7 +9,6 @@ import urllib.parse
 import urllib.error
 from typing import Tuple, Callable, Optional, Dict, List, Set
 
-import chess
 from opening_fenix.core.db.models import Position, Move, RepertoireMove, LichessData, MovePriority
 from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
 from opening_fenix.core.db.meta_utils import get_meta, set_meta

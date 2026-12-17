@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 from unittest.mock import MagicMock
 from PyQt6.QtWidgets import QApplication, QSpinBox
 from opening_fenix.core.translation import translator, tr_ui
@@ -28,7 +28,7 @@ def test_comment_stats_localization():
     en_stats = get_repertoire_comment_stats(None)
     assert en_stats == "No comments"
 
-def test_seed_default_levels_localization():
+def test_seed_default_levels_localization(mock_user_dir):
     translator.load_language("en")
     backend = CreatorBackend(is_test=True)
     backend.load_repertoire("TestEnSeed")
@@ -37,7 +37,7 @@ def test_seed_default_levels_localization():
     assert names == ["Basics", "Deep Theory", "Reference and Explanations"]
     backend.close()
 
-def test_seed_default_levels_migration_de_to_en():
+def test_seed_default_levels_migration_de_to_en(mock_user_dir):
     translator.load_language("de")
     backend = CreatorBackend(is_test=True)
     backend.load_repertoire("TestMigrate")

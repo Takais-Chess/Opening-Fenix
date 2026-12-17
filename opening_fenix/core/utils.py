@@ -96,6 +96,9 @@ def get_base_path():
 
 def get_default_user_dir():
     """Returns the default local directory where user data (profiles, config, repertoires) is stored."""
+    env_dir = os.environ.get("OPENING_FENIX_USER_DIR")
+    if env_dir and env_dir.strip():
+        return os.path.abspath(env_dir.strip())
     if getattr(sys, 'frozen', False):
         exe_dir = os.path.dirname(sys.executable)
         cached = _FROZEN_DEFAULT_DIR_CACHE.get(exe_dir)

@@ -1,11 +1,10 @@
 import os
-import sys
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
-    QTextBrowser, QProgressBar, QMenu, QWidget, QFrame, QApplication
+    QTextBrowser, QProgressBar, QMenu, QWidget
 )
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QAction, QColor
+from PyQt6.QtGui import QDesktopServices, QAction
 
 from opening_fenix.gui.scaling import scale, scaler
 from opening_fenix.gui.styles import COLORS, set_consistent_icon

@@ -1,92 +1,45 @@
 import os
-import math
-import sqlite3
 import re
-import json
 import datetime
 import multiprocessing
-import threading
-from collections import OrderedDict
-from typing import Optional, Dict, Any, Tuple
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QBoxLayout, QWidget, QFormLayout, QComboBox, 
-    QLabel, QScrollArea, QFrame, QGroupBox, QSpinBox, QDoubleSpinBox, 
-    QPushButton, QCheckBox, QProgressBar, QSlider, QLineEdit, QFileDialog, 
-    QMessageBox, QStackedWidget, QTextEdit, QPlainTextEdit, QGridLayout, 
-    QApplication, QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
-    QInputDialog, QAbstractItemView, QLayout, QColorDialog, QStyle, QStyleOptionSlider
+    QDialog, QVBoxLayout, QHBoxLayout, QWidget, QFormLayout, QLabel, QScrollArea, QFrame, QGroupBox, QPushButton, QCheckBox, QProgressBar, QLineEdit, QFileDialog, 
+    QMessageBox, QPlainTextEdit, QGridLayout, 
+    QApplication, QSizePolicy, QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
+    QInputDialog, QAbstractItemView
 )
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QEvent, QPointF
-from PyQt6.QtGui import QIcon, QFont, QFontMetrics, QPixmap, QPainter, QPainterPath, QColor, QBrush, QPen, QPolygonF, QImageReader, QMouseEvent
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import Qt, QTimer
 
-from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_default_user_dir, get_custom_data_dir,
-    get_local_workspace_dir, set_custom_data_dir, migrate_user_data, get_meta, set_meta,
-    copy_repertoire_comments, copy_repertoire_variations
+    get_user_dir, copy_repertoire_comments, copy_repertoire_variations
 )
 from opening_fenix.core.utils import (
     get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
-    get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
-    ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
+    ELO_DISPLAY_MAP
 )
-from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
+from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.core.services.repertoire_core_service import (
-    RepertoireService, fetch_repertoire_info, fetch_repertoire_levels,
-    get_repertoire_levels_fast, get_repertoire_meta_fast, invalidate_repertoire_levels_cache
+    RepertoireService, invalidate_repertoire_levels_cache
 )
 from opening_fenix.core.services.backup_service import (
     create_repertoire_backup, list_repertoire_backups, restore_repertoire_from_backup,
-    export_portable_backup_zip, import_repertoire_from_external_zip, validate_backup_zip,
+    export_portable_backup_zip,
 )
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.services.update_service import (
-    UpdateCheckWorker, get_config_dict, save_config_dict,
-    get_last_update_check_time, update_signals
-)
-from opening_fenix.core.threads import (
-    AnalysisThread, LichessImportThread, MaintenanceThread, RepertoireStatsWorker
-)
-from opening_fenix.gui.widgets.board_widget import (
-    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
-    DRAWING_PALETTES, DRAWING_THICKNESS_FACTORS, get_drawing_keybindings,
-    format_drawing_shortcut, resolve_drawing_palette_color,
-    drawing_thickness_to_scale, normalize_drawing_thickness_slider,
-    ARROW_STYLE_CHOICES, paint_styled_arrow,
-)
-from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
+from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely
 from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
+from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.scaling import scale
 
 
-from opening_fenix.core.paths import get_repertoire_cover_path
 from opening_fenix.gui.widgets.controls import (
-    NoWheelComboBox, NoWheelSpinBox, CenteredSpinBoxCell,
-    NoWheelDoubleSpinBox, NoWheelSlider, ToggleSwitch, DualModeCell,
-)
-from opening_fenix.gui.widgets.board_previews import (
-    _get_preview_piece_renderer, ResizablePreviewBoardFrame,
-    ResponsiveSplitCardBody, LiveBoardPreviewWidget,
-    SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
+    NoWheelComboBox, NoWheelSpinBox, NoWheelDoubleSpinBox,
 )
 from opening_fenix.gui.dialogs.settings.subdialogs import (
-    _detached_threads_keepalive, _fmt_int, _fmt_float,
-    _scaled_pixmap_cache, _predecoded_qimage_cache,
-    _MAX_PIXMAP_CACHE, invalidate_scaled_pixmap_cache, predecode_scaled_qimage,
-    _PREWARM_ASSETS_LOCK, get_priority_prewarm_repertoires,
-    prewarm_priority_repertoire_assets, get_cached_scaled_pixmap,
-    TrainerRepoStatsWorker, _get_title_font_metrics, RepertoireConfigCard,
-    DiagnosticDialog, AddLevelDialog, DeleteLevelDialog,
-    _SidebarItemCompat, _SidebarCompat, TRAINER_SETTINGS_KEYS,
-    SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
+    _fmt_int, _fmt_float,
+    _scaled_pixmap_cache, get_cached_scaled_pixmap,
+    TrainerRepoStatsWorker, run_external_backup_import_flow,
 )
 
 def _usd_mod():
@@ -232,18 +185,21 @@ class CreatorPagesMixin:
         v_lvl.setSpacing(scale(10))
 
         self.tbl_cr_levels = QTableWidget()
-        self.tbl_cr_levels.setColumnCount(3)
+        self.tbl_cr_levels.setColumnCount(4)
         self.tbl_cr_levels.setHorizontalHeaderLabels([
             tr_ui("repo_settings.header_lvl", "Lvl"),
             tr_ui("repo_settings.header_name", "Bezeichnung"),
-            tr_ui("repo_settings.header_target_elo", "Ziel-Elo (Trainer)")
+            tr_ui("repo_settings.header_target_elo", "Ziel-Elo (Trainer)"),
+            tr_ui("repo_settings.header_actions", "Aktionen"),
         ])
         header = self.tbl_cr_levels.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        self.tbl_cr_levels.setColumnWidth(0, scale(65))
+        self.tbl_cr_levels.setColumnWidth(0, scale(58))
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.tbl_cr_levels.setColumnWidth(2, scale(180))
+        self.tbl_cr_levels.setColumnWidth(2, scale(145))
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.tbl_cr_levels.setColumnWidth(3, scale(128))
         self.tbl_cr_levels.verticalHeader().setVisible(False)
         self.tbl_cr_levels.verticalHeader().setDefaultSectionSize(scale(44))
         self.tbl_cr_levels.setMinimumHeight(scale(160))
@@ -281,8 +237,7 @@ class CreatorPagesMixin:
             }}
         """)
         self.tbl_cr_levels.cellClicked.connect(self.on_creator_level_cell_clicked)
-        self.tbl_cr_levels.cellDoubleClicked.connect(self.on_creator_level_cell_double_clicked)
-        self.tbl_cr_levels.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+        self.tbl_cr_levels.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         v_lvl.addWidget(self.tbl_cr_levels)
 
         h_lvl_btns = QHBoxLayout()
@@ -407,13 +362,11 @@ class CreatorPagesMixin:
                     it_ord = QTableWidgetItem(str(lvl['order']))
                     it_ord.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     it_ord.setFlags(it_ord.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    it_ord.setToolTip(tr_ui("repo_settings.click_to_select_level", "Klicken zum Auswählen (für Löschen)"))
                     self.tbl_cr_levels.setItem(idx, 0, it_ord)
 
                     it_nm = QTableWidgetItem(lvl['name'])
                     it_nm.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     it_nm.setFlags(it_nm.flags() & ~Qt.ItemFlag.ItemIsEditable)
-                    it_nm.setToolTip(tr_ui("repo_settings.click_to_rename", "Klicken zum Umbenennen"))
                     self.tbl_cr_levels.setItem(idx, 1, it_nm)
 
                     target_elo = int(lvl.get('target_elo') or 1500)
@@ -421,8 +374,44 @@ class CreatorPagesMixin:
                     it_elo.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     it_elo.setFlags(it_elo.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     it_elo.setData(Qt.ItemDataRole.UserRole, target_elo)
-                    it_elo.setToolTip(tr_ui("repo_settings.click_to_edit_elo", "Klicken zum Ändern der Ziel-Elo"))
                     self.tbl_cr_levels.setItem(idx, 2, it_elo)
+
+                    act_w = QWidget()
+                    act_w.setStyleSheet("background: transparent;")
+                    act_l = QHBoxLayout(act_w)
+                    act_l.setContentsMargins(scale(4), scale(2), scale(4), scale(2))
+                    act_l.setSpacing(scale(4))
+                    act_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+                    btn_ren = QPushButton("✏️")
+                    btn_ren.setObjectName("LevelRenameBtn")
+                    btn_ren.setProperty("class", "TableIconBtn")
+                    btn_ren.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn_ren.setFixedSize(scale(30), scale(28))
+                    btn_ren.setToolTip(tr_ui("repo_settings.tooltip_rename_level", "Level umbenennen"))
+                    btn_ren.clicked.connect(lambda _=False, r=idx: self.rename_creator_level(self.tbl_cr_levels.item(r, 1)))
+
+                    btn_elo = QPushButton("🎯")
+                    btn_elo.setObjectName("LevelEditEloBtn")
+                    btn_elo.setProperty("class", "TableIconBtn")
+                    btn_elo.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn_elo.setFixedSize(scale(30), scale(28))
+                    btn_elo.setToolTip(tr_ui("repo_settings.tooltip_edit_elo", "Ziel-Elo ändern"))
+                    btn_elo.clicked.connect(lambda _=False, r=idx: self.edit_creator_level_elo(r))
+
+                    btn_del = QPushButton("🗑️")
+                    btn_del.setObjectName("LevelDeleteBtn")
+                    btn_del.setProperty("class", "TableIconBtn")
+                    btn_del.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn_del.setFixedSize(scale(30), scale(28))
+                    btn_del.setEnabled(len(levels) > 1)
+                    btn_del.setToolTip(tr_ui("repo_settings.tooltip_delete_level", "Level löschen"))
+                    btn_del.clicked.connect(lambda _=False, lo=lvl['order']: self.delete_creator_level(default_order=lo))
+
+                    act_l.addWidget(btn_ren)
+                    act_l.addWidget(btn_elo)
+                    act_l.addWidget(btn_del)
+                    self.tbl_cr_levels.setCellWidget(idx, 3, act_w)
                     self.tbl_cr_levels.setRowHeight(idx, scale(44))
 
                 self._update_levels_table_height()
@@ -559,7 +548,7 @@ class CreatorPagesMixin:
             pass
         try:
             backend.session.commit()
-        except:
+        except Exception:
             pass
         self.refresh_creator_info()
         if self.main_window and hasattr(self.main_window, 'set_repertoire_elo'):
@@ -616,7 +605,7 @@ class CreatorPagesMixin:
         for f in os.listdir(repo_dir):
             if f.lower().startswith("cover."):
                 try: os.remove(os.path.join(repo_dir, f))
-                except: pass
+                except Exception: pass
         shutil.copy(f_path, os.path.join(repo_dir, f"cover.{ext}"))
         _scaled_pixmap_cache.clear()
         self.update_creator_cover_preview(name)
@@ -640,7 +629,7 @@ class CreatorPagesMixin:
             for f in os.listdir(repo_dir):
                 if f.lower().startswith("cover."):
                     try: os.remove(os.path.join(repo_dir, f))
-                    except: pass
+                    except Exception: pass
         _scaled_pixmap_cache.clear()
         self.update_creator_cover_preview(name)
         if self.main_window:
@@ -733,31 +722,17 @@ class CreatorPagesMixin:
                 self.refresh_creator_info()
 
     def on_creator_level_cell_clicked(self, row, col):
-        if col == 0:
-            self.tbl_cr_levels.selectRow(row)
-            item = self.tbl_cr_levels.item(row, 0)
-            if item:
-                try:
-                    self.selected_creator_level_order = int(item.text())
-                except ValueError:
-                    self.selected_creator_level_order = None
-        elif col == 1:
-            item = self.tbl_cr_levels.item(row, col)
-            if item:
-                self.rename_creator_level(item)
-        elif col == 2:
-            self.edit_creator_level_elo(row)
+        self.tbl_cr_levels.selectRow(row)
+        item = self.tbl_cr_levels.item(row, 0)
+        if item:
+            try:
+                self.selected_creator_level_order = int(item.text())
+            except ValueError:
+                self.selected_creator_level_order = None
 
     def on_creator_level_cell_double_clicked(self, row, col):
-        if col == 0:
-            item = self.tbl_cr_levels.item(row, 0)
-            if item:
-                try:
-                    lvl_ord = int(item.text())
-                    self.selected_creator_level_order = lvl_ord
-                    self.delete_creator_level(default_order=lvl_ord)
-                except ValueError:
-                    pass
+        # Double-clicking cells is intentionally a no-op; use inline action buttons in column 3.
+        self.on_creator_level_cell_clicked(row, col)
 
     def edit_creator_level_elo(self, row):
         backend = self.ensure_backend_for_active_repo()
@@ -789,7 +764,12 @@ class CreatorPagesMixin:
     def delete_creator_repertoire(self):
         name = self.combo_active_repo.currentData()
         if not name: return
-        if QMessageBox.warning(self, "Löschen", f"Möchtest du '{name}' wirklich unwiderruflich löschen?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No) == QMessageBox.StandardButton.Yes:
+        if QMessageBox.warning(
+            self,
+            tr_ui("repo_settings.dlg_delete_repo_title", "Löschen"),
+            tr_ui("repo_settings.dlg_delete_repo_msg", "Möchtest du '{name}' wirklich unwiderruflich löschen?", name=name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) == QMessageBox.StandardButton.Yes:
             # 1. First stop any running background stats loaders in settings dialog
             if hasattr(self, 'creator_stats_loader') and self.creator_stats_loader:
                 try:
@@ -870,7 +850,11 @@ class CreatorPagesMixin:
                 else:
                     self._trainer_cards_dirty = True
 
-            QMessageBox.information(self, tr_ui("common.success", "Erfolg"), f"Repertoire '{name}' wurde gelöscht.")
+            QMessageBox.information(
+                self,
+                tr_ui("common.success", "Erfolg"),
+                tr_ui("repo_settings.dlg_repo_deleted_msg", "Repertoire '{name}' wurde gelöscht.", name=name),
+            )
 
     # ─── PAGE 4.2: Analyse & Wartung (Task-Center) & Data Reset (Creator) ────
 
@@ -1353,7 +1337,7 @@ class CreatorPagesMixin:
 
     def test_lichess_token_quick(self):
         """Quick in-place token test from the status card."""
-        from opening_fenix.core.services.lichess_service import verify_lichess_token, is_valid_token_string
+        from opening_fenix.core.services.lichess_service import is_valid_token_string
         token = self.get_config().get("lichess_token", "")
         if not is_valid_token_string(token):
             if hasattr(self, 'lbl_lich_token_status'):
@@ -1391,7 +1375,7 @@ class CreatorPagesMixin:
 
     def _test_global_lichess_token(self):
         """Quick in-place token test for the global trainer Analysis page."""
-        from opening_fenix.core.services.lichess_service import verify_lichess_token, is_valid_token_string
+        from opening_fenix.core.services.lichess_service import is_valid_token_string
         token = self.get_config().get("lichess_token", "")
         if not hasattr(self, 'lbl_global_token_status'):
             return
@@ -1565,7 +1549,11 @@ class CreatorPagesMixin:
                 path, _ = QFileDialog.getSaveFileName(self, "Export Speichern", f"{backend.active_repo_name}.pgn", "PGN (*.pgn)")
                 if path:
                     with open(path, "w", encoding="utf-8") as f: f.write(pgn)
-                    QMessageBox.information(self, "Erfolg", "PGN erfolgreich exportiert.")
+                    QMessageBox.information(
+                        self,
+                        tr_ui("common.success", "Erfolg"),
+                        tr_ui("repo_settings.dlg_pgn_export_done", "PGN erfolgreich exportiert."),
+                    )
 
         elif fmt == "book":
             book_fmt = est.get("book_format", "pdf") if isinstance(est, dict) else "pdf"
@@ -1636,7 +1624,11 @@ class CreatorPagesMixin:
             def on_error(err_msg):
                 cleanup_progress()
                 p_w = self if (self and self.isVisible()) else None
-                QMessageBox.critical(p_w, "Exportfehler", f"Fehler beim Erstellen des Lehrbuchs:\n{err_msg}")
+                QMessageBox.critical(
+                    p_w,
+                    tr_ui("repo_settings.dlg_book_export_error_title", "Exportfehler"),
+                    tr_ui("repo_settings.dlg_book_export_error_msg", "Fehler beim Erstellen des Lehrbuchs:\n{error}", error=err_msg),
+                )
 
             def on_cancel():
                 if hasattr(self, "_book_export_thread") and self._book_export_thread and self._book_export_thread.isRunning():
@@ -1665,8 +1657,13 @@ class CreatorPagesMixin:
             new_db = os.path.join(new_dir, f"{new_name}.db")
             if os.path.exists(old_db): os.rename(old_db, new_db)
             self.populate_active_repo_dropdown()
-            QMessageBox.information(self, "Erfolg", f"Kurs wurde als '{new_name}' kopiert.")
-        except Exception as e: QMessageBox.critical(self, "Fehler", str(e))
+            QMessageBox.information(
+                self,
+                tr_ui("common.success", "Erfolg"),
+                tr_ui("repo_settings.dlg_course_copied_msg", "Kurs wurde als '{name}' kopiert.", name=new_name),
+            )
+        except Exception as e:
+            QMessageBox.critical(self, tr_ui("common.error", "Fehler"), str(e))
 
     def prepare_course_share(self):
         backend = self.ensure_backend_for_active_repo()
@@ -1680,9 +1677,13 @@ class CreatorPagesMixin:
                 safe_lvl = re.sub(r'[\\/*?:"<>|]', '_', lvl['name'])
                 with open(os.path.join(repo_dir, f"{safe_name} L{lvl['order']}-{safe_lvl}.pgn"), "w", encoding="utf-8") as f:
                     f.write(pgn)
-        QMessageBox.information(self, "Fertig", "Alle Level wurden als separate PGNs exportiert.")
+        QMessageBox.information(
+            self,
+            tr_ui("repo_settings.dlg_done", "Fertig"),
+            tr_ui("repo_settings.dlg_all_levels_exported_msg", "Alle Level wurden als separate PGNs exportiert."),
+        )
         try: os.startfile(os.path.abspath(repo_dir))
-        except: pass
+        except Exception: pass
 
     # ─── PAGE 4.4: Backups & Restore (Creator) ──────────────────────────────
 
@@ -2060,7 +2061,17 @@ class CreatorPagesMixin:
         v_clean = QVBoxLayout(g_clean)
         v_clean.setSpacing(0)
         btn_dedupe = QPushButton(tr_widget("repo_settings.btn_dedupe", "🔄 Doppelte Texte in Kommentaren entfernen"))
-        btn_dedupe.clicked.connect(lambda: QMessageBox.information(self, tr_ui("repo_settings.dlg_cleanup_title", "Bereinigung"), f"{self.ensure_backend_for_active_repo().deduplicate_comments_in_repo()} Kommentare bereinigt."))
+        btn_dedupe.clicked.connect(
+            lambda: QMessageBox.information(
+                self,
+                tr_ui("repo_settings.dlg_cleanup_title", "Bereinigung"),
+                tr_ui(
+                    "repo_settings.dlg_dedupe_done_msg",
+                    "{count} doppelte Kommentare bereinigt.",
+                    count=self.ensure_backend_for_active_repo().deduplicate_comments_in_repo(),
+                ),
+            )
+        )
         v_clean.addWidget(self._make_hairline_row(
             tr_ui("repo_settings.lbl_dedupe_row", "Doppelte Kommentarblöcke entfernen"),
             tr_ui("repo_settings.lbl_dedupe_sub", "Bereinigt mehrfach identisch eingefügte Absätze innerhalb von Zugkommentaren."),
@@ -2217,10 +2228,10 @@ class CreatorPagesMixin:
 
         h_prune = QHBoxLayout()
         btn_pr_prev = AutoAdjustButton(tr_widget("repo_settings.btn_prune_preview", "🔍 Vorschau"))
-        btn_pr_prev.clicked.connect(lambda: QMessageBox.information(self, tr_ui("repo_settings.dlg_preview_title", "Vorschau"), f"{self.ensure_backend_for_active_repo().get_low_popularity_prune_impact(self.spin_prune_threshold.value(), self.combo_prune_target_level.currentData())[0]} Züge werden gelöscht."))
+        btn_pr_prev.clicked.connect(self._preview_low_popularity_prune)
         btn_pr_app = AutoAdjustButton(tr_widget("repo_settings.btn_prune_apply", "🗑️ Züge löschen"))
         btn_pr_app.setProperty("class", "Danger")
-        btn_pr_app.clicked.connect(lambda: (self.ensure_backend_for_active_repo().apply_low_popularity_prune(self.spin_prune_threshold.value(), self.combo_prune_target_level.currentData()), self.refresh_creator_info(), QMessageBox.information(self, tr_ui("repo_settings.dlg_done", "Fertig"), "Züge gelöscht.")))
+        btn_pr_app.clicked.connect(self._apply_low_popularity_prune)
         h_prune.addWidget(btn_pr_prev); h_prune.addWidget(btn_pr_app)
         v_prune.addLayout(h_prune)
         layout.addWidget(g_prune)
@@ -2232,6 +2243,72 @@ class CreatorPagesMixin:
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.addWidget(scroll)
         self._populate_creator_tool_level_combos()
+
+    def _preview_low_popularity_prune(self):
+        backend = self.ensure_backend_for_active_repo()
+        if not backend or not backend.active_repo_name:
+            QMessageBox.warning(self, tr_ui("common.warning", "Hinweis"), tr_ui("repo_settings.msg_select_one", "Bitte mindestens ein Repertoire wählen."))
+            return
+        threshold_val = self.spin_prune_threshold.value()
+        threshold_str = str(int(threshold_val)) if threshold_val == int(threshold_val) else f"{threshold_val:g}"
+        target_lvl = self.combo_prune_target_level.currentData()
+        count, _ = backend.get_low_popularity_prune_impact(threshold_val, target_lvl)
+        if count == 0:
+            msg = tr_ui(
+                "repo_settings.dlg_prune_preview_zero",
+                "Keine Züge mit Priorität < {threshold}% gefunden.",
+                threshold=threshold_str,
+            )
+        else:
+            msg = tr_ui(
+                "repo_settings.dlg_prune_preview_msg",
+                "{count} Züge (inkl. Teilbaum) mit Priorität < {threshold}% werden gelöscht.",
+                count=count,
+                threshold=threshold_str,
+            )
+        QMessageBox.information(self, tr_ui("repo_settings.dlg_preview_title", "Vorschau"), msg)
+
+    def _apply_low_popularity_prune(self):
+        backend = self.ensure_backend_for_active_repo()
+        if not backend or not backend.active_repo_name:
+            QMessageBox.warning(self, tr_ui("common.warning", "Hinweis"), tr_ui("repo_settings.msg_select_one", "Bitte mindestens ein Repertoire wählen."))
+            return
+        threshold_val = self.spin_prune_threshold.value()
+        threshold_str = str(int(threshold_val)) if threshold_val == int(threshold_val) else f"{threshold_val:g}"
+        target_lvl = self.combo_prune_target_level.currentData()
+        count, _ = backend.get_low_popularity_prune_impact(threshold_val, target_lvl)
+        if count == 0:
+            QMessageBox.information(
+                self,
+                tr_ui("repo_settings.dlg_preview_title", "Vorschau"),
+                tr_ui(
+                    "repo_settings.dlg_prune_preview_zero",
+                    "Keine Züge mit Priorität < {threshold}% gefunden.",
+                    threshold=threshold_str,
+                ),
+            )
+            return
+        reply = QMessageBox.warning(
+            self,
+            tr_ui("repo_settings.dlg_prune_confirm_title", "Züge unwiderruflich löschen?"),
+            tr_ui(
+                "repo_settings.dlg_prune_confirm_msg",
+                "{count} Züge (inkl. Folgevarianten) unter {threshold}% Priorität werden unwiderruflich gelöscht.\n\nMöchtest du fortfahren?",
+                count=count,
+                threshold=threshold_str,
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        deleted = backend.apply_low_popularity_prune(threshold_val, target_lvl)
+        self.refresh_creator_info()
+        QMessageBox.information(
+            self,
+            tr_ui("repo_settings.dlg_done", "Fertig"),
+            tr_ui("repo_settings.dlg_prune_done_msg", "{count} Züge gelöscht.", count=deleted),
+        )
 
     def _preview_prio_level_impact(self):
         backend = self.ensure_backend_for_active_repo()
@@ -2269,9 +2346,35 @@ class CreatorPagesMixin:
             QMessageBox.warning(self, tr_ui("common.warning", "Hinweis"), tr_ui("repo_settings.msg_select_one", "Bitte mindestens ein Repertoire wählen."))
             return
         threshold_val = self.spin_prio_threshold.value()
+        threshold_str = str(int(threshold_val)) if threshold_val == int(threshold_val) else f"{threshold_val:g}"
         target_data = self.combo_prio_target.currentData()
         target_text = self.combo_prio_target.currentText()
         if target_data is None:
+            return
+
+        count = backend.get_priority_level_impact(threshold_val, target_data)
+        if count == 0:
+            QMessageBox.information(
+                self,
+                tr_ui("repo_settings.dlg_done", "Fertig"),
+                tr_ui("repo_settings.dlg_prio_no_changes", "Keine Züge mussten angepasst werden."),
+            )
+            return
+
+        reply = QMessageBox.question(
+            self,
+            tr_ui("repo_settings.dlg_prio_confirm_title", "Prio-Leveling anwenden?"),
+            tr_ui(
+                "repo_settings.dlg_prio_confirm_msg",
+                "{count} Züge mit Priorität ≥ {threshold}% (inkl. Folgevarianten) werden auf '{target}' hochgestuft.\n\nMöchtest du fortfahren?",
+                count=count,
+                threshold=threshold_str,
+                target=target_text,
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
             return
 
         modified = backend.apply_priority_level_update(threshold_val, target_data)
@@ -2410,7 +2513,7 @@ class CreatorPagesMixin:
         chk_r.toggled.connect(lambda checked: btn.setText(
             tr_ui("repo_settings.dlg_transfer_btn_move", "Verschieben") if checked else tr_ui("repo_settings.dlg_transfer_btn", "Kopieren")
         ))
-        btn.clicked.connect(lambda: (copy_repertoire_comments(backend.active_repo_name, c_s.currentText().lower(), c_t.currentText().lower(), chk_o.isChecked(), chk_r.isChecked()), dlg.accept(), self.refresh_creator_info(), QMessageBox.information(self, "Erfolg", "Kommentare kopiert.")))
+        btn.clicked.connect(lambda: (copy_repertoire_comments(backend.active_repo_name, c_s.currentText().lower(), c_t.currentText().lower(), chk_o.isChecked(), chk_r.isChecked()), dlg.accept(), self.refresh_creator_info(), QMessageBox.information(self, tr_ui("common.success", "Erfolg"), tr_ui("repo_settings.dlg_comments_copied_msg", "Kommentare kopiert."))))
         v.addWidget(btn); dlg.exec()
 
     def open_variation_transfer_dialog(self):
@@ -2492,7 +2595,7 @@ class CreatorPagesMixin:
         ))
 
         btn_var_names = QPushButton(tr_widget("repo_settings.btn_recalc_var_names", "🏷️ Variantennamen neu berechnen"))
-        btn_var_names.clicked.connect(lambda: (self.ensure_backend_for_active_repo().reset_and_repair_variation_names(), QMessageBox.information(self, tr_ui("repo_settings.dlg_done", "Fertig"), "Variantennamen neu berechnet.")))
+        btn_var_names.clicked.connect(lambda: (self.ensure_backend_for_active_repo().reset_and_repair_variation_names(), QMessageBox.information(self, tr_ui("repo_settings.dlg_done", "Fertig"), tr_ui("repo_settings.dlg_var_names_repaired_msg", "Variantennamen repariert."))))
         v_diag.addWidget(self._make_hairline_row(
             tr_ui("repo_settings.lbl_diag_varnames_row", "ECO-Eröffnungsnamen aktualisieren"),
             tr_ui("repo_settings.lbl_diag_varnames_sub", "Ordnet allen Varianten im Repertoire die passenden ECO-Eröffnungsnamen neu zu."),
@@ -2501,7 +2604,17 @@ class CreatorPagesMixin:
         ))
 
         btn_orphans = QPushButton(tr_widget("repo_settings.btn_clean_orphans", "🧹 Verwaiste Lichess-Daten bereinigen"))
-        btn_orphans.clicked.connect(lambda: QMessageBox.information(self, tr_ui("repo_settings.dlg_done", "Fertig"), f"{self.ensure_backend_for_active_repo().cleanup_orphaned_lichess_data()} verwaiste Einträge gelöscht."))
+        btn_orphans.clicked.connect(
+            lambda: QMessageBox.information(
+                self,
+                tr_ui("repo_settings.dlg_done", "Fertig"),
+                tr_ui(
+                    "repo_settings.dlg_orphans_cleaned_msg",
+                    "{count} verwaiste Züge bereinigt.",
+                    count=self.ensure_backend_for_active_repo().cleanup_orphaned_lichess_data(),
+                ),
+            )
+        )
         v_diag.addWidget(self._make_hairline_row(
             tr_ui("repo_settings.lbl_diag_orphans_row", "Verwaiste Lichess-Cache-Einträge bereinigen"),
             tr_ui("repo_settings.lbl_diag_orphans_sub", "Entfernt gespeicherte Lichess-Statistiken für Stellungen, die nicht mehr im Kurs enthalten sind."),

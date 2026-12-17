@@ -5,14 +5,13 @@ Provides underline formatting for misspelled words and right-click correction me
 
 from typing import Optional, Callable
 from PyQt6 import sip
-from PyQt6.QtCore import Qt, QPoint, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import (
     QSyntaxHighlighter,
     QTextCharFormat,
     QColor,
     QTextCursor,
-    QAction,
-    QFont
+    QAction
 )
 from PyQt6.QtWidgets import QPlainTextEdit, QTextEdit, QMenu
 

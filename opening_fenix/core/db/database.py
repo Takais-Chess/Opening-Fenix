@@ -6,7 +6,6 @@ import weakref
 from typing import Type
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import sessionmaker, Session
-from sqlalchemy.orm.decl_api import DeclarativeMeta
 from sqlalchemy.pool import QueuePool, StaticPool
 from sqlalchemy.exc import DatabaseError, OperationalError
 from opening_fenix.core.db.models import Base, UserBase
@@ -169,21 +168,33 @@ class DatabaseManager:
                 )
                 if had_existing_db and norm_key in _verified_db_keys:
                     return
-                base.metadata.create_all(self.engine)
-                if db_filename != ":memory:":
+                expected_ver = _REPO_SCHEMA_VERSION if base is Base else _USER_SCHEMA_VERSION
+                schema_up_to_date = False
+                if had_existing_db:
                     try:
-                        with self.engine.begin() as conn:
-                            conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+                        with self.engine.connect() as conn:
+                            cur_ver = conn.exec_driver_sql("PRAGMA user_version").scalar() or 0
+                            schema_up_to_date = int(cur_ver) == expected_ver
                     except Exception:
-                        pass
+                        schema_up_to_date = False
+
+                if not schema_up_to_date:
+                    base.metadata.create_all(self.engine)
+                    if db_filename != ":memory:":
+                        try:
+                            with self.engine.begin() as conn:
+                                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+                        except Exception:
+                            pass
+
                 if had_existing_db:
                     self._check_integrity()
-                    self._migrate_schema(base)
+                    if not schema_up_to_date:
+                        self._migrate_schema(base)
                 elif db_filename != ":memory:":
                     try:
-                        ver = _REPO_SCHEMA_VERSION if base is Base else _USER_SCHEMA_VERSION
                         with self.engine.begin() as conn:
-                            conn.exec_driver_sql(f"PRAGMA user_version = {ver}")
+                            conn.exec_driver_sql(f"PRAGMA user_version = {expected_ver}")
                     except Exception:
                         pass
                 if norm_key is not None:

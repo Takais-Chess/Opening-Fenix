@@ -3,7 +3,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import chess
-from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
     QCursor,
@@ -115,7 +115,19 @@ def _get_mini_piece_pixmaps(dpr: float, sq_size: float) -> Dict[str, QPixmap]:
     return pixmaps
 
 
-def _draw_folder_icon(painter: QPainter, rect: QRectF, active: bool) -> None:
+def _is_node_disabled(node: Optional[Dict[str, Any]]) -> bool:
+    """Returns True if a variation node has zero active repertoire moves across all levels."""
+    if not isinstance(node, dict):
+        return False
+    level_counts = node.get("level_counts")
+    if not level_counts:
+        return True
+    return not any(int(c) > 0 for c in level_counts)
+
+
+def _draw_folder_icon(
+    painter: QPainter, rect: QRectF, active: bool, disabled: bool = False
+) -> None:
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     w = rect.width()
@@ -124,8 +136,11 @@ def _draw_folder_icon(painter: QPainter, rect: QRectF, active: bool) -> None:
     y = rect.top()
 
     if active:
-        body_color = QColor(255, 255, 255, 235)
-        tab_color = QColor(255, 255, 255, 195)
+        body_color = QColor(255, 255, 255, 210 if disabled else 235)
+        tab_color = QColor(255, 255, 255, 175 if disabled else 195)
+    elif disabled:
+        body_color = QColor("#bfb5ad")
+        tab_color = QColor("#a99e95")
     else:
         body_color = QColor("#f0b429")
         tab_color = QColor("#d99b16")
@@ -323,6 +338,7 @@ class _ColumnRowDelegate(QStyledItemDelegate):
         is_trail = bool(index.data(_ROLE_TRAIL))
         is_active = bool(index.data(_ROLE_ACTIVE))
         show_folder = bool(index.data(_ROLE_SHOW_FOLDER))
+        is_disabled = _is_node_disabled(node)
         has_children = bool(node.get("children"))
         name = str(node.get("name") or "")
 
@@ -336,11 +352,15 @@ class _ColumnRowDelegate(QStyledItemDelegate):
 
         if is_active:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(COLORS["burnt_orange"]))
+            painter.setBrush(
+                QColor("#9e9087") if is_disabled else QColor(COLORS["burnt_orange"])
+            )
             painter.drawRoundedRect(pill_rect, radius, radius)
         elif is_trail:
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(211, 84, 0, 42))
+            painter.setBrush(
+                QColor(121, 85, 72, 26) if is_disabled else QColor(211, 84, 0, 42)
+            )
             painter.drawRoundedRect(pill_rect, radius, radius)
 
         left_x = pill_rect.left() + float(scale(9))
@@ -350,7 +370,7 @@ class _ColumnRowDelegate(QStyledItemDelegate):
             fw = float(scale(14))
             fh = float(scale(11))
             f_rect = QRectF(left_x, pill_rect.center().y() - fh / 2.0, fw, fh)
-            _draw_folder_icon(painter, f_rect, active=is_active)
+            _draw_folder_icon(painter, f_rect, active=is_active, disabled=is_disabled)
             left_x += fw + float(scale(7))
 
         if has_children:
@@ -359,6 +379,8 @@ class _ColumnRowDelegate(QStyledItemDelegate):
             c_rect = QRectF(right_x - cw, pill_rect.center().y() - ch / 2.0, cw, ch)
             if is_active:
                 c_color = QColor("#ffffff")
+            elif is_disabled:
+                c_color = QColor("#bdb0a8")
             elif is_trail:
                 c_color = QColor(COLORS["burnt_orange"])
             else:
@@ -371,9 +393,13 @@ class _ColumnRowDelegate(QStyledItemDelegate):
             QFont.Weight.DemiBold if (is_active or is_trail) else QFont.Weight.Normal
         )
         painter.setFont(font)
-        painter.setPen(
-            QColor("#ffffff") if is_active else QColor(COLORS["brown_text"])
-        )
+        if is_active:
+            text_color = QColor("#ffffff")
+        elif is_disabled:
+            text_color = QColor("#a6968c")
+        else:
+            text_color = QColor(COLORS["brown_text"])
+        painter.setPen(text_color)
 
         text_rect = QRectF(left_x, pill_rect.top(), max(4.0, right_x - left_x), pill_rect.height())
         fm = QFontMetrics(font)
@@ -677,6 +703,31 @@ class VariationTreePopover(QFrame):
         moves_row.addStretch(1)
         moves_row.addWidget(self._lbl_moves_val)
         pv_layout.addLayout(moves_row)
+
+        pv_layout.addSpacing(scale(8))
+        badge_row = QHBoxLayout()
+        badge_row.setContentsMargins(0, 0, 0, 0)
+        self._lbl_status_badge = QLabel(
+            tr_ui("variation_popover.disabled_badge", "Inaktiv"),
+            self._preview_pane,
+        )
+        self._lbl_status_badge.setStyleSheet(
+            f"""
+            QLabel {{
+                background-color: rgba(121, 85, 72, 0.12);
+                color: #8d6e63;
+                border: 1px solid rgba(121, 85, 72, 0.22);
+                border-radius: {scale(9)}px;
+                padding: {scale(2)}px {scale(8)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            """
+        )
+        self._lbl_status_badge.setVisible(False)
+        badge_row.addWidget(self._lbl_status_badge)
+        badge_row.addStretch(1)
+        pv_layout.addLayout(badge_row)
         pv_layout.addStretch(1)
 
         card_layout.addWidget(self._preview_pane)
@@ -712,6 +763,7 @@ class VariationTreePopover(QFrame):
 
         self._lbl_prio_title.setText(tr_ui("variation_popover.prio_label", "Prio"))
         self._lbl_moves_title.setText(tr_ui("variation_popover.moves_label", "Züge"))
+        self._lbl_status_badge.setText(tr_ui("variation_popover.disabled_badge", "Inaktiv"))
         self._root_row.set_text(
             root_label or tr_ui("variation_popover.start_position", "Start Position")
         )
@@ -750,7 +802,7 @@ class VariationTreePopover(QFrame):
         col0_need = scale(34) + scale(5) + scale(20) + len(nodes) * row_h + scale(12)
         max_v2 = max((len(n.get("children") or ()) for n in nodes), default=0)
         col1_need = max_v2 * row_h + scale(24)
-        preview_need = scale(200) + scale(76)
+        preview_need = scale(200) + scale(104)
         card_h = max(scale(290), min(scale(420), avail_h - 2 * self._shadow_margin, max(col0_need, col1_need, preview_need)))
         card_w = card_pad_h + dividers_w + self._num_cols * col_w + self._preview_width
 
@@ -953,6 +1005,8 @@ class VariationTreePopover(QFrame):
         self.mini_board.set_fen(node.get("fen") or chess.STARTING_FEN)
         self._lbl_prio_val.setText(format_prio_pct(node.get("priority")))
         self._lbl_moves_val.setText(format_level_counts(node.get("level_counts")))
+        is_disabled = (key != ("ROOT",)) and _is_node_disabled(node)
+        self._lbl_status_badge.setVisible(is_disabled)
 
     def _is_aiming_right_toward_next_col(self, col_idx: int, global_pos: QPoint) -> bool:
         if col_idx >= self._num_cols - 1:

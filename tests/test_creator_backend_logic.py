@@ -134,6 +134,66 @@ def test_is_branch_fully_reviewed(backend):
     # SQLite CTE date comparison can be picky. Let's try passing isoformat
     assert backend.is_branch_fully_reviewed(pos.id, now)
 
+
+def test_is_branch_fully_reviewed_respects_level(backend):
+    """Branch review checkmark should only require moves within the selected level."""
+    board = chess.Board()
+    start_fen = backend.norm(board.fen())
+    start_pos = backend.session.query(Position).filter_by(fen=start_fen).first()
+    assert start_pos is not None
+
+    # Build a clean branch off a unique move (1. a3) with Level 1 (1... a6) and Level 2 (1... h6) replies
+    b_a3 = chess.Board()
+    b_a3.push_san("a3")
+    pos_a3 = Position(fen=backend.norm(b_a3.fen()))
+    backend.session.add(pos_a3)
+
+    b_a6 = b_a3.copy()
+    b_a6.push_san("a6")
+    pos_a6 = Position(fen=backend.norm(b_a6.fen()))
+    backend.session.add(pos_a6)
+
+    b_h6 = b_a3.copy()
+    b_h6.push_san("h6")
+    pos_h6 = Position(fen=backend.norm(b_h6.fen()))
+    backend.session.add(pos_h6)
+    backend.session.flush()
+
+    m_a3 = Move(from_position_id=start_pos.id, to_position_id=pos_a3.id, uci="a2a3", san="a3")
+    m_a6 = Move(from_position_id=pos_a3.id, to_position_id=pos_a6.id, uci="a7a6", san="a6")
+    m_h6 = Move(from_position_id=pos_a3.id, to_position_id=pos_h6.id, uci="h7h6", san="h6")
+    backend.session.add_all([m_a3, m_a6, m_h6])
+    backend.session.flush()
+
+    backend.session.add_all([
+        RepertoireMove(move_id=m_a3.id, level=1, is_active=True),
+        RepertoireMove(move_id=m_a6.id, level=1, is_active=True),
+        RepertoireMove(move_id=m_h6.id, level=2, is_active=True),
+    ])
+
+    session_start = datetime.datetime.now()
+    reviewed_ts = session_start + datetime.timedelta(seconds=10)
+    pos_a3.last_overhaul_review = reviewed_ts
+    pos_a6.last_overhaul_review = reviewed_ts
+    pos_h6.last_overhaul_review = None
+    backend.session.commit()
+    backend.clear_cache()
+
+    # Level 1 is fully reviewed even though Level 2 reply (1... h6) is still unchecked
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start, level=1) is True
+    # Level 2 and All Levels (99 / default) are NOT fully reviewed yet
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start, level=2) is False
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start, level=99) is False
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start) is False
+
+    # Once the Level 2 reply is reviewed, Level 2 and All Levels become reviewed too
+    pos_h6.last_overhaul_review = reviewed_ts
+    backend.session.commit()
+    backend.clear_cache()
+
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start, level=2) is True
+    assert backend.is_branch_fully_reviewed(pos_a3.id, session_start, level=99) is True
+
 def test_find_nearest_unreviewed(backend):
     """Test finding nearest unreviewed position."""
     # This covers lines 490-537

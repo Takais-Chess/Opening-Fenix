@@ -2,7 +2,6 @@ from collections import deque
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import chess
-from sqlalchemy import func
 
 from opening_fenix.core.db.models import Move, Position, RepertoireLevel, RepertoireMove
 from opening_fenix.core.utils import parse_variation_name

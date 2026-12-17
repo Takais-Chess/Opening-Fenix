@@ -466,7 +466,7 @@ class CreatorWindow(
         try:
             with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(self.config, f, indent=4, ensure_ascii=False)
-        except: pass
+        except Exception: pass
 
     def init_ui(self):
         self.setStyleSheet(get_creator_window_style())
@@ -1316,9 +1316,9 @@ class CreatorWindow(
             if isinstance(w, QDialog) and w != self:
                 try:
                     w.reject()
-                except:
+                except Exception:
                     try: w.close()
-                    except: pass
+                    except Exception: pass
 
         if hasattr(self, 'save_timer') and self.save_timer:
             try:

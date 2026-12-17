@@ -679,7 +679,7 @@ class UnifiedSettingsDialog(
             backend.set_meta("elo", internal_elo)
             backend.set_meta("lichess_elo", internal_elo)
             try: backend.session.commit()
-            except: pass
+            except Exception: pass
             if self.main_window and hasattr(self.main_window, 'set_repertoire_elo'):
                 mw_backend = getattr(self.main_window, 'backend', None)
                 if mw_backend and getattr(mw_backend, 'active_repo_name', None) == getattr(backend, 'active_repo_name', None):
@@ -693,7 +693,7 @@ class UnifiedSettingsDialog(
         desc = self.txt_description.toPlainText() if hasattr(self, 'txt_description') else ""
         backend.set_meta("description", desc)
         try: backend.session.commit()
-        except: pass
+        except Exception: pass
 
     def add_level(self):
         self.add_creator_level()
@@ -894,7 +894,7 @@ class UnifiedSettingsDialog(
             self.main_window.config[key] = value
         if self.main_window and hasattr(self.main_window, 'save_config'):
             try: self.main_window.save_config()
-            except: pass
+            except Exception: pass
         if self.main_window and getattr(self.main_window, 'training_manager', None):
             self.main_window.training_manager.set_setting(key, value)
         elif getattr(self, 'profile_name', None):
@@ -906,11 +906,11 @@ class UnifiedSettingsDialog(
 
         if self.main_window and hasattr(self.main_window, 'set_setting'):
             try: self.main_window.set_setting(key, value)
-            except: pass
+            except Exception: pass
 
         if key == "anim_speed" and self.main_window and hasattr(self.main_window, 'board_widget') and self.main_window.board_widget:
             try: self.main_window.board_widget.update_animation_metrics(value)
-            except: pass
+            except Exception: pass
 
     # ─── Concept 2 / Hybrid Scannable UI Helpers ────────────────────────────
 
@@ -1165,23 +1165,145 @@ class UnifiedSettingsDialog(
             return w.findChild(QScrollArea)
         return None
 
-    def filter_sidebar_tree(self, query: str):
-        """Filters sidebar tree items dynamically based on search text."""
+    def _get_page_widget_by_index(self, idx: Optional[int]) -> Optional[QWidget]:
+        if idx is None or not hasattr(self, "pages") or not (0 <= int(idx) < self.pages.count()):
+            return None
+        slot = QStackedWidget.widget(self.pages, int(idx))
+        return getattr(slot, "_wrapped_page", None) or slot
+
+    def _get_page_search_corpus(self, page_widget: Optional[QWidget]) -> str:
+        if page_widget is None:
+            return ""
+        static_keywords = {
+            getattr(self, "page_appearance", None): (
+                "theme brett board farbe color highlight legal moves arrow pfeil lösungspfeil "
+                "solution arrow drawing zeichnungen shortcut tastenkürzel audio volume lautstärke "
+                "sound ton language sprache ui creator tabs tab visibility spellcheck rechtschreibung"
+            ),
+            getattr(self, "page_engine", None): (
+                "stockfish engine uci hash ram threads kerne cores lichess api token "
+                "fairplay lockout sperre spielerkennung"
+            ),
+            getattr(self, "page_storage", None): (
+                "storage speicherort ordner folder cloud sync google drive onedrive "
+                "local workspace conflict konflikt exclude ausschließen force push force pull"
+            ),
+            getattr(self, "page_updates", None): (
+                "update version github stockfish update automatisch store changelog"
+            ),
+            getattr(self, "page_faq", None): (
+                "faq hilfe help fragen questions anleitung guide tour"
+            ),
+            getattr(self, "page_about", None): (
+                "about über license lizenz privacy datenschutz credits bug report"
+            ),
+            getattr(self, "page_trainer_repos", None): (
+                "repertoire course kurs active aktiv level elo kommentar comment language "
+                "reset progress fortschritt zurücksetzen"
+            ),
+            getattr(self, "page_trainer_behavior", None): (
+                "leitner srs box interval intervall spaced repetition preset standard relaxed custom "
+                "alternate move alternativzug queue priority priorität daily limit tageslimit "
+                "max new max reviews lead-up hinführung varianten-intro animation speed geschwindigkeit "
+                "turbo auto delay auto-weiter stop at variation"
+            ),
+            getattr(self, "page_cr_identity", None): (
+                "identity identität name rename umbenennen color farbe description beschreibung "
+                "cover titelbild level ziel-elo target elo delete repertoire gefahrenzone danger zone"
+            ),
+            getattr(self, "page_cr_alt_moves", None): (
+                "analysis analyse maintenance wartung task center task-center batch lichess stockfish "
+                "alternative moves gute züge good moves priority priorität multi-elo"
+            ),
+            getattr(self, "page_cr_imex", None): (
+                "import export pgn pdf book lehrbuch textbook zip copy kopieren duplicate duplizieren translate übersetzen"
+            ),
+            getattr(self, "page_cr_backups", None): (
+                "backup sicherung restore wiederherstellen snapshot zip portable auto backup"
+            ),
+            getattr(self, "page_cr_tools", None): (
+                "tools werkzeuge priority leveling prio threshold schwellenwert global level alle züge "
+                "prune massen-löschung löschen cleanup bereinigung duplicate comment transfer kommentare kopieren"
+            ),
+            getattr(self, "page_cr_diag", None): (
+                "diagnose diagnostics database datenbank islands isolierte stellungen orphans verwaiste züge "
+                "integrity integrität repair reparieren variation names variantennamen"
+            ),
+            getattr(self, "page_cr_maintenance", None): (
+                "maintenance wartung batch lichess engine cleanup stats"
+            ),
+        }
+        parts = [static_keywords.get(page_widget, "")]
+        if self._is_page_built(page_widget):
+            for grp in page_widget.findChildren(QGroupBox):
+                if grp.title():
+                    parts.append(grp.title())
+            for cls in (QLabel, QCheckBox, QPushButton):
+                for w in page_widget.findChildren(cls):
+                    txt = w.text()
+                    if txt:
+                        parts.append(txt)
+        return " ".join(parts).lower()
+
+    def _scroll_active_page_to_search_match(self, query: str) -> None:
         q = (query or "").strip().lower()
+        if not q:
+            return
+        scroll = self.main_scroll
+        page = self._get_page_widget_by_index(self.pages.currentIndex()) if hasattr(self, "pages") else None
+        if not scroll or page is None:
+            return
+        terms = [t for t in q.split() if t]
+        if not terms:
+            return
+        for grp in page.findChildren(QGroupBox):
+            title = (grp.title() or "").lower()
+            if all(t in title for t in terms):
+                scroll.ensureWidgetVisible(grp, 0, scale(24))
+                return
+        for cls in (QCheckBox, QLabel, QPushButton):
+            for w in page.findChildren(cls):
+                txt = (w.text() or "").lower()
+                if txt and all(t in txt for t in terms):
+                    scroll.ensureWidgetVisible(w, 0, scale(24))
+                    return
+
+    def filter_sidebar_tree(self, query: str):
+        """Filters sidebar tree items by title AND setting keywords/labels across all pages."""
+        q = (query or "").strip().lower()
+        terms = [t for t in q.split() if t]
         root = self.sidebar_tree.invisibleRootItem()
+        first_visible_child = None
+        current_item = self.sidebar_tree.currentItem()
+
         for i in range(root.childCount()):
             sec_item = root.child(i)
-            sec_match = q in sec_item.text(0).lower()
+            sec_text = sec_item.text(0).lower()
             any_child_visible = False
             for j in range(sec_item.childCount()):
                 child = sec_item.child(j)
-                match = (not q) or sec_match or (q in child.text(0).lower())
+                if not terms:
+                    match = True
+                else:
+                    child_text = child.text(0).lower()
+                    page_widget = self._get_page_widget_by_index(child.data(0, Qt.ItemDataRole.UserRole))
+                    corpus = f"{sec_text} {child_text} {self._get_page_search_corpus(page_widget)}"
+                    match = all(t in corpus for t in terms)
                 child.setHidden(not match)
                 if match:
                     any_child_visible = True
-            sec_item.setHidden(bool(q) and not any_child_visible)
-            if q and any_child_visible:
+                    if first_visible_child is None:
+                        first_visible_child = child
+            sec_item.setHidden(bool(terms) and not any_child_visible)
+            if terms and any_child_visible:
                 sec_item.setExpanded(True)
+
+        if terms and first_visible_child is not None:
+            if current_item is None or current_item.isHidden() or current_item.data(0, Qt.ItemDataRole.UserRole) is None:
+                self.sidebar_tree.setCurrentItem(first_visible_child)
+                self.on_tree_item_clicked(first_visible_child, 0)
+            else:
+                self._scroll_active_page_to_search_match(q)
 
     def _update_context_pills(self, active_ctx: str):
         pass
@@ -1511,6 +1633,8 @@ class UnifiedSettingsDialog(
         if idx is not None:
             if self.main_scroll:
                 self.main_scroll.verticalScrollBar().setValue(0)
+            if hasattr(self, "txt_sidebar_search") and self.txt_sidebar_search.text().strip():
+                self._scroll_active_page_to_search_match(self.txt_sidebar_search.text())
             self.pages.setCurrentIndex(idx)
             is_creator = item.data(0, Qt.ItemDataRole.UserRole + 1)
             is_maintenance = (idx == self.pages.indexOf(self.page_cr_maintenance))
@@ -1538,6 +1662,8 @@ class UnifiedSettingsDialog(
                         self.update_trainer_card_selection_highlights()
             if self.main_scroll:
                 self.main_scroll.verticalScrollBar().setValue(0)
+            if hasattr(self, "txt_sidebar_search") and self.txt_sidebar_search.text().strip():
+                self._scroll_active_page_to_search_match(self.txt_sidebar_search.text())
         else:
             item.setExpanded(not item.isExpanded())
 

@@ -1,5 +1,4 @@
 import os
-import sys
 from typing import Dict, Any, Optional, Tuple
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QGuiApplication

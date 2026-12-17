@@ -1,13 +1,12 @@
 import os
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QGridLayout, 
-    QPushButton, QFrame, QGraphicsDropShadowEffect
+    QPushButton, QFrame
 )
-from PyQt6.QtGui import QIcon, QColor, QFont
+from PyQt6.QtGui import QIcon
 from PyQt6.QtCore import Qt, pyqtSignal, QSize
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.widgets.common import ZoomableTextBrowser
 from opening_fenix.gui.widgets.charts import PieChartWidget
 from opening_fenix.core.data_tools import get_base_path

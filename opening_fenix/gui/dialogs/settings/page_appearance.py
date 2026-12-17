@@ -1,92 +1,32 @@
-import os
-import math
-import sqlite3
-import re
-import json
-import datetime
-import multiprocessing
-import threading
-from collections import OrderedDict
-from typing import Optional, Dict, Any, Tuple
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QBoxLayout, QWidget, QFormLayout, QComboBox, 
-    QLabel, QScrollArea, QFrame, QGroupBox, QSpinBox, QDoubleSpinBox, 
-    QPushButton, QCheckBox, QProgressBar, QSlider, QLineEdit, QFileDialog, 
-    QMessageBox, QStackedWidget, QTextEdit, QPlainTextEdit, QGridLayout, 
-    QApplication, QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
-    QInputDialog, QAbstractItemView, QLayout, QColorDialog, QStyle, QStyleOptionSlider
+    QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QFrame, QGroupBox, QPushButton, QCheckBox, QMessageBox, QGridLayout, 
+    QApplication, QSizePolicy, QColorDialog
 )
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QEvent, QPointF
-from PyQt6.QtGui import QIcon, QFont, QFontMetrics, QPixmap, QPainter, QPainterPath, QColor, QBrush, QPen, QPolygonF, QImageReader, QMouseEvent
-from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen
 from PyQt6.QtCore import QRectF
 
-from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.logger import logger
-from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_default_user_dir, get_custom_data_dir,
-    get_local_workspace_dir, set_custom_data_dir, migrate_user_data, get_meta, set_meta,
-    copy_repertoire_comments, copy_repertoire_variations
-)
 from opening_fenix.core.utils import (
-    get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
-    get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
-    ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
+    volume_percent_to_gain
 )
-from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
-from opening_fenix.core.services.repertoire_core_service import (
-    RepertoireService, fetch_repertoire_info, fetch_repertoire_levels,
-    get_repertoire_levels_fast, get_repertoire_meta_fast, invalidate_repertoire_levels_cache
-)
-from opening_fenix.core.services.backup_service import (
-    create_repertoire_backup, list_repertoire_backups, restore_repertoire_from_backup,
-    export_portable_backup_zip, import_repertoire_from_external_zip, validate_backup_zip,
-)
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.services.update_service import (
-    UpdateCheckWorker, get_config_dict, save_config_dict,
-    get_last_update_check_time, update_signals
-)
-from opening_fenix.core.threads import (
-    AnalysisThread, LichessImportThread, MaintenanceThread, RepertoireStatsWorker
-)
+from opening_fenix.core.translation import tr_ui, tr_widget, translator
 from opening_fenix.gui.widgets.board_widget import (
     THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
-    DRAWING_PALETTES, DRAWING_THICKNESS_FACTORS, get_drawing_keybindings,
-    format_drawing_shortcut, resolve_drawing_palette_color,
-    drawing_thickness_to_scale, normalize_drawing_thickness_slider,
-    ARROW_STYLE_CHOICES, paint_styled_arrow,
+    DRAWING_PALETTES, get_drawing_keybindings,
+    format_drawing_shortcut, drawing_thickness_to_scale, normalize_drawing_thickness_slider,
 )
-from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
 from opening_fenix.gui.scaling import scale
 
 
-from opening_fenix.core.paths import get_repertoire_cover_path
 from opening_fenix.gui.widgets.controls import (
-    NoWheelComboBox, NoWheelSpinBox, CenteredSpinBoxCell,
-    NoWheelDoubleSpinBox, NoWheelSlider, ToggleSwitch, DualModeCell,
+    NoWheelComboBox, NoWheelSpinBox, NoWheelSlider,
 )
 from opening_fenix.gui.widgets.board_previews import (
-    _get_preview_piece_renderer, ResizablePreviewBoardFrame,
     ResponsiveSplitCardBody, LiveBoardPreviewWidget,
     SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
-)
-from opening_fenix.gui.dialogs.settings.subdialogs import (
-    _detached_threads_keepalive, _fmt_int, _fmt_float,
-    _MAX_PIXMAP_CACHE, invalidate_scaled_pixmap_cache, predecode_scaled_qimage,
-    _PREWARM_ASSETS_LOCK, get_priority_prewarm_repertoires,
-    prewarm_priority_repertoire_assets, get_cached_scaled_pixmap,
-    TrainerRepoStatsWorker, _get_title_font_metrics, RepertoireConfigCard,
-    DiagnosticDialog, AddLevelDialog, DeleteLevelDialog,
-    _SidebarItemCompat, _SidebarCompat, TRAINER_SETTINGS_KEYS,
-    SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
 )
 
 
@@ -1536,7 +1476,7 @@ class AppearancePageMixin:
             try:
                 if hasattr(w, "update_ui_from_fen") and not sip.isdeleted(w):
                     w.update_ui_from_fen()
-            except: pass
+            except Exception: pass
 
     def on_ui_language_changed(self, *args):
         new_lang = self.combo_ui_lang.currentData()

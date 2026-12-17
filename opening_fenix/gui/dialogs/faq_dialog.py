@@ -1,10 +1,9 @@
 import re
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
-    QScrollArea, QWidget, QFrame, QGraphicsDropShadowEffect
+    QScrollArea, QWidget, QFrame
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS, set_consistent_icon, get_scrollbar_style

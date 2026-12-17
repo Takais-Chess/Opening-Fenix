@@ -5,7 +5,6 @@ def _u():
 import os
 import sys
 import json
-import shutil
 import tempfile
 from typing import Optional
 

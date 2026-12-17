@@ -10,6 +10,7 @@ TEST_PFN = "TakaisChess.OpeningFenixChess_re6rtymtb0s24"
 
 
 def test_get_default_user_dir_uses_real_msix_localcache_when_packaged(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENING_FENIX_USER_DIR", raising=False)
     utils._FROZEN_DEFAULT_DIR_CACHE.clear()
     try:
         fake_exe = str(tmp_path / "app" / "Opening Fenix.exe")

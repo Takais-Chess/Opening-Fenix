@@ -1,8 +1,6 @@
 import collections
 import heapq
-import chess
-from sqlalchemy import func, text
-from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel, Metadata, MovePriority
+from opening_fenix.core.db.models import Position, Move, RepertoireMove, Metadata, MovePriority
 from opening_fenix.core.logger import logger
 
 

@@ -2,13 +2,11 @@ from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
     QTextBrowser, QGraphicsDropShadowEffect, QWidget, QScrollArea, QFrame
 )
-from PyQt6.QtCore import Qt, QSize
-from PyQt6.QtGui import QColor, QIcon
-import os
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS, set_consistent_icon
-from opening_fenix.core.data_tools import get_base_path
 from opening_fenix.core.translation import tr_ui
 
 class CourseIntroDialog(QDialog):

@@ -3,7 +3,7 @@ from collections import deque
 from sqlalchemy.orm import Session
 from sqlalchemy import text, func
 from typing import List, Dict, Set, Optional, Any
-from opening_fenix.core.db.models import Position, Move, RepertoireMove
+from opening_fenix.core.db.models import Position, Move
 from opening_fenix.core.logger import logger
 
 class TreeNavigationService:
@@ -298,7 +298,7 @@ class TreeNavigationService:
         self._variation_filter_cache[variation_name] = res
         return res
 
-    def get_variation_entry_point_fen(self, variation_name: str) -> Optional[str]:
+    def get_variation_entry_point_fen(self, variation_name: str, training_manager=None) -> Optional[str]:
         """
         Finds the FEN of the earliest position (shortest path from root) tagged with this variation.
         """
@@ -307,6 +307,61 @@ class TreeNavigationService:
 
         if variation_name in self._variation_entry_fen_cache:
             return self._variation_entry_fen_cache[variation_name]
+
+        # In-memory fast path when TrainingManager's graph caches are already warm
+        pos_cache = getattr(training_manager, "_pos_cache", None) if training_manager is not None else None
+        forward_cache = getattr(training_manager, "_forward_moves_cache", None) if training_manager is not None else None
+        if pos_cache is not None and forward_cache is not None:
+            from opening_fenix.core.chess_text import matches_variation_name
+
+            mem_roots = [
+                p for p in pos_cache.values()
+                if matches_variation_name(p.variation_1, variation_name)
+                or matches_variation_name(p.variation_2, variation_name)
+                or matches_variation_name(p.variation_3, variation_name)
+            ]
+            if not mem_roots:
+                self._variation_entry_fen_cache[variation_name] = None
+                return None
+            if len(mem_roots) == 1:
+                self._variation_entry_fen_cache[variation_name] = mem_roots[0].fen
+                return mem_roots[0].fen
+
+            root_fen_by_id = {p.id: p.fen for p in mem_roots}
+            children_map: Dict[int, List[int]] = {}
+            from_ids: Set[int] = set()
+            to_ids: Set[int] = set()
+            for from_id, moves_list in forward_cache.items():
+                if not moves_list:
+                    continue
+                from_ids.add(from_id)
+                c_list = children_map.setdefault(from_id, [])
+                for m in moves_list:
+                    c_list.append(m.to_position_id)
+                    if m.to_position_id:
+                        to_ids.add(m.to_position_id)
+            start_ids = sorted(from_ids - to_ids)
+            if not start_ids:
+                start_ids = sorted(set(pos_cache.keys()) - to_ids)
+            if not start_ids and pos_cache:
+                start_ids = [min(pos_cache.keys())]
+            queue = deque([(sid, 0) for sid in start_ids])
+            visited = set(start_ids)
+            while queue:
+                curr_id, depth = queue.popleft()
+                if curr_id in root_fen_by_id:
+                    res_fen = root_fen_by_id[curr_id]
+                    self._variation_entry_fen_cache[variation_name] = res_fen
+                    return res_fen
+                if depth > 100:
+                    continue
+                for child_id in children_map.get(curr_id, ()):
+                    if child_id not in visited:
+                        visited.add(child_id)
+                        queue.append((child_id, depth + 1))
+            res_fen = mem_roots[0].fen
+            self._variation_entry_fen_cache[variation_name] = res_fen
+            return res_fen
         
         # 1. Find all positions explicitly tagged
         v_like = f'%"{variation_name}"%'

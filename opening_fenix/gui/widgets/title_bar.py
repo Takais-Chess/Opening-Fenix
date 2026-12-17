@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QSizePolicy, QApplication
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QPushButton, QApplication
 from PyQt6.QtCore import Qt, QPoint, QRect, QSize, QByteArray
 from PyQt6.QtGui import QIcon, QPixmap, QPainter
 from PyQt6.QtSvg import QSvgRenderer

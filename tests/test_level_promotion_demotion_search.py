@@ -476,3 +476,211 @@ def test_inactive_branch_excluded_from_promotion_and_demotion(mock_user_dir, mul
     assert rm_c5.level == 1
 
     backend.close()
+
+
+def _build_four_level_repo(mock_user_dir, repo_name="TestFourLevelRangeRepo"):
+    """Creates a 4-level White repertoire for testing L2+ -> L1, L3+ -> L2, and L1-2 -> L3 ranges."""
+    import chess
+    from opening_fenix.core.utils import get_repertoire_db_path
+    from opening_fenix.core.db.database import DatabaseManager
+    from opening_fenix.core.db.models import Base
+
+    db_path = get_repertoire_db_path(repo_name, is_test=True)
+    db = DatabaseManager(db_path, base=Base)
+    session = db.get_session()
+
+    session.add(Metadata(key="color", value="w"))
+    session.add(RepertoireLevel(name="Basics", order=1))
+    session.add(RepertoireLevel(name="Club", order=2))
+    session.add(RepertoireLevel(name="Master", order=3))
+    session.add(RepertoireLevel(name="Expert", order=4))
+
+    pos_cache = {}
+    def get_pos(board):
+        f = " ".join(board.fen().split()[:4])
+        if f not in pos_cache:
+            p = Position(fen=f)
+            session.add(p)
+            session.flush()
+            pos_cache[f] = p
+        return pos_cache[f]
+
+    def add_line(moves_spec):
+        """moves_spec: list of (san, level, prio)."""
+        b = chess.Board()
+        prev = get_pos(b)
+        out = []
+        for san, lvl, prio in moves_spec:
+            mv = b.parse_san(san)
+            uci = mv.uci()
+            b.push(mv)
+            nxt = get_pos(b)
+            m = session.query(Move).filter_by(from_position_id=prev.id, uci=uci).first()
+            if not m:
+                m = Move(from_position_id=prev.id, to_position_id=nxt.id, uci=uci, san=san, priority_score=prio)
+                session.add(m)
+                session.flush()
+                session.add(RepertoireMove(move_id=m.id, level=lvl, is_active=True))
+                session.flush()
+            out.append(m)
+            prev = nxt
+        return out
+
+    # Common moves at L2, L3 (nested under L2), and L4 (nested under L1)
+    # 1.e4 (L1) -> 1...e5 (L2, 40%) -> 2.Nf3 (L2, 40%) -> 2...Nc6 (L3, 25%) -> 3.Bb5 (L3, 25%)
+    l_e5 = add_line([("e4", 1, 1.0), ("e5", 2, 0.40), ("Nf3", 2, 0.40), ("Nc6", 3, 0.25), ("Bb5", 3, 0.25)])
+    # 1.e4 (L1) -> 1...d5 (L4, 15%) -> 2.exd5 (L4, 15%)
+    l_d5 = add_line([("e4", 1, 1.0), ("d5", 4, 0.15), ("exd5", 4, 0.15)])
+
+    # Rare moves at L1 and L2
+    # 1.e4 (L1) -> 1...a6 (L1, 0.02%) -> 2.d4 (L1, 0.02%)
+    l_a6 = add_line([("e4", 1, 1.0), ("a6", 1, 0.0002), ("d4", 1, 0.0002)])
+    # 1.e4 (L1) -> 1...h6 (L2, 0.05%) -> 2.d4 (L2, 0.05%)
+    l_h6 = add_line([("e4", 1, 1.0), ("h6", 2, 0.0005), ("d4", 2, 0.0005)])
+
+    session.commit()
+    ids = {
+        "e5": l_e5[1].id,
+        "nf3": l_e5[2].id,
+        "nc6": l_e5[3].id,
+        "bb5": l_e5[4].id,
+        "d5": l_d5[1].id,
+        "a6": l_a6[1].id,
+        "h6": l_h6[1].id,
+    }
+    session.close()
+    db.close()
+    return repo_name, ids
+
+
+def test_promotion_search_level_and_deeper_ranges(mock_user_dir):
+    """Searching L2 & deeper finds L2/L3/L4 moves and targets L1; L3 & deeper finds L3/L4 and targets L2."""
+    from opening_fenix.core.services.hole_finder_service import find_priority_mismatches
+    repo_name, ids = _build_four_level_repo(mock_user_dir, "TestPromoRange")
+    backend = CreatorBackend(is_test=True)
+    backend.load_repertoire(repo_name)
+    session = backend.session
+
+    # 1. L2 & deeper (threshold 10%) -> finds e5 (L2), Nc6 (L3), d5 (L4), all targeting L1!
+    res_l2 = find_priority_mismatches(session, level=2, threshold_pct=10.0, find_rare=False)
+    by_san = {r["move_san"]: r for r in res_l2}
+    assert set(by_san.keys()) == {"e5", "Nc6", "d5"}
+    assert by_san["e5"]["current_level"] == 2 and by_san["e5"]["target_level"] == 1
+    assert by_san["Nc6"]["current_level"] == 3 and by_san["Nc6"]["target_level"] == 1
+    assert by_san["d5"]["current_level"] == 4 and by_san["d5"]["target_level"] == 1
+
+    # Ancestor-aware impact: promoting Nc6 (L3 -> L1) also promotes L2 ancestors (e5, Nf3) + forced reply Bb5
+    assert by_san["Nc6"]["impact"]["moves_changed"] >= 4
+
+    # 2. L3 & deeper (threshold 10%) -> finds Nc6 (L3) and d5 (L4), NOT e5 (L2), all targeting L2!
+    res_l3 = find_priority_mismatches(session, level=3, threshold_pct=10.0, find_rare=False)
+    by_san_l3 = {r["move_san"]: r for r in res_l3}
+    assert set(by_san_l3.keys()) == {"Nc6", "d5"}
+    assert all(r["target_level"] == 2 for r in res_l3)
+
+    # 3. Bulk apply on L2 & deeper promotes e5, Nc6, and d5 directly to L1
+    impact = backend.get_priority_level_change_impact("priority", 2, 10.0)
+    assert impact["target_level"] == 1
+    assert impact["qualifying_moves"] == 3
+    backend.apply_priority_level_change("priority", 2, 10.0)
+    session.expire_all()
+    for key in ("e5", "nf3", "nc6", "bb5", "d5"):
+        rm = session.query(RepertoireMove).filter_by(move_id=ids[key]).first()
+        assert rm.level == 1
+
+    backend.close()
+
+
+def test_demotion_search_level_and_higher_ranges(mock_user_dir):
+    """Searching L1-2 in Rare Moves finds both L1 and L2 rare moves and targets L3."""
+    from opening_fenix.core.services.hole_finder_service import find_priority_mismatches
+    repo_name, ids = _build_four_level_repo(mock_user_dir, "TestDemoRange")
+    backend = CreatorBackend(is_test=True)
+    backend.load_repertoire(repo_name)
+    session = backend.session
+
+    # 1. Level 1 only (threshold 0.1%) -> finds only a6 (L1), targeting L2
+    res_l1 = find_priority_mismatches(session, level=1, threshold_pct=0.1, find_rare=True)
+    assert [r["move_san"] for r in res_l1] == ["a6"]
+    assert res_l1[0]["target_level"] == 2
+
+    # 2. Levels 1-2 (threshold 0.1%) -> finds both a6 (L1) and h6 (L2), both targeting L3!
+    res_l2 = find_priority_mismatches(session, level=2, threshold_pct=0.1, find_rare=True)
+    by_san = {r["move_san"]: r for r in res_l2}
+    assert set(by_san.keys()) == {"a6", "h6"}
+    assert by_san["a6"]["current_level"] == 1 and by_san["a6"]["target_level"] == 3
+    assert by_san["h6"]["current_level"] == 2 and by_san["h6"]["target_level"] == 3
+
+    # 3. Bulk apply on L1-2 demotes both a6 and h6 directly to L3
+    impact = backend.get_priority_level_change_impact("level_down", 2, 0.1)
+    assert impact["target_level"] == 3
+    assert impact["qualifying_moves"] == 2
+    backend.apply_priority_level_change("level_down", 2, 0.1)
+    session.expire_all()
+    assert session.query(RepertoireMove).filter_by(move_id=ids["a6"]).first().level == 3
+    assert session.query(RepertoireMove).filter_by(move_id=ids["h6"]).first().level == 3
+
+    backend.close()
+
+
+def test_range_ui_labels_and_ancestor_row_removal(qapp, mock_user_dir):
+    """Verifies L2+ / L1-2 dropdown labels, L3 status badge, L1 target button, and ancestor row cleanup."""
+    from PyQt6.QtCore import Qt
+    from opening_fenix.core.services.hole_finder_service import find_priority_mismatches
+    repo_name, ids = _build_four_level_repo(mock_user_dir, "TestRangeUI")
+
+    win = CreatorWindow(repo_name, is_test=True)
+    win.show()
+
+    # 1. Check dropdown labels in priority mode
+    idx_prio = win.combo_hole_mode.findData("priority")
+    win.combo_hole_mode.setCurrentIndex(idx_prio)
+    texts_prio = {
+        win.combo_hole_level.itemData(i): win.combo_hole_level.itemText(i)
+        for i in range(win.combo_hole_level.count())
+        if win.combo_hole_level.itemData(i) is not None
+    }
+    assert "→ L1" in texts_prio[2] and ("tiefer" in texts_prio[2] or "deeper" in texts_prio[2])
+    assert "→ L2" in texts_prio[3] and ("tiefer" in texts_prio[3] or "deeper" in texts_prio[3])
+    assert "→ L3" in texts_prio[4]
+
+    # 2. Check dropdown labels in level_down mode
+    idx_down = win.combo_hole_mode.findData("level_down")
+    win.combo_hole_mode.setCurrentIndex(idx_down)
+    texts_down = {
+        win.combo_hole_level.itemData(i): win.combo_hole_level.itemText(i)
+        for i in range(win.combo_hole_level.count())
+        if win.combo_hole_level.itemData(i) is not None
+    }
+    assert "→ L2" in texts_down[1]
+    assert "1–2" in texts_down[2] and "→ L3" in texts_down[2]
+    assert "1–3" in texts_down[3] and "→ L4" in texts_down[3]
+
+    # 3. Switch back to priority mode, select L2+, populate real scan results, click promote on L3 Nc6
+    win.combo_hole_mode.setCurrentIndex(idx_prio)
+    idx_l2 = win.combo_hole_level.findData(2)
+    win.combo_hole_level.setCurrentIndex(idx_l2)
+
+    results = find_priority_mismatches(win.backend.session, level=2, threshold_pct=10.0, find_rare=False)
+    win._on_hole_scan_finished(results, mode="priority")
+    assert win.table_holes.rowCount() == 3
+
+    # Locate Nc6 row (L3) and verify status shows L3 and button targets L1
+    nc6_row = None
+    for r in range(win.table_holes.rowCount()):
+        d = win.table_holes.item(r, 0).data(Qt.ItemDataRole.UserRole + 10)
+        if d.get("move_san") == "Nc6":
+            nc6_row = r
+            break
+    assert nc6_row is not None
+    assert "L3" in win.table_holes.item(nc6_row, 1).text()
+    btn = win.table_holes.cellWidget(nc6_row, 3).findChild(QPushButton)
+    assert "L1" in btn.text()
+
+    # Clicking promote on Nc6 (L3 -> L1) promotes e5 (L2 -> L1) too, so BOTH rows disappear leaving only d5!
+    btn.click()
+    assert win.table_holes.rowCount() == 1
+    remaining_san = win.table_holes.item(0, 0).data(Qt.ItemDataRole.UserRole + 10)["move_san"]
+    assert remaining_san == "d5"
+
+    win.close()

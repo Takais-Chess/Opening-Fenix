@@ -1,69 +1,30 @@
-import sys
-import os
-import json
-from typing import Optional, List, Dict, Any, Tuple, Set
-from PyQt6 import sip
+from typing import Optional
 import chess
 import chess.engine
 import chess.pgn
-import io
-import datetime
-import shutil
-import multiprocessing
-import re
-import collections
-import heapq
-import webbrowser
-import time
-import stat
-import unicodedata
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QTreeWidget, QTreeWidgetItem, QLabel, QLineEdit,
-    QPushButton, QFileDialog, QMessageBox, QSplitter, QFrame,
-    QComboBox, QInputDialog, QCheckBox, QGroupBox, QFormLayout,
-    QDialog, QTextEdit, QHeaderView, QMenu, QGridLayout,
-    QScrollArea, QSlider, QSpinBox, QDoubleSpinBox, QRadioButton, QButtonGroup,
-    QTabWidget, QProgressBar, QProgressDialog, QListWidget,
-    QTableWidget, QTableWidgetItem, QApplication, QToolBar, QToolTip, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
-    QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
+    QWidget, QVBoxLayout, QHBoxLayout,
+    QLabel, QPushButton, QMessageBox, QFrame,
+    QComboBox, QCheckBox, QDialog, QHeaderView, QGridLayout,
+    QScrollArea, QRadioButton, QButtonGroup,
+    QTableWidget, QTableWidgetItem, QApplication, QStackedWidget, QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QUrl, QRectF, QSize, QEvent, QThread
-from PyQt6.QtGui import QIcon, QAction, QColor, QPainter, QBrush, QPen, QPolygonF, QPalette, QFontMetrics, QFont, QPainterPath, QPixmap, QImage
-from PyQt6.QtMultimedia import QSoundEffect
-from sqlalchemy import or_, func, desc, text
-from sqlalchemy.orm import joinedload
+from PyQt6.QtCore import Qt, QTimer, QPoint, QSize
+from PyQt6.QtGui import QColor, QBrush
 
-from opening_fenix.core.models import DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel, Metadata, LichessData, MovePriority
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
-from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
-from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain, get_default_engine_hash, resolve_engine_hash, migrate_legacy_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
-from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
+from opening_fenix.core.utils import get_elo_display, format_move_notation, resolve_engine_hash
+from opening_fenix.core.threads import HoleFinderThread
 
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.engine import EngineThread
-from opening_fenix.gui.widgets.board_widget import ChessBoardWidget, THEMES
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.widgets.common import AspectRatioFrame, BoardCornerResizeController, WindowArrowKeyFilter
-from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog, DiagnosticDialog
-from opening_fenix.gui.dialogs.hole_recommendation_dialog import HoleRecommendationSettingsDialog
-from opening_fenix.gui.widgets.lichess_lockout_overlay import LichessLockoutOverlay
-from opening_fenix.core.services.lichess_lockout_service import LichessLockoutWorker
-from opening_fenix.core.logger import logger
-from opening_fenix.core.version import APP_VERSION
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, bring_window_to_front
-from opening_fenix.gui.widgets.title_bar import CustomTitleBar
-from opening_fenix.gui.scaling import scale, scaler, get_available_geometry
+from opening_fenix.gui.styles import COLORS, get_bw_glass_style, get_tooltip_style, get_settings_gear_icon, get_audit_icon
+from opening_fenix.gui.scaling import scale
 from opening_fenix.core.translation import tr_ui
 
 
 from opening_fenix.creator.widgets import (
-    SortableTreeWidgetItem, CandidateMoveItemDelegate, get_rounded_pixmap,
-    ActiveRepoButton, ElidedStatusLabel, AutoShrinkPillButton,
-    BackParentsMenu, CommentTranslationThread, _ClickableAuditFrame,
+    _ClickableAuditFrame,
 )
 
 
@@ -566,9 +527,9 @@ class HoleFinderTabMixin:
         self.lbl_hole_level = QLabel(tr_ui("creator.hole_label_level", "Prüfe:"))
         self.lbl_hole_level.setWordWrap(False)
         self.combo_hole_level = QComboBox()
-        self.combo_hole_level.setMinimumWidth(scale(105))
+        self.combo_hole_level.setMinimumWidth(scale(140))
         self.combo_hole_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.combo_hole_level.setMinimumContentsLength(8)
+        self.combo_hole_level.setMinimumContentsLength(12)
         self.combo_hole_level.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
         self.combo_hole_level.currentIndexChanged.connect(self._on_hole_level_or_threshold_changed)
         self.combo_hole_level.activated.connect(self._on_user_hole_filter_activated)
@@ -1284,9 +1245,9 @@ class HoleFinderTabMixin:
             elif mode == "unanswered":
                 self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_unanswered_desc", "Findet Stellungen, in denen der Gegner gezogen hat, du aber noch keine Antwort im Repertoire hinterlegt hast."))
             elif mode == "priority":
-                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_priority_desc", "Findet Züge in einem Level, die häufiger als die angegebene Popularität gespielt werden."))
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_priority_desc", "Findet Züge ab dem gewählten Level (und tiefer), die häufiger als die angegebene Popularität gespielt werden."))
             elif mode == "level_down":
-                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_down_desc", "Findet Züge in einem Level, die seltener als die angegebene Popularität gespielt werden."))
+                self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_down_desc", "Findet Züge bis zum gewählten Level (und höher), die seltener als die angegebene Popularität gespielt werden."))
             elif mode == "level_check":
                 self.lbl_mode_desc.setText(tr_ui("creator.hole_mode_level_check_desc", "Findet Probleme mit der Level einstufung"))
             elif mode == "transpositions":
@@ -1512,16 +1473,61 @@ class HoleFinderTabMixin:
         mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode is not None else None
         levels = self.backend.get_repertoire_levels() if self.backend else []
 
+        orders = [lvl['order'] for lvl in levels]
+        target_items = []
         if mode == "priority":
-            # Promotion: cannot promote the first level (e.g. Level 1)
+            # Promotion: cannot promote the first level (e.g. Level 1);
+            # selecting Level N searches N and all deeper levels, promoting directly to orders[idx - 1].
             avail_levels = levels[1:] if len(levels) > 1 else []
+            for lvl in avail_levels:
+                order = lvl['order']
+                idx = orders.index(order)
+                target = orders[idx - 1]
+                if idx < len(orders) - 1:
+                    label = tr_ui(
+                        "creator.hole_level_and_deeper",
+                        "Level {order} & tiefer (→ L{target})",
+                        order=order,
+                        target=target,
+                    )
+                else:
+                    label = tr_ui(
+                        "creator.hole_level_single_target",
+                        "Level {order} ({name}) → L{target}",
+                        order=order,
+                        name=lvl['name'],
+                        target=target,
+                    )
+                target_items.append((order, label))
         elif mode == "level_down":
-            # Demotion: cannot demote the last level
+            # Demotion: cannot demote the last level;
+            # selecting Level N searches N and all higher-priority levels (first..N), demoting directly to orders[idx + 1].
             avail_levels = levels[:-1] if len(levels) > 1 else []
+            first_order = orders[0] if orders else 1
+            for lvl in avail_levels:
+                order = lvl['order']
+                idx = orders.index(order)
+                target = orders[idx + 1]
+                if idx > 0:
+                    label = tr_ui(
+                        "creator.hole_level_and_higher",
+                        "Level {first}–{order} (→ L{target})",
+                        first=first_order,
+                        order=order,
+                        target=target,
+                    )
+                else:
+                    label = tr_ui(
+                        "creator.hole_level_single_target",
+                        "Level {order} ({name}) → L{target}",
+                        order=order,
+                        name=lvl['name'],
+                        target=target,
+                    )
+                target_items.append((order, label))
         else:
             avail_levels = levels
-
-        target_items = [(lvl['order'], f"Level {lvl['order']} ({lvl['name']})") for lvl in avail_levels]
+            target_items = [(lvl['order'], f"Level {lvl['order']} ({lvl['name']})") for lvl in avail_levels]
         curr_items = [
             (self.combo_hole_level.itemData(i), self.combo_hole_level.itemText(i))
             for i in range(self.combo_hole_level.count())
@@ -1593,13 +1599,20 @@ class HoleFinderTabMixin:
         layout.setSpacing(scale(8))
         layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
 
+        selected_lvl = (
+            self.combo_hole_level.currentData()
+            if hasattr(self, "combo_hole_level") and self.combo_hole_level
+            else None
+        )
         curr_lvl = data.get('current_level')
-        if curr_lvl is None and hasattr(self, "combo_hole_level") and self.combo_hole_level:
-            curr_lvl = self.combo_hole_level.currentData()
+        if curr_lvl is None:
+            curr_lvl = selected_lvl
 
         target_level = data.get('target_level')
-        if target_level is None and curr_lvl is not None:
-            target_level = self.get_target_level_for_mode(mode, curr_lvl)
+        if target_level is None:
+            basis_lvl = selected_lvl if selected_lvl is not None else curr_lvl
+            if basis_lvl is not None:
+                target_level = self.get_target_level_for_mode(mode, basis_lvl)
 
         impact = data.get('impact')
         if impact is None and self.backend and data.get('move_id') and target_level is not None:
@@ -1765,19 +1778,20 @@ class HoleFinderTabMixin:
         if hasattr(self, "update_structure_tree"):
             self.update_structure_tree()
 
-        # Remove the row corresponding to this move from table_holes
+        # Remove the row for this move (and any other rows already moved along with it by DAG reconciliation)
+        changed_ids = set(res.get("changed_move_ids") or ())
+        changed_ids.add(move_id)
         if hasattr(self, "table_holes") and self.table_holes:
-            row_to_del = -1
+            rows_to_del = []
             for r in range(self.table_holes.rowCount()):
                 it0 = self.table_holes.item(r, 0)
                 if not it0:
                     continue
                 row_data = it0.data(Qt.ItemDataRole.UserRole + 10)
-                if isinstance(row_data, dict) and row_data.get("move_id") == move_id:
-                    row_to_del = r
-                    break
-            if row_to_del >= 0:
-                self.table_holes.removeRow(row_to_del)
+                if isinstance(row_data, dict) and row_data.get("move_id") in changed_ids:
+                    rows_to_del.append(r)
+            for r in reversed(rows_to_del):
+                self.table_holes.removeRow(r)
 
             remaining = self.table_holes.rowCount()
             if hasattr(self, "_hole_session_counts"):
@@ -2375,12 +2389,14 @@ class HoleFinderTabMixin:
                 item_type.setForeground(QBrush(QColor(COLORS['error_red'])))
                 item_type.setText(tr_ui("creator.tag_opponent", "GEGNER"))
             elif h.get('type') == 'priority_check':
+                curr_l = h.get('current_level')
                 if mode == "level_down":
                     item_type.setForeground(QBrush(QColor(COLORS['error_red'])))
-                    item_type.setText(tr_ui("creator.tag_too_rare", "ZU SELTEN?"))
+                    tag_txt = tr_ui("creator.tag_too_rare", "ZU SELTEN?")
                 else:
                     item_type.setForeground(QBrush(QColor("#f39c12")))
-                    item_type.setText(tr_ui("creator.tag_too_important", "ZU WICHTIG?"))
+                    tag_txt = tr_ui("creator.tag_too_important", "ZU WICHTIG?")
+                item_type.setText(f"L{curr_l} · {tag_txt}" if curr_l is not None else tag_txt)
             elif h.get('type') == 'level_mismatch':
                 item_type.setForeground(QBrush(QColor("#9b59b6")))
                 item_type.setText(tr_ui("creator.tag_promotion", "AUFSTIEG"))
@@ -2480,21 +2496,23 @@ class HoleFinderTabMixin:
                         cached_levels = getattr(self, "_hole_cached_levels", None) or (self.backend.get_repertoire_levels() if self.backend else [])
                         cached_rules = getattr(self, "_hole_cached_rules", None) or self.get_hole_recommendation_rules()
                         if mode in ("priority", "level_down") and self.backend:
-                            curr_lvl = self.combo_hole_level.currentData() if hasattr(self, "combo_hole_level") and self.combo_hole_level else None
+                            selected_lvl = self.combo_hole_level.currentData() if hasattr(self, "combo_hole_level") and self.combo_hole_level else None
                             needs_impact = [h for h in holes if isinstance(h, dict) and ('impact' not in h or 'target_level' not in h) and h.get('move_id')]
                             if needs_impact:
                                 snapshot = self.backend.get_repertoire_graph_snapshot()
                                 for h in needs_impact:
-                                    h_lvl = h.get('current_level', curr_lvl)
-                                    target_lvl = self.get_target_level_for_mode(mode, h_lvl)
-                                    h['target_level'] = target_lvl
+                                    basis_lvl = selected_lvl if selected_lvl is not None else h.get('current_level')
+                                    target_lvl = h.get('target_level')
+                                    if target_lvl is None:
+                                        target_lvl = self.get_target_level_for_mode(mode, basis_lvl)
+                                        h['target_level'] = target_lvl
                                     if target_lvl is not None and 'impact' not in h:
                                         h['impact'] = self.backend.get_single_move_level_change_impact(h['move_id'], target_lvl, _snapshot=snapshot)
                             else:
                                 for h in holes:
                                     if isinstance(h, dict) and 'target_level' not in h:
-                                        h_lvl = h.get('current_level', curr_lvl)
-                                        h['target_level'] = self.get_target_level_for_mode(mode, h_lvl)
+                                        basis_lvl = selected_lvl if selected_lvl is not None else h.get('current_level')
+                                        h['target_level'] = self.get_target_level_for_mode(mode, basis_lvl)
 
                         for idx, h in enumerate(holes):
                             self._add_hole_row(h, mode, cached_levels=cached_levels, cached_rules=cached_rules, row=idx)

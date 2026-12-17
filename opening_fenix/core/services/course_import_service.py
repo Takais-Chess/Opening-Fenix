@@ -10,9 +10,8 @@ import chess.pgn
 
 from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel
 from opening_fenix.core.db.database import DatabaseManager
-from opening_fenix.core.db.meta_utils import get_meta, set_meta
+from opening_fenix.core.db.meta_utils import set_meta
 from opening_fenix.core.utils import (
-    get_user_dir,
     get_repertoire_db_path,
     initialize_repertoire_assets,
     combine_comments,

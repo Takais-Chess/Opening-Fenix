@@ -7,7 +7,7 @@ the engine eval loss threshold (moves with loss >= X are automatically recommend
 from typing import Dict, Any, Callable, Optional
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QFormLayout, QDoubleSpinBox, QCheckBox, QFrame, QSizePolicy
+    QGroupBox, QFormLayout, QDoubleSpinBox, QCheckBox, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QLocale
 from PyQt6.QtGui import QFont

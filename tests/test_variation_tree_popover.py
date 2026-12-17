@@ -17,6 +17,7 @@ from opening_fenix.core.utils import get_repertoire_db_path
 from opening_fenix.gui.widgets.variation_tree_popover import (
     MiniChessBoardWidget,
     VariationTreePopover,
+    _is_node_disabled,
 )
 
 
@@ -373,7 +374,7 @@ def test_popover_fixed_geometry_adaptive_columns_and_interactions(qtbot):
 
     # Ensure NO variation name label exists inside the preview pane
     preview_labels = pop._preview_pane.findChildren(QLabel)
-    assert len(preview_labels) == 4  # Prio title/val + Moves title/val only
+    assert len(preview_labels) == 5  # Prio title/val + Moves title/val + status badge
     assert not any(
         "Sicilian" in lbl.text() or "Italienisch" in lbl.text() or "Russisch" in lbl.text()
         for lbl in preview_labels
@@ -508,3 +509,50 @@ def test_training_mode_variation_tree_and_v3_filter(mock_user_dir, qapp, monkeyp
             mgr.repo_session.close()
         if mgr.repo_db:
             mgr.repo_db.close()
+
+
+def test_popover_disabled_variation_indicator_and_badge(qtbot):
+    assert _is_node_disabled({"level_counts": [0, 0, 0]}) is True
+    assert _is_node_disabled({"level_counts": []}) is True
+    assert _is_node_disabled({"level_counts": [0, 1, 2]}) is False
+    assert _is_node_disabled({"level_counts": [3, 3, 3]}) is False
+
+    db = DatabaseManager(":memory:", base=Base)
+    session = db.get_session()
+    try:
+        _build_3level_session(session)
+        data_3 = build_variation_tree_data(session, lang="de")
+    finally:
+        session.close()
+        db.close()
+
+    pop = VariationTreePopover()
+    qtbot.addWidget(pop)
+    pop.set_data(data_3, root_label="Start Position")
+    pop.show()
+    qtbot.waitExposed(pop)
+
+    locked_size = pop.size()
+
+    # Root should never show the disabled badge
+    assert not pop._lbl_status_badge.isVisible()
+
+    # Hover active variation (Sicilian -> Najdorf -> 6... e5 has [0, 1, 2], active globally)
+    sic_row = next(i for i, n in enumerate(data_3["nodes"]) if n["name"] == "Sicilian")
+    pop._on_col_row_hovered(0, sic_row, QPoint(0, 0))
+    assert not pop._lbl_status_badge.isVisible()
+
+    # Hover globally disabled variation (Damengambit has [0, 0, 0])
+    dg_row = next(i for i, n in enumerate(data_3["nodes"]) if n["name"] == "Damengambit")
+    pop._on_col_row_hovered(0, dg_row, QPoint(0, 0))
+    assert pop._lbl_moves_val.text() == "0 / 0 / 0"
+    assert pop._lbl_status_badge.isVisible()
+    assert pop.size() == locked_size
+    pop.repaint()
+
+    # Hovering back to an active variation hides the badge again
+    russisch_row = next(i for i, n in enumerate(data_3["nodes"]) if n["name"] == "Russisch")
+    pop._on_col_row_hovered(0, russisch_row, QPoint(0, 0))
+    assert not pop._lbl_status_badge.isVisible()
+    assert pop.size() == locked_size
+

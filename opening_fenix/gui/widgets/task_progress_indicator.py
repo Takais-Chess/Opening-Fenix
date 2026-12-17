@@ -2,7 +2,7 @@ from PyQt6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QEvent
 from PyQt6.QtGui import QCursor
 
-from opening_fenix.core.services.task_manager_service import get_task_manager, JobStatus
+from opening_fenix.core.services.task_manager_service import get_task_manager
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.gui.scaling import scale
 

@@ -86,10 +86,9 @@ def test_sanitized_pgn_reader():
 
 @pytest.fixture
 def temp_course_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENING_FENIX_USER_DIR", str(tmp_path))
     monkeypatch.setattr("opening_fenix.core.utils.get_user_dir", lambda: str(tmp_path))
     monkeypatch.setattr("opening_fenix.core.data_tools.get_user_dir", lambda: str(tmp_path))
-    monkeypatch.setattr("opening_fenix.core.services.course_import_service.get_user_dir", lambda: str(tmp_path))
-    monkeypatch.setattr("opening_fenix.core.services.import_service.get_user_dir", lambda: str(tmp_path))
     return tmp_path
 
 def test_end_to_end_course_import(temp_course_env):
@@ -694,7 +693,7 @@ def test_suggest_course_name_from_paths_and_cleaning(tmp_path):
 
 def test_course_import_parsing_warnings(tmp_path, monkeypatch):
     test_user_dir = str(tmp_path / "app_data")
-    monkeypatch.setattr("opening_fenix.core.services.course_import_service.get_user_dir", lambda: test_user_dir)
+    monkeypatch.setenv("OPENING_FENIX_USER_DIR", test_user_dir)
     monkeypatch.setattr("opening_fenix.core.utils.get_user_dir", lambda: test_user_dir)
 
     # Game with an illegal move in variation: 1. Ne4 from initial position

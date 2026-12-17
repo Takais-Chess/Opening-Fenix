@@ -27,11 +27,13 @@ class CloudSyncManager(QObject):
     sync_finished = pyqtSignal(dict)
     status_changed = pyqtSignal(dict)
     conflicts_detected = pyqtSignal(list)
+    _status_ready_signal = pyqtSignal(dict)
 
     _instance: Optional["CloudSyncManager"] = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._status_ready_signal.connect(self.status_changed.emit)
         self._worker: Optional[CloudSyncThread] = None
         self._pending_direction: Optional[str] = None
         self._pending_worker_scopes: Optional[set] = None
@@ -148,15 +150,16 @@ class CloudSyncManager(QObject):
             self.trigger_sync(direction="both")
             return
 
-        # Normal online tick: update heartbeat off the GUI thread
+        # Normal online tick: update heartbeat & refresh status off the GUI thread
         def _bg_hb():
             try:
                 CloudSyncService.update_session_heartbeat()
+                info = self.get_ui_status_snapshot()
+                self._status_ready_signal.emit(info)
             except Exception as e:
                 logger.debug(f"CloudSyncManager heartbeat error: {e}")
 
         threading.Thread(target=_bg_hb, daemon=True, name="CloudSyncHeartbeat").start()
-        self.refresh_status()
 
     def trigger_sync(self, direction: str = "both", scopes=None) -> bool:
         """Starts an asynchronous CloudSyncThread if enabled and not already running."""
@@ -250,3 +253,14 @@ class CloudSyncManager(QObject):
         info = self.get_ui_status_snapshot(syncing=syncing)
         self.status_changed.emit(info)
         return info
+
+    def refresh_status_async(self, syncing: Optional[bool] = None) -> None:
+        """Computes sync status off the GUI thread and emits status_changed via queued signal."""
+        def _bg():
+            try:
+                info = self.get_ui_status_snapshot(syncing=syncing)
+                self._status_ready_signal.emit(info)
+            except Exception as e:
+                logger.debug(f"CloudSyncManager async status error: {e}")
+
+        threading.Thread(target=_bg, daemon=True, name="CloudSyncStatus").start()

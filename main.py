@@ -104,15 +104,6 @@ if __name__ == "__main__":
     if sys.platform == 'win32':
         import ctypes
         import winreg
-        # Aggressive Shell Notification Update
-        # Force the shell to forget about the python executable caching
-        try:
-            SHCNE_ASSOCCHANGED = 0x08000000
-            SHCNF_IDLIST = 0x0000
-            ctypes.windll.shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None)
-        except Exception:
-            pass
-            
         if not is_store_version():
             myappid = f'OpeningFenix.Lab.V{APP_VERSION}'
             try:
@@ -120,6 +111,8 @@ if __name__ == "__main__":
             except (AttributeError, OSError):
                  pass
 
+    single_instance = None
+    is_primary_instance = False
     try:
         logger.info(f"Opening Fenix starting (v{APP_VERSION})...")
 
@@ -129,6 +122,20 @@ if __name__ == "__main__":
         QApplication.setStyle("Fusion")
         app = QApplication(sys.argv)
         setup_light_palette(app)
+
+        # Explicitly set application identity early so QLockFile and Windows taskbar use it
+        app.setApplicationName("OpeningFenix")
+        app.setOrganizationName("OpeningFenixLab")
+        app.setApplicationVersion(APP_VERSION)
+        app.setApplicationDisplayName("Opening Fenix")
+
+        from opening_fenix.gui.single_instance import SingleInstanceGuard, bring_existing_window_to_front
+        single_instance = SingleInstanceGuard(parent=app)
+        if not single_instance.try_acquire_or_activate():
+            logger.info("Opening Fenix is already running; activated existing window and exiting.")
+            sys.exit(0)
+        is_primary_instance = True
+        single_instance.activation_requested.connect(bring_existing_window_to_front)
 
         # Resolve initial target display (last used -> cursor screen -> primary)
         # so startup scaling matches the monitor the app will open on.
@@ -155,12 +162,6 @@ if __name__ == "__main__":
                 pass
 
         sys.excepthook = _safe_excepthook
-        
-        # Explicitly set application identity for Windows taskbar grouping
-        app.setApplicationName("OpeningFenix")
-        app.setOrganizationName("OpeningFenixLab")
-        app.setApplicationVersion(APP_VERSION)
-        app.setApplicationDisplayName("Opening Fenix")
         
         # Set icon on the app instance immediately
         set_consistent_icon(app)
@@ -308,68 +309,75 @@ if __name__ == "__main__":
         if 'app' in locals():
             QMessageBox.critical(None, "Kritischer Fehler", f"Das Programm ist abgestürzt:\n\n{error_msg}")
     finally:
-        try:
-            from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-            CloudSyncManager.instance().stop()
-        except Exception:
-            pass
-        try:
-            from opening_fenix.core.thread_registry import shutdown_all_detached_threads
-            shutdown_all_detached_threads(timeout_ms=3000)
-        except Exception:
-            pass
-        cleanup_temp_db_files()
-        try:
-            from opening_fenix.core.services.cloud_sync_service import CloudSyncService
-            if CloudSyncService.is_enabled():
-                if 'app' in locals() and QApplication.instance() is not None:
-                    from opening_fenix.core.translation import tr_ui
-                    from opening_fenix.gui.widgets.cloud_sync_widgets import run_sync_with_progress
-                    sync_res = run_sync_with_progress(
-                        direction="push",
-                        title=tr_ui("cloud_sync.shutdown_title", "☁️ Cloud-Synchronisation"),
-                        subtitle=tr_ui("cloud_sync.shutdown_subtitle", "Sichere Änderungen in deinen Cloud-Ordner..."),
+        if is_primary_instance:
+            try:
+                from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+                CloudSyncManager.instance().stop()
+            except Exception:
+                pass
+            try:
+                from opening_fenix.core.thread_registry import shutdown_all_detached_threads
+                shutdown_all_detached_threads(timeout_ms=3000)
+            except Exception:
+                pass
+            cleanup_temp_db_files()
+            try:
+                from opening_fenix.core.services.cloud_sync_service import CloudSyncService
+                if CloudSyncService.is_enabled():
+                    if 'app' in locals() and QApplication.instance() is not None:
+                        from opening_fenix.core.translation import tr_ui
+                        from opening_fenix.gui.widgets.cloud_sync_widgets import run_sync_with_progress
+                        sync_res = run_sync_with_progress(
+                            direction="push",
+                            title=tr_ui("cloud_sync.shutdown_title", "☁️ Cloud-Synchronisation"),
+                            subtitle=tr_ui("cloud_sync.shutdown_subtitle", "Sichere Änderungen in deinen Cloud-Ordner..."),
+                        )
+                    else:
+                        sync_res = CloudSyncService.sync_now(direction="push")
+                    logger.info(
+                        f"Shutdown CloudSync finished: pushed_repos={len(sync_res.get('pushed_repertoires', []))}, "
+                        f"pushed_profiles={len(sync_res.get('pushed_profiles', []))}"
                     )
-                else:
-                    sync_res = CloudSyncService.sync_now(direction="push")
-                logger.info(
-                    f"Shutdown CloudSync finished: pushed_repos={len(sync_res.get('pushed_repertoires', []))}, "
-                    f"pushed_profiles={len(sync_res.get('pushed_profiles', []))}"
-                )
-                CloudSyncService.release_session_lock()
-        except Exception as e:
-            logger.error(f"Shutdown CloudSync error: {e}")
+                    CloudSyncService.release_session_lock()
+            except Exception as e:
+                logger.error(f"Shutdown CloudSync error: {e}")
 
-        # Deferred installer launch or clean restart: execute ONLY after DB cleanup, cloud push, and lock release complete
-        try:
-            from opening_fenix.core.utils import get_pending_update_installer, is_app_restart_requested
-            pending_installer = get_pending_update_installer()
-            if pending_installer and os.path.exists(pending_installer):
-                import subprocess
-                logger.info(f"Launching installer silently: {pending_installer}")
-                installer_dir = os.path.dirname(os.path.abspath(pending_installer)) or None
-                popen_kwargs = {"cwd": installer_dir}
-                if sys.platform == "win32":
-                    popen_kwargs["creationflags"] = (
-                        getattr(subprocess, "DETACHED_PROCESS", 0)
-                        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-                    )
+            if single_instance is not None:
                 try:
-                    subprocess.Popen(
-                        [pending_installer, "/SILENT", "/SUPPRESSMSGBOXES"],
-                        **popen_kwargs,
-                    )
-                except Exception as launch_err:
-                    logger.error(f"Failed to launch installer silently: {launch_err}")
-                    if sys.platform == "win32" and hasattr(os, "startfile"):
-                        os.startfile(pending_installer)
-            elif is_app_restart_requested():
-                import subprocess
-                if getattr(sys, 'frozen', False):
-                    args = [sys.executable] + sys.argv[1:]
-                else:
-                    args = [sys.executable] + sys.argv
-                subprocess.Popen(args)
-        except Exception as e:
-            logger.error(f"Failed to relaunch application or launch installer on exit: {e}")
-        sys.exit()
+                    single_instance.release()
+                except Exception:
+                    pass
+
+            # Deferred installer launch or clean restart: execute ONLY after DB cleanup, cloud push, lock release, and single-instance release complete
+            try:
+                from opening_fenix.core.utils import get_pending_update_installer, is_app_restart_requested
+                pending_installer = get_pending_update_installer()
+                if pending_installer and os.path.exists(pending_installer):
+                    import subprocess
+                    logger.info(f"Launching installer silently: {pending_installer}")
+                    installer_dir = os.path.dirname(os.path.abspath(pending_installer)) or None
+                    popen_kwargs = {"cwd": installer_dir}
+                    if sys.platform == "win32":
+                        popen_kwargs["creationflags"] = (
+                            getattr(subprocess, "DETACHED_PROCESS", 0)
+                            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                        )
+                    try:
+                        subprocess.Popen(
+                            [pending_installer, "/SILENT", "/SUPPRESSMSGBOXES"],
+                            **popen_kwargs,
+                        )
+                    except Exception as launch_err:
+                        logger.error(f"Failed to launch installer silently: {launch_err}")
+                        if sys.platform == "win32" and hasattr(os, "startfile"):
+                            os.startfile(pending_installer)
+                elif is_app_restart_requested():
+                    import subprocess
+                    if getattr(sys, 'frozen', False):
+                        args = [sys.executable] + sys.argv[1:]
+                    else:
+                        args = [sys.executable] + sys.argv
+                    subprocess.Popen(args)
+            except Exception as e:
+                logger.error(f"Failed to relaunch application or launch installer on exit: {e}")
+            sys.exit()

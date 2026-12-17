@@ -3,7 +3,7 @@ import json
 import re
 import functools
 import chess
-from typing import Any, Optional, Dict, List
+from typing import Any, Optional, List
 
 _RE_NAT_DIGITS = re.compile(r'(\d+)')
 _RE_LEADING_MOVENUM = re.compile(r'^\d+\.')

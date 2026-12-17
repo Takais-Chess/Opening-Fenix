@@ -2,6 +2,18 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.10] - 2026-12-17
+
+### Added & Improved
+- **UX Streamlining & Safety Confirmations**: Added Back-button navigation to `GuidedTourOverlay`, live search across lazily loaded pages in `UnifiedSettingsDialog`, selection hints/gating in `RepertoireSelectionDialog`, Creator tab hiding via context menu, and confirmation/preview prompts for destructive Creator and Cloud Sync actions (pruning moves, priority leveling, repertoire deletion, and Cloud force push/pull).
+- **Range-Aware Level Promotion & Demotion Audit**: Expanded Creator's Hole Finder `Level Promotion` and `Level Demotion` modes to scan across level ranges (`Level N & deeper` / `Levels 1–N`) with clearer target-level selectors and localized feedback.
+- **Performance & Logging Optimizations**: Cached repertoire Lichess Elo metadata and comment-language lookups, guarded redundant priority overlay passes in `TrainingManager`, added an in-memory fast path for `get_variation_entry_point_fen`, avoided full repertoire reloads when toggling learning mode, and switched `core/logger.py` to a 2 MB `RotatingFileHandler` at `INFO` level.
+- **Localization & Code Hygiene**: Completed DE/EN localization for remaining Creator, Settings, and Main Window dialogs, refined `VariationTreePopover`, and hardened test isolation.
+
+### Fixed
+- **Login Auto-Create Guard & Native Close Filter Lifetime**: Prevented `LoginDialog` from spawning the "Create New Profile" modal during auto-login loading overlays, and eliminated a `ModalTaskbarCloseFilter` reference cycle / dangling native event filter crash on Windows.
+- **Audit & Dialog Polish**: Fixed level promotion/demotion range filtering, variation tree popover edge cases, and inconsistent dialog error/status messages.
+
 ## [1.4.9] - 2026-12-16
 
 ### Added & Improved

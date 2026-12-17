@@ -44,7 +44,7 @@ def test_course_intro_translation_formatting_no_keyerror(caplog):
     assert "Formatting placeholder error" not in caplog.text
 
 
-def test_online_backup_with_live_wal(tmp_path):
+def test_online_backup_with_live_wal(mock_user_dir):
     """Verify create_repertoire_backup clones WAL pages atomically via online backup."""
     import uuid
     from opening_fenix.core.utils import get_repertoire_dir, get_repertoire_db_path

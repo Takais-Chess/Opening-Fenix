@@ -4,7 +4,6 @@ from PyQt6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, 
     QPushButton, QFrame, QGraphicsDropShadowEffect, QMessageBox
 )
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QFont
 
 from opening_fenix.gui.scaling import scale
@@ -12,7 +11,7 @@ from opening_fenix.gui.styles import COLORS, get_chevron_icon_path
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.core.utils import get_repertoire_db_path
 from opening_fenix.core.db.database import DatabaseManager
-from opening_fenix.core.services.repertoire_core_service import fetch_repertoire_levels, get_repertoire_levels_fast
+from opening_fenix.core.services.repertoire_core_service import get_repertoire_levels_fast
 from opening_fenix.core.services.tree_navigation_service import TreeNavigationService
 from opening_fenix.gui.native_close_filter import install_taskbar_close_filter, uninstall_taskbar_close_filter
 

@@ -1,11 +1,11 @@
 import time
 import webbrowser
 from PyQt6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
-    QFrame, QGraphicsDropShadowEffect, QSizePolicy
+    QWidget, QVBoxLayout, QLabel, QPushButton, 
+    QFrame, QGraphicsDropShadowEffect
 )
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QRectF
-from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QPainterPath, QFont
+from PyQt6.QtGui import QPainter, QColor, QBrush, QPainterPath
 
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS

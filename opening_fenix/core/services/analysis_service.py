@@ -2,10 +2,9 @@ import os
 import sys
 import time
 import json
-import subprocess
 import chess
 import chess.engine
-from typing import Tuple, Callable, Optional, List, Dict, Any
+from typing import Tuple, Callable, Optional, List, Dict
 from sqlalchemy import or_, func
 from sqlalchemy.orm import Session
 

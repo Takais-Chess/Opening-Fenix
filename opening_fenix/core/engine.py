@@ -1,6 +1,5 @@
 import chess
 import chess.engine
-import ctypes
 import subprocess
 import sys
 import time

@@ -1,22 +1,21 @@
-import os
 from typing import Optional, Dict, Any, Tuple
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QGroupBox, QScrollArea, QWidget, QProgressBar, QFrame,
-    QSizePolicy, QGridLayout, QComboBox
+    QGroupBox, QScrollArea, QWidget, QFrame,
+    QSizePolicy, QComboBox
 )
-from PyQt6.QtCore import Qt, QThread, pyqtSignal, QSize, QRectF
-from PyQt6.QtGui import QFont, QColor, QPainter, QPainterPath
+from PyQt6.QtCore import Qt, QThread, pyqtSignal, QRectF
+from PyQt6.QtGui import QColor, QPainter, QPainterPath
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, set_consistent_icon, get_chevron_icon_path
+from opening_fenix.gui.styles import set_consistent_icon, get_chevron_icon_path
 from opening_fenix.core.translation import tr_ui, tr_widget, translator
 from opening_fenix.core.services.statistics_service import (
     calculate_repertoire_statistics,
     get_available_profiles,
     get_profile_box_statistics
 )
-from opening_fenix.core.utils import get_elo_display, get_last_active_profile_name
+from opening_fenix.core.utils import get_last_active_profile_name
 
 
 def _fmt_int(value: int) -> str:

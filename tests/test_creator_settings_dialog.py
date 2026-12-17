@@ -151,29 +151,41 @@ class TestRepoSettingsGeneralPage:
         settings_dialog.sidebar.setCurrentRow(0)
         assert settings_dialog.tbl_levels.rowCount() > 0
 
-    def test_level_table_has_three_columns(self, settings_dialog):
-        """Level-Tabelle hat genau drei Spalten."""
-        assert settings_dialog.tbl_levels.columnCount() == 3
+    def test_level_table_has_four_columns(self, settings_dialog):
+        """Level-Tabelle hat genau vier Spalten (inkl. Aktions-Spalte)."""
+        assert settings_dialog.tbl_levels.columnCount() == 4
 
-    def test_level_target_elo_loads_and_edits_value(self, settings_dialog, creator_backend):
-        """Ziel-Elo wird als Item geladen und kann per Einzelklick im Dialog bearbeitet werden."""
+    def test_level_target_elo_loads_and_edits_via_action_button(self, settings_dialog, creator_backend):
+        """Ziel-Elo wird geladen; Einzelklick auf Zelle öffnet keinen Dialog, Aktionsbutton schon."""
+        from PyQt6.QtWidgets import QPushButton
         with patch.object(creator_backend, 'get_repertoire_levels', return_value=[{"id": 1, "name": "Level 1", "order": 1, "target_elo": 1250}]), \
              patch.object(creator_backend, 'update_level_elo') as mock_update, \
-             patch('PyQt6.QtWidgets.QInputDialog.getInt', return_value=(1300, True)):
+             patch('PyQt6.QtWidgets.QInputDialog.getInt', return_value=(1300, True)) as mock_get_int:
             settings_dialog.refresh_info()
             it_elo = settings_dialog.tbl_levels.item(0, 2)
             assert it_elo is not None
             assert "1250" in it_elo.text()
             settings_dialog.on_creator_level_cell_clicked(0, 2)
+            mock_get_int.assert_not_called()
+            act_w = settings_dialog.tbl_levels.cellWidget(0, 3)
+            btn_elo = act_w.findChild(QPushButton, "LevelEditEloBtn")
+            assert btn_elo is not None
+            btn_elo.click()
             mock_update.assert_called_with(1, 1300)
 
-    def test_level_rename_single_click(self, settings_dialog, creator_backend):
-        """Level-Umbenennung öffnet sich per einfachem Klick."""
+    def test_level_rename_via_action_button(self, settings_dialog, creator_backend):
+        """Einzelklick auf Namenszelle öffnet keinen Dialog; Rename-Button schon."""
+        from PyQt6.QtWidgets import QPushButton
         with patch.object(creator_backend, 'get_repertoire_levels', return_value=[{"id": 1, "name": "Level 1", "order": 1, "target_elo": 1250}]), \
              patch.object(creator_backend, 'update_level_name') as mock_rename, \
-             patch('PyQt6.QtWidgets.QInputDialog.getText', return_value=("New Name", True)):
+             patch('PyQt6.QtWidgets.QInputDialog.getText', return_value=("New Name", True)) as mock_get_text:
             settings_dialog.refresh_info()
             settings_dialog.on_creator_level_cell_clicked(0, 1)
+            mock_get_text.assert_not_called()
+            act_w = settings_dialog.tbl_levels.cellWidget(0, 3)
+            btn_ren = act_w.findChild(QPushButton, "LevelRenameBtn")
+            assert btn_ren is not None
+            btn_ren.click()
             mock_rename.assert_called_with(1, "New Name")
 
     def test_level_click_column_0_selects_level_for_deletion(self, settings_dialog, creator_backend):
@@ -200,8 +212,9 @@ class TestRepoSettingsGeneralPage:
                 settings_dialog.delete_creator_level()
                 mock_dlg_cls.assert_called_once_with(levels, default_del_order=2, parent=settings_dialog)
 
-    def test_level_double_click_column_0_opens_delete_dialog(self, settings_dialog, creator_backend):
-        """Doppelklick auf Spalte 0 öffnet direkt den Lösch-Dialog mit vorausgewähltem Level."""
+    def test_level_delete_action_button_opens_delete_dialog(self, settings_dialog, creator_backend):
+        """Doppelklick auf Spalte 0 löscht nicht versehentlich; Delete-Button öffnet den Lösch-Dialog."""
+        from PyQt6.QtWidgets import QPushButton
         levels = [
             {"id": 1, "name": "Level 1", "order": 1, "target_elo": 1200},
             {"id": 2, "name": "Level 2", "order": 2, "target_elo": 1500}
@@ -213,8 +226,14 @@ class TestRepoSettingsGeneralPage:
                 mock_dlg = MagicMock()
                 mock_dlg.exec.return_value = QDialog.DialogCode.Rejected
                 mock_dlg_cls.return_value = mock_dlg
-                
+
                 settings_dialog.on_creator_level_cell_double_clicked(1, 0)
+                mock_dlg_cls.assert_not_called()
+
+                act_w = settings_dialog.tbl_levels.cellWidget(1, 3)
+                btn_del = act_w.findChild(QPushButton, "LevelDeleteBtn")
+                assert btn_del is not None
+                btn_del.click()
                 mock_dlg_cls.assert_called_once_with(levels, default_del_order=2, parent=settings_dialog)
 
     def test_level_groupbox_size_policy(self, settings_dialog):

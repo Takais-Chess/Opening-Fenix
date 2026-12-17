@@ -140,6 +140,7 @@ Output/
 
 # Temporary / Local Data
 backups/
+cache/
 tmp/
 *.db
 *.corrupted*
@@ -148,17 +149,6 @@ test_cleanup_repo.db
 Compressed (zipped) folder/
 *.zip
 *.rar
-BulkNAGTest/
-ImportServiceTest/
-SmallRepo/
-TestRepo/
-LangImportRepo/
-DrawingsOnlyRepo/
-NoDrawingsRepo/
-Test Course/
-Test_PGN_Subvar_Disabled/
-Test_PGN_Subvar_Enabled/
-Test_Torre_3/
 tmp_orig_pgns_restore/
 
 # Coverage & Reports

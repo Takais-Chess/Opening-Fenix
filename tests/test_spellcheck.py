@@ -157,7 +157,7 @@ def test_spell_highlighter_qt(qtbot):
     highlighter.rehighlight()
 
 
-def test_context_menu_action_slots_do_not_crash_on_boolean_trigger(qtbot, tmp_path):
+def test_context_menu_action_slots_do_not_crash_on_boolean_trigger(qtbot, tmp_path, monkeypatch):
     """
     QAction.triggered emits triggered(bool checked = False).
     Ensure clicking 'Add to Dictionary', 'Ignore', and suggestion actions
@@ -187,12 +187,8 @@ def test_context_menu_action_slots_do_not_crash_on_boolean_trigger(qtbot, tmp_pa
     # Trigger custom_context_menu_event
     event = QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(10, 10))
 
-    orig_exec = QMenu.exec
-    QMenu.exec = mock_exec
-    try:
-        edit.contextMenuEvent(event)
-    finally:
-        QMenu.exec = orig_exec
+    monkeypatch.setattr(QMenu, "exec", mock_exec)
+    edit.contextMenuEvent(event)
 
     assert len(action_triggered) > 0, "Add to dictionary action should have been found and triggered"
     assert svc.is_word_valid("FalschesWortZumHinzufuegen", "de") is True

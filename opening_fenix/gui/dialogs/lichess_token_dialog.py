@@ -3,7 +3,7 @@ import json
 from typing import Optional, Tuple
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
-    QLineEdit, QWidget, QMessageBox, QFrame, QApplication, QSizePolicy
+    QLineEdit, QMessageBox, QFrame, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QUrl, QThread, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -15,6 +15,7 @@ from opening_fenix.core.services.lichess_service import (
     verify_lichess_token, clean_lichess_token, is_valid_token_string
 )
 from opening_fenix.core.utils import get_user_dir
+from opening_fenix.core.logger import logger
 
 
 class TokenVerificationWorker(QThread):

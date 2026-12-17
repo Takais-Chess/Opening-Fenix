@@ -5,26 +5,20 @@ import json
 import chess
 import chess.pgn
 import webbrowser
-import math
-import time
 import threading
 from typing import Optional
 
 from PyQt6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QHBoxLayout, 
-    QVBoxLayout, QLabel, QTextBrowser, QPushButton,
-    QCheckBox, QMessageBox, QInputDialog, QDialog, 
-    QScrollArea, QTabWidget, QFormLayout,
-    QLineEdit, QFileDialog, QListWidget, QProgressBar, 
-    QComboBox, QSpinBox, QGroupBox, QFrame, QButtonGroup,
-    QGridLayout, QListWidgetItem, QSlider, QScroller, QScrollerProperties, QMenu, QSizePolicy, QSplitter,
-    QTabBar, QStackedWidget, QGraphicsDropShadowEffect
+    QMainWindow, QWidget, QHBoxLayout, 
+    QVBoxLayout, QLabel, QPushButton,
+    QMessageBox, QDialog, 
+    QFrame, QButtonGroup,
+    QGridLayout, QScroller, QScrollerProperties, QMenu, QSizePolicy, QSplitter
 )
 from PyQt6.QtGui import (
-    QPainter, QColor, QPen, QBrush, QPolygonF, QIcon, QPixmap, QFontMetrics, QAction, QTextCursor
+    QIcon, QAction, QTextCursor
 )
-from PyQt6.QtCore import Qt, QRectF, pyqtSignal, QPoint, QTimer, QUrl, QPointF, QEvent, QSize, QThread
-from PyQt6.QtSvg import QSvgRenderer
+from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer, QUrl, QEvent, QSize, QThread
 from PyQt6.QtMultimedia import QSoundEffect
 
 from opening_fenix.core.repertoire import RepertoireManager
@@ -865,7 +859,16 @@ class MainWindow(QMainWindow):
         try:
             self.repertoire_manager.set_active_repertoire(repo_name)
         except DatabaseCorruptedException as e:
-            QMessageBox.critical(self, tr_ui("main.dlg_db_defective_title", "Datenbank defekt"), f"Das Repertoire '{repo_name}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {e}")
+            QMessageBox.critical(
+                self,
+                tr_ui("main.dlg_db_defective_title", "Datenbank defekt"),
+                tr_ui(
+                    "main.dlg_db_defective_msg",
+                    "Das Repertoire '{repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {error}",
+                    repo=repo_name,
+                    error=e,
+                ),
+            )
             self.repertoire_manager.set_active_repertoire(None)
             self.lbl_elo.setText("🎓 800")
             self.progress_bar.update_stats(0, 0, {})
@@ -917,10 +920,12 @@ class MainWindow(QMainWindow):
             return
         reply = QMessageBox.warning(
             self,
-            "Inkonsistenz gefunden",
-            f"In diesem Repertoire wurden {orphaned} verwaiste (beschädigte) Züge gefunden.\n"
-            "Dies geschieht meist durch Reparaturen der Datenbank. Wenn sie nicht entfernt werden, "
-            "können Fehler beim Training auftreten.\n\nSollen die defekten Züge jetzt entfernt werden?",
+            tr_ui("main.dlg_inconsistency_title", "Inkonsistenz gefunden"),
+            tr_ui(
+                "main.dlg_inconsistency_msg",
+                "In diesem Repertoire wurden {count} verwaiste (beschädigte) Züge gefunden.\n\nMöchtest du diese automatisch bereinigen?",
+                count=orphaned,
+            ),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes
         )
@@ -1014,7 +1019,9 @@ class MainWindow(QMainWindow):
         
         # If a filter is selected, jump the board to the start of that variation
         if var_name:
-            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(var_name)
+            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(
+                var_name, training_manager=self.training_manager
+            )
             if entry_fen:
                 self.active_variation_entry_fen = entry_fen # Cache for start_animation
                 self.board_widget.set_fen(entry_fen)
@@ -1120,8 +1127,13 @@ class MainWindow(QMainWindow):
             self.progress_bar.update_stats(0, 0, {})
             self.lbl_elo.setText("🎓 800")
             return 0, 0, {}
+        has_deferred = (
+            (getattr(self, '_db_commit_timer', None) is not None and self._db_commit_timer.isActive())
+            or bool(getattr(self.training_manager, '_has_pending_commit', False))
+        )
         new, due, done_dist = self.training_manager.get_stats(
             variation_filter=self.active_variation_filter,
+            auto_commit=not has_deferred,
             allow_stale_cache=allow_stale_cache,
         )
         self.progress_bar.update_stats(new, due, done_dist)
@@ -1193,7 +1205,9 @@ class MainWindow(QMainWindow):
             if not var_filter and hasattr(self.training_manager, 'get_move_variation_name'):
                 var_name = self.training_manager.get_move_variation_name(move_obj)
                 if var_name:
-                    entry_fen = self.repertoire_manager.get_variation_entry_point_fen(var_name)
+                    entry_fen = self.repertoire_manager.get_variation_entry_point_fen(
+                        var_name, training_manager=self.training_manager
+                    )
             return {
                 'move_id': getattr(move_obj, 'id', None),
                 'var_filter': var_filter,
@@ -1239,7 +1253,15 @@ class MainWindow(QMainWindow):
                     with self._preload_lock:
                         if _is_stale():
                             return
-                        orphaned = self.repertoire_manager.core.check_logical_integrity()
+                        move_cache = getattr(self.training_manager, '_move_by_id_cache', None)
+                        pos_cache = getattr(self.training_manager, '_pos_cache', None)
+                        if move_cache is not None and pos_cache is not None:
+                            orphaned = sum(
+                                1 for m in move_cache.values()
+                                if m.from_position_id not in pos_cache or m.to_position_id not in pos_cache
+                            )
+                        else:
+                            orphaned = self.repertoire_manager.core.check_logical_integrity()
                     if not _is_stale():
                         self._checked_integrity_repos.add(repo_name)
                         if orphaned > 0:
@@ -1702,7 +1724,9 @@ class MainWindow(QMainWindow):
         filter_valid = True
         entry_fen = None
         if saved_filter:
-            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(saved_filter)
+            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(
+                saved_filter, training_manager=self.training_manager
+            )
             if not entry_fen:
                 filter_valid = False
                 self.active_variation_filter = None
@@ -2006,8 +2030,7 @@ class MainWindow(QMainWindow):
             and self.repertoire_manager.repo_session
             and (not repo_name or repo_name == getattr(self.repertoire_manager, 'active_repertoire_name', None))
         ):
-            from opening_fenix.core.data_tools import get_meta
-            repo_lang = get_meta(self.repertoire_manager.repo_session, "comment_language", "auto")
+            repo_lang = self.repertoire_manager.get_comment_language("auto")
 
         available_langs = get_repertoire_comment_languages_fast(active_repo) if active_repo else []
         comment_stats = get_repertoire_comment_language_stats_fast(active_repo) if active_repo else None
@@ -2045,8 +2068,7 @@ class MainWindow(QMainWindow):
         comment_lang = self.get_effective_comment_language()
         repo_default_lang = "de"
         if self.repertoire_manager and self.repertoire_manager.repo_session:
-            from opening_fenix.core.data_tools import get_meta
-            meta_lang = get_meta(self.repertoire_manager.repo_session, "comment_language", "de")
+            meta_lang = self.repertoire_manager.get_comment_language("de")
             if meta_lang and meta_lang != "auto":
                 repo_default_lang = meta_lang
         
@@ -2183,7 +2205,7 @@ class MainWindow(QMainWindow):
         self.update_settings_from_manager()
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-            CloudSyncManager.instance().refresh_status()
+            CloudSyncManager.instance().refresh_status_async()
         except Exception:
             pass
         self._do_update_stats_display()
@@ -2263,7 +2285,30 @@ class MainWindow(QMainWindow):
 
     def toggle_learning_mode(self):
         self.training_mode = 'new' if self.btn_learn_new.isChecked() else 'due'
-        self.change_repertoire(self.repertoire_manager.active_repertoire_name, reset_filter=False)
+        self._cancel_auto_continue()
+        self._flush_pending_stats()
+        self.animation_moves = []
+        self._turbo_leadup_remaining = 0
+        self._preloaded_challenge = None
+        self._preloaded_start_challenge = None
+        self._cached_anim_history = None
+        self._challenge_preload_gen += 1
+        self._repo_preload_gen += 1
+        if hasattr(self.board_widget, 'abort_piece_slide'):
+            self.board_widget.abort_piece_slide()
+
+        reset_fen = (
+            getattr(self, 'active_variation_entry_fen', None)
+            if self.active_variation_filter
+            else None
+        ) or chess.STARTING_FEN
+        self.board_widget.set_fen(reset_fen)
+        self.txt_notation.clear()
+        self.current_move_obj = None
+        self.set_button_state('start')
+
+        if self.repertoire_manager.active_repertoire_name:
+            self._schedule_repertoire_preload()
 
     def toggle_auto_continue_btn(self):
         self._cancel_auto_continue()
@@ -2407,7 +2452,13 @@ class MainWindow(QMainWindow):
             )
             var_name = anim_ctx['var_name'] if use_precomputed else self.training_manager.get_move_variation_name(self.current_move_obj)
             if var_name:
-                entry_fen = anim_ctx['entry_fen'] if use_precomputed else self.repertoire_manager.get_variation_entry_point_fen(var_name)
+                entry_fen = (
+                    anim_ctx['entry_fen']
+                    if use_precomputed
+                    else self.repertoire_manager.get_variation_entry_point_fen(
+                        var_name, training_manager=self.training_manager
+                    )
+                )
                 if entry_fen:
                     c_entry = clean_fen(entry_fen)
                     boundary_idx = -1
@@ -2510,7 +2561,7 @@ class MainWindow(QMainWindow):
                 move = self.board_widget.board.parse_san(move_san)
                 self.board_widget.board.push(move)
                 self.board_widget.last_move = move
-            except:
+            except Exception:
                 pass
                 
         # 3. Finalize UI state
@@ -2648,14 +2699,14 @@ class MainWindow(QMainWindow):
             if isinstance(w, QDialog) and w != self:
                 try:
                     w.reject()
-                except:
+                except Exception:
                     try: w.close()
-                    except: pass
+                    except Exception: pass
 
         if hasattr(self, 'creator_window') and self.creator_window:
             try:
                 self.creator_window.close()
-            except: pass
+            except Exception: pass
 
         if not hasattr(MainWindow, '_detached_threads'):
             MainWindow._detached_threads = []

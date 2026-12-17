@@ -1,16 +1,15 @@
-import os
 import multiprocessing
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton,
     QTabWidget, QGroupBox, QComboBox, QSpinBox, QCheckBox, QProgressBar,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame, QMessageBox,
-    QScrollArea, QAbstractItemView, QFormLayout
+    QAbstractItemView, QFormLayout
 )
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer
-from PyQt6.QtGui import QColor, QFont, QFontMetrics, QCursor
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QFont, QFontMetrics, QCursor
 
 from opening_fenix.core.services.task_manager_service import (
     get_task_manager, LichessJob, EngineScanJob, CombinedSyncJob,
@@ -19,11 +18,11 @@ from opening_fenix.core.services.task_manager_service import (
 from opening_fenix.core.services.repertoire_service import RepertoireService
 from opening_fenix.core.services.maintenance_service import get_repertoire_elo
 from opening_fenix.core.threads import RepertoireStatsWorker
-from opening_fenix.core.utils import get_elo_display, get_elo_internal, ELO_DISPLAY_MAP, get_repertoire_db_path
+from opening_fenix.core.utils import get_elo_display, get_elo_internal
 from opening_fenix.core.services.update_service import get_config_dict
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import set_consistent_icon, get_spinbox_button_style, get_indicator_style, get_scrollbar_style, get_chevron_icon_path
-from opening_fenix.core.translation import tr_ui, tr_widget
+from opening_fenix.core.translation import tr_ui
 
 
 class BatchDualModeCell(QWidget):

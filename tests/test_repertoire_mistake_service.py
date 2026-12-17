@@ -1,4 +1,4 @@
-﻿import json
+import json
 import pytest
 import chess
 from unittest.mock import MagicMock, patch

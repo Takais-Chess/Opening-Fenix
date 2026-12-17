@@ -1,8 +1,11 @@
 import sys
+import weakref
 from typing import Optional, Callable
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication, QDialog
 from PyQt6.QtCore import QTimer, QCoreApplication
+
+_ACTIVE_NATIVE_FILTERS = set()
 
 def _is_deleted(obj) -> bool:
     return isinstance(obj, sip.simplewrapper) and sip.isdeleted(obj)
@@ -101,24 +104,48 @@ if sys.platform == 'win32':
     class ModalTaskbarCloseFilter(QAbstractNativeEventFilter):
         def __init__(self, dialog: QDialog, cleanup_fn: Optional[Callable[[], None]] = None):
             super().__init__()
-            self.dialog = dialog
-            self.cleanup_fn = cleanup_fn
+            try:
+                self._dialog_ref = weakref.ref(dialog)
+            except TypeError:
+                self._dialog_ref = lambda d=dialog: d
+            if cleanup_fn is not None and hasattr(cleanup_fn, "__self__") and hasattr(cleanup_fn, "__func__"):
+                try:
+                    self._cleanup_ref = weakref.WeakMethod(cleanup_fn)
+                except TypeError:
+                    self._cleanup_ref = lambda fn=cleanup_fn: fn
+            elif cleanup_fn is not None:
+                self._cleanup_ref = lambda fn=cleanup_fn: fn
+            else:
+                self._cleanup_ref = None
             self._triggered = False
+            self._uninstalled = False
+            self._finalizer = None
+
+        @property
+        def dialog(self):
+            return self._dialog_ref()
+
+        def _invoke_cleanup(self) -> None:
+            if self._cleanup_ref is None:
+                return
+            fn = self._cleanup_ref()
+            if fn is not None:
+                try:
+                    fn()
+                except Exception:
+                    pass
 
         def _trigger_shutdown(self, delay_ms: int) -> None:
             from opening_fenix.core.utils import is_app_exit_requested, request_app_exit
 
             self._triggered = True
             request_app_exit(True)
-            _reject_dialogs_deepest_first(exclude=self.dialog)
-            if self.cleanup_fn:
-                try:
-                    self.cleanup_fn()
-                except Exception:
-                    pass
+            dlg = self.dialog
+            _reject_dialogs_deepest_first(exclude=dlg)
+            self._invoke_cleanup()
             try:
-                if self.dialog is not None and not _is_deleted(self.dialog):
-                    self.dialog.reject()
+                if dlg is not None and not _is_deleted(dlg):
+                    dlg.reject()
             except Exception:
                 pass
             QTimer.singleShot(
@@ -128,9 +155,10 @@ if sys.platform == 'win32':
 
         def nativeEventFilter(self, eventType, message):
             try:
-                if self._triggered:
+                if self._uninstalled or self._triggered:
                     return False, 0
-                if self.dialog is None or _is_deleted(self.dialog):
+                dlg = self.dialog
+                if dlg is None or _is_deleted(dlg):
                     return False, 0
                 if eventType in ('windows_generic_MSG', 'windows_dispatcher_MSG'):
                     ptr = int(message)
@@ -153,8 +181,8 @@ if sys.platform == 'win32':
                         target_hwnd = msg.hwnd
                         dialog_hwnd = None
                         try:
-                            if not _is_deleted(self.dialog):
-                                dialog_hwnd = int(self.dialog.winId())
+                            if not _is_deleted(dlg):
+                                dialog_hwnd = int(dlg.winId())
                         except Exception:
                             pass
 
@@ -174,10 +202,10 @@ if sys.platform == 'win32':
                             or (
                                 target_widget
                                 and not _is_deleted(target_widget)
-                                and not _is_deleted(self.dialog)
+                                and not _is_deleted(dlg)
                                 and (
-                                    target_widget == self.dialog
-                                    or self.dialog.isAncestorOf(target_widget)
+                                    target_widget == dlg
+                                    or dlg.isAncestorOf(target_widget)
                                     or isinstance(target_widget, QDialog)
                                 )
                             )
@@ -202,8 +230,20 @@ if sys.platform == 'win32':
 def install_taskbar_close_filter(dialog: QDialog, cleanup_fn: Optional[Callable[[], None]] = None):
     if sys.platform == 'win32':
         try:
+            app = QCoreApplication.instance()
+            if app is None:
+                return None
             flt = ModalTaskbarCloseFilter(dialog, cleanup_fn)
-            QCoreApplication.instance().installNativeEventFilter(flt)
+            app.installNativeEventFilter(flt)
+            _ACTIVE_NATIVE_FILTERS.add(flt)
+            try:
+                dialog.destroyed.connect(lambda _obj=None, f=flt: uninstall_taskbar_close_filter(f))
+            except Exception:
+                pass
+            try:
+                flt._finalizer = weakref.finalize(dialog, uninstall_taskbar_close_filter, flt)
+            except TypeError:
+                pass
             return flt
         except Exception:
             return None
@@ -211,7 +251,20 @@ def install_taskbar_close_filter(dialog: QDialog, cleanup_fn: Optional[Callable[
 
 def uninstall_taskbar_close_filter(flt):
     if sys.platform == 'win32' and flt is not None:
+        if getattr(flt, "_uninstalled", False):
+            return
+        flt._uninstalled = True
+        finalizer = getattr(flt, "_finalizer", None)
+        if finalizer is not None:
+            try:
+                finalizer.detach()
+            except Exception:
+                pass
+            flt._finalizer = None
+        _ACTIVE_NATIVE_FILTERS.discard(flt)
         try:
-            QCoreApplication.instance().removeNativeEventFilter(flt)
+            app = QCoreApplication.instance()
+            if app is not None:
+                app.removeNativeEventFilter(flt)
         except Exception:
             pass

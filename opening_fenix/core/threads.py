@@ -1,7 +1,6 @@
 from PyQt6.QtCore import QThread, pyqtSignal
 from typing import Optional
 import time
-import sys
 from opening_fenix.core.services.analysis_service import run_db_analysis, enrich_position
 from opening_fenix.core.services.priority_service import detect_islands
 from opening_fenix.core.services.lichess_service import run_lichess_import_and_calculate_scores
@@ -158,9 +157,7 @@ class PGNImportThread(QThread):
 
 from opening_fenix.core.services.course_import_service import (
     CourseImportPlan,
-    CourseImportResult,
     execute_course_import,
-    CourseAnalysisResult,
     analyze_course_pgns
 )
 

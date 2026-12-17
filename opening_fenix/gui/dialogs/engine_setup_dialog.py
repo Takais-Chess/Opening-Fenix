@@ -1,17 +1,15 @@
-import os
 from typing import Optional, Dict, Any
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, 
-    QProgressBar, QFileDialog, QWidget, QMessageBox
+    QProgressBar, QFileDialog, QMessageBox
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, set_consistent_icon, get_bw_glass_style
-from opening_fenix.core.translation import tr_ui, tr_widget
+from opening_fenix.gui.styles import COLORS, set_consistent_icon
+from opening_fenix.core.translation import tr_ui
 from opening_fenix.core.services.engine_downloader_service import (
-    StockfishDownloaderWorker, is_engine_valid, get_engines_dir
+    StockfishDownloaderWorker, is_engine_valid
 )
 from opening_fenix.core.services.update_service import get_config_dict, save_config_dict
 

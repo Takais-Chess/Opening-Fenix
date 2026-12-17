@@ -36,9 +36,34 @@ def temp_dir():
                 pass
             time.sleep(0.05) # Wait a bit for file handles to release
 
+@pytest.fixture(autouse=True)
+def isolate_user_dir(tmp_path, monkeypatch):
+    """Ensure no test ever reads or mutates real user repertoires, profiles, or config."""
+    user_dir = tmp_path / "fenix_user"
+    (user_dir / "profiles").mkdir(parents=True, exist_ok=True)
+    (user_dir / "repertoires").mkdir(parents=True, exist_ok=True)
+    user_dir_str = str(user_dir)
+    monkeypatch.setenv("OPENING_FENIX_USER_DIR", user_dir_str)
+
+    from opening_fenix.core import utils as _utils
+    from opening_fenix.core.services import repertoire_core_service as _rcs
+
+    def _reset_caches():
+        _utils._CUSTOM_DATA_DIR_CACHE.update({"key": None, "value": None, "configured_value": None})
+        _utils._FROZEN_DEFAULT_DIR_CACHE.clear()
+        _rcs.invalidate_all_repertoires_cache()
+        _rcs.invalidate_repertoire_levels_cache(clear_comment_languages=True)
+
+    _reset_caches()
+    yield user_dir_str
+    DatabaseManager.close_all_for_directory(user_dir_str)
+    _reset_caches()
+
+
 @pytest.fixture
 def mock_user_dir(temp_dir, monkeypatch):
     """Fixture to mock get_user_dir to point to a temp directory."""
+    monkeypatch.setenv("OPENING_FENIX_USER_DIR", temp_dir)
     _apply_mock_user_dir(monkeypatch, temp_dir)
     
     # Create necessary subdirectories
@@ -221,6 +246,8 @@ def silence_ui(monkeypatch):
     # Mock MainWindow.check_for_onboarding and lockout check
     try:
         from opening_fenix.gui.main_window import MainWindow
+        if not hasattr(MainWindow, "_real_check_for_onboarding"):
+            MainWindow._real_check_for_onboarding = MainWindow.check_for_onboarding
         monkeypatch.setattr(MainWindow, "check_for_onboarding", lambda *args, **kwargs: None)
         monkeypatch.setattr(MainWindow, "trigger_lichess_lockout_check", lambda *args, **kwargs: None)
         monkeypatch.setattr(MainWindow, "_prewarm_settings_dialog", lambda *args, **kwargs: None)

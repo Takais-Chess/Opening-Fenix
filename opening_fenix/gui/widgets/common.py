@@ -1,4 +1,4 @@
-from PyQt6.QtWidgets import QTextBrowser, QFrame, QSizePolicy, QPushButton, QStyleOptionButton, QStyle
+from PyQt6.QtWidgets import QTextBrowser, QFrame, QSizePolicy, QPushButton, QStyleOptionButton
 from PyQt6.QtCore import Qt, QSize, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QFontMetrics, QFont, QPalette, QColor, QPen
 from opening_fenix.gui.scaling import scale

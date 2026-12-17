@@ -1,37 +1,15 @@
-import os
-import json
-import io
-import datetime
-import shutil
-import re
-import collections
-import unicodedata
-from typing import Optional, List, Dict, Any, Tuple, Set
 
 import chess
 import chess.pgn
-from sqlalchemy import or_, func, desc, text
-from sqlalchemy.orm import joinedload
+from sqlalchemy import func
 
 from opening_fenix.core.models import (
-    DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel,
-    Metadata, LichessData, MovePriority,
-)
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
-from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_repertoire_analysis_status,
-    calculate_local_priority_scores,
+    Position, Move, RepertoireMove,
 )
 from opening_fenix.core.utils import (
-    get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets,
-    localize_san, get_elo_display, get_elo_internal, parse_comment,
-    get_multilingual_comment_dict, combine_comments, format_multilingual_comment,
-    get_repertoire_comment_stats, format_move_notation, natural_sort_key,
-    clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol,
-    strip_eval_symbol, has_meaningful_comment, get_lang_display_label,
-    EVAL_SYMBOLS, translate_chess_comment,
+    localize_san, parse_comment,
+    get_multilingual_comment_dict,
 )
-from opening_fenix.core.logger import logger
 from opening_fenix.core.translation import tr_ui
 
 

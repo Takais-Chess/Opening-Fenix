@@ -1,14 +1,13 @@
 import os
-import io
 import gc
 import json
 import sqlite3
 import hashlib
 import zipfile
 import shutil
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
-from opening_fenix.core.utils import get_user_dir, get_base_path, get_custom_data_dir, get_local_workspace_dir, get_repertoire_db_path, get_repertoire_dir, get_repertoire_comment_stats, get_multilingual_comment_dict, has_meaningful_comment
+from opening_fenix.core.utils import get_user_dir, get_custom_data_dir, get_local_workspace_dir, get_repertoire_db_path, get_repertoire_dir, get_multilingual_comment_dict, has_meaningful_comment
 from opening_fenix.core.services.cloud_sync_service import (
     verify_sqlite_db,
     _is_syncable_repo_asset,
@@ -284,7 +283,7 @@ def get_repertoire_detail_stats(db_path: str, repo_dir: str, zip_path: str = Non
     finally:
         if temp_db_path and os.path.exists(temp_db_path):
             try: os.remove(temp_db_path)
-            except: pass
+            except Exception: pass
 
     return {
         "en_comments": en_cnt,

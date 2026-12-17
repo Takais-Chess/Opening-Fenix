@@ -3,14 +3,13 @@ import datetime
 import random
 import json
 from collections import deque, OrderedDict
-from typing import List, Dict, Tuple, Any, Optional, Set
-from sqlalchemy import or_, and_
+from typing import List, Dict, Tuple, Any, Optional
 from dataclasses import dataclass
-from sqlalchemy import text
-from sqlalchemy.orm import joinedload, Session
-from opening_fenix.core.db.models import Position, Move, RepertoireMove, RepertoireLevel, TrainingData, UserBase, UserRepertoireSettings
+from sqlalchemy.orm import Session
+from opening_fenix.core.db.models import Position, Move, TrainingData, UserBase, UserRepertoireSettings
 from opening_fenix.core.db.database import DatabaseManager
 from opening_fenix.core.utils import is_free_training_profile, get_user_dir
+from opening_fenix.core.logger import logger
 from opening_fenix.core.services.navigator_service import RepertoireNavigator
 
 @dataclass(slots=True)
@@ -153,6 +152,7 @@ class TrainingManager:
         self._moves_by_level: Optional[Dict[int, List[int]]] = None
         self._levels_cache: Optional[List[Dict[str, Any]]] = None
         self._cached_elo: Optional[int] = None
+        self._prio_overlay_checked: bool = False
         
         # New: Stat Caching
         self._reachable_moves_cache = None
@@ -193,7 +193,7 @@ class TrainingManager:
             try:
                 with open(settings_path, "r") as f:
                     self.settings.update(json.load(f))
-            except: pass
+            except Exception: pass
 
     def save_settings(self) -> None:
         profiles_dir = os.path.join(get_user_dir(), "profiles")
@@ -522,6 +522,7 @@ class TrainingManager:
         self._levels_cache = None
         self._cached_elo = None
         self._prio_elo_local = None
+        self._prio_overlay_checked = False
         self._reachable_moves_cache = None
         self._reachable_keys_cache = None
         self._norm_reachable_keys_cache = None
@@ -530,7 +531,11 @@ class TrainingManager:
         self._user_settings_cache = None
         if clear_persistent_stats:
             if hasattr(self, '_repo_graph_lru'):
-                self._repo_graph_lru.clear()
+                active_repo = self.repertoire_manager.active_repertoire_name if self.repertoire_manager else None
+                if active_repo:
+                    self._repo_graph_lru.pop(active_repo, None)
+                else:
+                    self._repo_graph_lru.clear()
         if clear_persistent_stats and self.user_session and self.repertoire_manager and self.repertoire_manager.active_repertoire_name:
             try:
                 settings = self.user_session.query(UserRepertoireSettings).filter_by(
@@ -821,7 +826,10 @@ class TrainingManager:
             self._norm_reachable_keys_cache = None
             self._last_stats_cache = None
             # Re-apply the Elo overlay immediately (cheap in-memory re-score, no graph rebuild)
+            self._prio_overlay_checked = False
             self._apply_priority_overlay()
+            if self._forward_moves_cache is not None:
+                self._prio_overlay_checked = True
 
     def _get_applied_prio_elo(self) -> Optional[str]:
         sig = self._get_active_repo_graph_sig()
@@ -880,8 +888,18 @@ class TrainingManager:
             pass
 
     def _ensure_forward_cache(self):
+        if (
+            self._forward_moves_cache is not None
+            and self._move_by_fen_uci_cache is not None
+            and self._rep_move_cache is not None
+            and self._moves_by_level is not None
+            and self._prio_overlay_checked
+        ):
+            return
         self._ensure_forward_cache_impl()
         self._apply_priority_overlay()
+        if self._forward_moves_cache is not None:
+            self._prio_overlay_checked = True
 
     def _ensure_forward_cache_impl(self):
         if not self.repertoire_manager.repo_session:
@@ -906,10 +924,12 @@ class TrainingManager:
                     self._rep_move_cache = cached_graph['rep_move_cache']
                     self._inactive_move_ids = cached_graph.get('inactive_move_ids', set())
                     self._moves_by_level = cached_graph['moves_by_level']
+                    self._prio_overlay_checked = False
                     return
 
         if self._forward_moves_cache is None or self._move_by_fen_uci_cache is None:
             self._prio_elo_local = None  # Freshly built caches reflect DB default priorities
+            self._prio_overlay_checked = False
             self._forward_moves_cache = {}
             self._pos_cache = {}
             self._move_by_id_cache = {}
@@ -1457,7 +1477,9 @@ class TrainingManager:
         # If filtering, find the entry point FEN for the variation
         entry_fen = None
         if variation_filter:
-            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(variation_filter)
+            entry_fen = self.repertoire_manager.get_variation_entry_point_fen(
+                variation_filter, training_manager=self
+            )
             
         def clean_fen(f): return " ".join(f.split(" ")[:4])
         target_entry_fen = clean_fen(entry_fen) if entry_fen else None

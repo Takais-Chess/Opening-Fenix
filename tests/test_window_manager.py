@@ -89,7 +89,9 @@ def test_run_loop_switching(window_manager):
     
     window_manager.current_profile = "User1"
     
-    with patch.object(window_manager, "show_main_window") as mock_show_main, \
+    with patch("opening_fenix.gui.window_manager.LoginDialog"), \
+         patch("PyQt6.QtCore.QEventLoop"), \
+         patch.object(window_manager, "show_main_window") as mock_show_main, \
          patch.object(window_manager, "show_login") as mock_show_login:
         
         def mock_main_side_effect():
@@ -119,7 +121,9 @@ def test_run_loop_switching_clears_auto_login(window_manager, mock_user_dir, mon
         
     window_manager.current_profile = "User1"
     
-    with patch.object(window_manager, "show_main_window") as mock_show_main, \
+    with patch("opening_fenix.gui.window_manager.LoginDialog"), \
+         patch("PyQt6.QtCore.QEventLoop"), \
+         patch.object(window_manager, "show_main_window") as mock_show_main, \
          patch.object(window_manager, "show_login") as mock_show_login:
         
         def mock_main_side_effect():

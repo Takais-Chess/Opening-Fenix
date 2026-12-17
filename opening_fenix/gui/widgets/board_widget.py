@@ -19,7 +19,7 @@ def _set_winmm_timer_period(enable: bool) -> None:
         pass
 
 from PyQt6.QtWidgets import QWidget, QSizePolicy
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPolygonF, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent
 from PyQt6.QtCore import Qt, QEvent, QRect, QRectF, pyqtSignal, QPoint, QTimer, QPointF, QVariantAnimation, QEasingCurve
 from PyQt6.QtSvg import QSvgRenderer
 from opening_fenix.core.data_tools import get_base_path

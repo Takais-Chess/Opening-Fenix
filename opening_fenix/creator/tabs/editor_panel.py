@@ -1,69 +1,33 @@
-import sys
-import os
 import json
-from typing import Optional, List, Dict, Any, Tuple, Set
+from typing import Optional
 from PyQt6 import sip
 import chess
 import chess.engine
 import chess.pgn
-import io
-import datetime
-import shutil
-import multiprocessing
 import re
 import collections
-import heapq
-import webbrowser
-import time
-import stat
-import unicodedata
 
 from PyQt6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QTreeWidget, QTreeWidgetItem, QLabel, QLineEdit,
-    QPushButton, QFileDialog, QMessageBox, QSplitter, QFrame,
-    QComboBox, QInputDialog, QCheckBox, QGroupBox, QFormLayout,
-    QDialog, QTextEdit, QHeaderView, QMenu, QGridLayout,
-    QScrollArea, QSlider, QSpinBox, QDoubleSpinBox, QRadioButton, QButtonGroup,
-    QTabWidget, QProgressBar, QProgressDialog, QListWidget,
-    QTableWidget, QTableWidgetItem, QApplication, QToolBar, QToolTip, QStyle, QListWidgetItem, QStackedWidget, QPlainTextEdit,
-    QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy, QStyledItemDelegate, QStyleOptionViewItem
+    QWidget, QVBoxLayout, QLabel, QPushButton, QMessageBox, QComboBox, QInputDialog, QDialog, QTextEdit, QHeaderView, QMenu, QTableWidgetItem, QToolTip
 )
-from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QPoint, QUrl, QRectF, QSize, QEvent, QThread
-from PyQt6.QtGui import QIcon, QAction, QColor, QPainter, QBrush, QPen, QPolygonF, QPalette, QFontMetrics, QFont, QPainterPath, QPixmap, QImage
-from PyQt6.QtMultimedia import QSoundEffect
-from sqlalchemy import or_, func, desc, text
-from sqlalchemy.orm import joinedload
+from PyQt6.QtCore import Qt, QTimer, QPoint, QThread
+from PyQt6.QtGui import QAction, QColor, QBrush, QFontMetrics, QFont
 
-from opening_fenix.core.models import DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel, Metadata, LichessData, MovePriority
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
-from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
-from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain, get_default_engine_hash, resolve_engine_hash, migrate_legacy_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
-from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
+from opening_fenix.core.models import Position, Metadata
+from opening_fenix.core.db.database import DatabaseCorruptedException
+from opening_fenix.core.utils import localize_san, get_elo_display, get_elo_internal, get_multilingual_comment_dict, clean_chessbase_annotations, has_meaningful_comment, resolve_engine_hash
 
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
-from opening_fenix.core.engine import EngineThread
-from opening_fenix.gui.widgets.board_widget import ChessBoardWidget, THEMES
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
-from opening_fenix.gui.widgets.common import AspectRatioFrame, BoardCornerResizeController, WindowArrowKeyFilter
-from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog, DiagnosticDialog
-from opening_fenix.gui.dialogs.hole_recommendation_dialog import HoleRecommendationSettingsDialog
-from opening_fenix.gui.widgets.lichess_lockout_overlay import LichessLockoutOverlay
-from opening_fenix.core.services.lichess_lockout_service import LichessLockoutWorker
+from opening_fenix.gui.dialogs.repo_settings_dialog import RepoSettingsDialog
 from opening_fenix.core.logger import logger
-from opening_fenix.core.version import APP_VERSION
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, bring_window_to_front
-from opening_fenix.gui.widgets.title_bar import CustomTitleBar
-from opening_fenix.gui.scaling import scale, scaler, get_available_geometry
+from opening_fenix.gui.styles import COLORS, bring_window_to_front
+from opening_fenix.gui.scaling import scale
 from opening_fenix.core.translation import tr_ui
 
 
 from opening_fenix.creator.widgets import (
-    SortableTreeWidgetItem, CandidateMoveItemDelegate, get_rounded_pixmap,
-    ActiveRepoButton, ElidedStatusLabel, AutoShrinkPillButton,
-    BackParentsMenu, CommentTranslationThread, _ClickableAuditFrame,
+    SortableTreeWidgetItem, BackParentsMenu, CommentTranslationThread,
 )
 
 
@@ -205,7 +169,9 @@ class EditorPanelMixin:
         if index >= 0 and self.tabs.widget(index) != getattr(self, 'tab_add_dummy', None):
             menu = QMenu(self)
             menu.setStyleSheet(self.styleSheet())
-            hide_action = menu.addAction(f"Tab '{self.tabs.tabText(index)}' ausblenden")
+            hide_action = menu.addAction(
+                tr_ui("creator.menu_hide_tab", "Tab '{tab}' ausblenden", tab=self.tabs.tabText(index))
+            )
             action = menu.exec(self.tabs.tabBar().mapToGlobal(pos))
             if action == hide_action:
                 self.hide_tab_by_index(index)
@@ -987,7 +953,7 @@ class EditorPanelMixin:
                         self.backend.add_move(fen, move.uci(), san)
                         self.update_ui_from_fen()
                         self._schedule_board_move_enrichment(self.board_widget.board.fen())
-                except:
+                except Exception:
                     pass
 
     def _fit_small_combo(self, combo: QComboBox, min_sample: str = "88", min_width: int = 0) -> None:
@@ -1113,7 +1079,7 @@ class EditorPanelMixin:
                     self.backend.add_move(fen, move.uci(), san)
                     self.update_ui_from_fen()
                     self._schedule_board_move_enrichment(self.board_widget.board.fen())
-            except:
+            except Exception:
                 pass
 
     def resize_common_moves_columns(self):
@@ -1651,6 +1617,10 @@ class EditorPanelMixin:
             move_num = board.fullmove_number
             prefix = f"{move_num}. " if board.turn == chess.WHITE else f"{move_num}... "
             
+            overhaul_lvl = None
+            if self.overhaul_active and not self.overhaul_paused:
+                overhaul_lvl = self.combo_overhaul_level.currentData() if hasattr(self, "combo_overhaul_level") else None
+
             for c in cs:
                 nag_map = {1: "!", 2: "?", 3: "!!", 4: "??", 5: "!?", 6: "?!"}
                 nag_s = f" {nag_map[c['nag']]}" if c['nag'] in nag_map else ""
@@ -1660,7 +1630,9 @@ class EditorPanelMixin:
                 
                 if self.overhaul_active and not self.overhaul_paused:
                     to_pos_id = c.get('to_pos_id')
-                    if to_pos_id and self.backend.is_branch_fully_reviewed(to_pos_id, self.overhaul_start):
+                    move_lvl = c.get('level')
+                    in_level_scope = (overhaul_lvl is None or move_lvl is None or move_lvl <= overhaul_lvl)
+                    if in_level_scope and to_pos_id and self.backend.is_branch_fully_reviewed(to_pos_id, self.overhaul_start, level=overhaul_lvl):
                         san_text += "  ✅"
                 
                 cdict = get_multilingual_comment_dict(c['comment'])
@@ -2206,7 +2178,7 @@ class EditorPanelMixin:
                     for u in gm_ucis:
                         try:
                             gm_sans.append(board.san(chess.Move.from_uci(u)))
-                        except:
+                        except Exception:
                             gm_sans.append(u)
                     msg += f"• Alternate Good Moves: <b style='color: green;'>{', '.join(gm_sans)}</b><br>"
                 except Exception as e:

@@ -1,8 +1,8 @@
 import os
 import re
 import json
-from PyQt6.QtCore import QObject, pyqtSignal, QTranslator, QLibraryInfo, QCoreApplication
-from opening_fenix.core.utils import get_base_path, get_user_dir
+from PyQt6.QtCore import QTranslator, QLibraryInfo, QCoreApplication
+from opening_fenix.core.utils import get_base_path
 from opening_fenix.core.logger import logger
 
 _RE_ESCAPE_MNEMONIC = re.compile(r'(?<!&)&(?!&)')

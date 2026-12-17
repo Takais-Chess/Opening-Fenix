@@ -1,35 +1,15 @@
 import os
-import json
-import io
-import datetime
-import shutil
-import re
 import collections
-import unicodedata
-from typing import Optional, List, Dict, Any, Tuple, Set
 
-import chess
-import chess.pgn
-from sqlalchemy import or_, func, desc, text
+from sqlalchemy import func, desc, text
 from sqlalchemy.orm import joinedload
 
 from opening_fenix.core.models import (
     DatabaseManager, Position, Move, RepertoireMove, RepertoireLevel,
-    Metadata, LichessData, MovePriority,
+    Metadata, LichessData,
 )
-from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
 from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_repertoire_analysis_status,
-    calculate_local_priority_scores,
-)
-from opening_fenix.core.utils import (
-    get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets,
-    localize_san, get_elo_display, get_elo_internal, parse_comment,
-    get_multilingual_comment_dict, combine_comments, format_multilingual_comment,
-    get_repertoire_comment_stats, format_move_notation, natural_sort_key,
-    clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol,
-    strip_eval_symbol, has_meaningful_comment, get_lang_display_label,
-    EVAL_SYMBOLS, translate_chess_comment,
+    get_user_dir,
 )
 from opening_fenix.core.logger import logger
 
@@ -292,7 +272,8 @@ class LevelMixin:
             incoming[to_id].append((from_id, mid))
             outgoing[from_id].append((to_id, mid))
 
-            if lvl_val == current_level:
+            matches_level = (lvl_val <= current_level) if find_rare else (lvl_val >= current_level)
+            if matches_level:
                 op = (prio_val <= threshold) if find_rare else (prio_val >= threshold)
                 if op:
                     from_fen = fen_by_id.get(from_id)
@@ -365,12 +346,13 @@ class LevelMixin:
         player_color = m.value[0].lower() if (m and m.value) else 'w'
 
         op = Move.priority_score <= threshold if find_rare else Move.priority_score >= threshold
+        level_op = (RepertoireMove.level <= current_level) if find_rare else (RepertoireMove.level >= current_level)
 
         moves_with_rm = self.session.query(Move, RepertoireMove).join(
             RepertoireMove, Move.id == RepertoireMove.move_id
         ).options(joinedload(Move.from_position)).filter(
             RepertoireMove.is_active == True,
-            RepertoireMove.level == current_level,
+            level_op,
             op
         ).all()
 
@@ -448,27 +430,58 @@ class LevelMixin:
         incoming = collections.defaultdict(list)
         outgoing = collections.defaultdict(list)
         move_levels = {}
+        move_from_pos = {}
         move_to_pos = {}
+        best_parent = {}
 
         for mid, from_id, to_id, prio, lvl in rep_moves:
             if reachable_pos_ids is not None and from_id not in reachable_pos_ids:
                 continue
             lvl_val = lvl if lvl is not None else 1
+            prio_val = prio or 0.0
             move_levels[mid] = lvl_val
+            move_from_pos[mid] = from_id
             move_to_pos[mid] = to_id
             incoming[to_id].append((from_id, mid))
             outgoing[from_id].append((to_id, mid))
+            if to_id is not None:
+                prev_best = best_parent.get(to_id)
+                if not prev_best or prio_val > prev_best[2]:
+                    best_parent[to_id] = (from_id, mid, prio_val)
+
+        path_lvl = {}
+        root_id = root_pos[0] if root_pos else None
+        if root_id is not None:
+            import heapq as _heapq
+            path_lvl[root_id] = 0
+            pq_pl = [(0, root_id)]
+            while pq_pl:
+                curr_pl, u_pid = _heapq.heappop(pq_pl)
+                if curr_pl > path_lvl.get(u_pid, float("inf")):
+                    continue
+                for v_pid, emid in outgoing.get(u_pid, ()):
+                    if v_pid is None:
+                        continue
+                    n_pl = max(curr_pl, move_levels.get(emid, 1))
+                    if n_pl < path_lvl.get(v_pid, float("inf")):
+                        path_lvl[v_pid] = n_pl
+                        _heapq.heappush(pq_pl, (n_pl, v_pid))
 
         return {
             'incoming': incoming,
             'outgoing': outgoing,
             'move_levels': move_levels,
+            'move_from_pos': move_from_pos,
             'move_to_pos': move_to_pos,
+            'best_parent': best_parent,
+            'path_lvl': path_lvl,
+            'root_id': root_id,
         }
 
     def get_single_move_level_change_impact(self, move_id: int, target_level: int, _snapshot=None) -> dict:
         """
-        Simulates the effect of changing a single move's level to target_level (with downstream propagation).
+        Simulates the effect of changing a single move's level to target_level
+        (with ancestor promotion when needed and downstream propagation).
         Returns exact counts of positions and moves that change level.
         """
         snapshot = _snapshot or self.get_repertoire_graph_snapshot()
@@ -478,13 +491,36 @@ class LevelMixin:
         incoming = snapshot['incoming']
         outgoing = snapshot['outgoing']
         move_levels = snapshot['move_levels']
+        move_from_pos = snapshot.get('move_from_pos', {})
         move_to_pos = snapshot['move_to_pos']
+        best_parent = snapshot.get('best_parent', {})
+        path_lvl = snapshot.get('path_lvl', {})
+        root_id = snapshot.get('root_id')
 
-        if move_levels.get(move_id) == target_level:
+        orig_lvl = move_levels.get(move_id)
+        if orig_lvl == target_level:
             return {'positions_changed': 0, 'moves_changed': 0, 'target_level': target_level}
 
         sim_levels = {move_id: target_level}
         changed_mids = {move_id}
+
+        if orig_lvl is not None and target_level < orig_lvl and root_id is not None:
+            from_pid = move_from_pos.get(move_id)
+            if from_pid is not None and path_lvl.get(from_pid, 0) > target_level:
+                curr_anc = from_pid
+                seen_anc = {curr_anc}
+                while curr_anc != root_id:
+                    p_info = best_parent.get(curr_anc)
+                    if not p_info:
+                        break
+                    prev_pid, anc_mid, _ = p_info
+                    if move_levels.get(anc_mid, 1) > target_level:
+                        sim_levels[anc_mid] = target_level
+                        changed_mids.add(anc_mid)
+                    if prev_pid in seen_anc:
+                        break
+                    seen_anc.add(prev_pid)
+                    curr_anc = prev_pid
 
         visited = set()
         stack = [move_to_pos[move_id]] if move_id in move_to_pos else []
@@ -544,13 +580,14 @@ class LevelMixin:
         self.session.flush()
         from opening_fenix.core.services.repair_service import reconcile_repertoire_levels
         is_promotion = (old_level is not None and target_level < old_level)
-        reconcile_repertoire_levels(
+        rec_metrics = reconcile_repertoire_levels(
             self.session,
             fix_isolated=True,
             promote_move_ids=[move_id] if is_promotion else None,
             forced_follow_pos_ids=[move.to_position_id] if is_promotion and move.to_position_id else None,
             auto_commit=False,
         )
+        changed_move_ids = list({move_id} | set((rec_metrics or {}).get("changed_move_ids", ())))
         from opening_fenix.core.services.repertoire_core_service import clear_repertoire_comment_languages_meta
         clear_repertoire_comment_languages_meta(self.session, self.active_repo_name)
         self.session.commit()
@@ -560,7 +597,8 @@ class LevelMixin:
             'success': True,
             'positions_changed': impact.get('positions_changed', 0),
             'moves_changed': impact.get('moves_changed', 0),
-            'target_level': target_level
+            'target_level': target_level,
+            'changed_move_ids': changed_move_ids,
         }
 
     def _update_profiles_level_shift(self, repo_name, threshold, delta):

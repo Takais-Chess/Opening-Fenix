@@ -1,17 +1,16 @@
 import os
-import math
 from typing import Optional
 from PyQt6 import sip
-from PyQt6.QtWidgets import QWidget, QFrame, QBoxLayout, QSizePolicy, QApplication, QGroupBox
-from PyQt6.QtCore import Qt, QPointF, QRectF, QSize, pyqtSignal
-from PyQt6.QtGui import QPainter, QColor, QBrush, QPen, QPolygonF, QPainterPath, QMouseEvent
+from PyQt6.QtWidgets import QWidget, QFrame, QBoxLayout, QGroupBox
+from PyQt6.QtCore import Qt, QPointF, QRectF, QSize
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QMouseEvent
 from PyQt6.QtSvg import QSvgRenderer
 
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.widgets.board_widget import (
     THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS,
-    normalize_text_encoding, DRAWING_PALETTES, resolve_drawing_palette_color,
+    DRAWING_PALETTES, resolve_drawing_palette_color,
     drawing_thickness_to_scale, normalize_drawing_thickness_slider,
     ARROW_STYLE_CHOICES, paint_styled_arrow,
 )

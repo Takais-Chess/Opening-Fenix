@@ -1,91 +1,36 @@
 import os
-import math
-import sqlite3
-import re
-import json
-import datetime
 import multiprocessing
-import threading
-from collections import OrderedDict
-from typing import Optional, Dict, Any, Tuple
 
-from PyQt6 import sip
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QBoxLayout, QWidget, QFormLayout, QComboBox, 
-    QLabel, QScrollArea, QFrame, QGroupBox, QSpinBox, QDoubleSpinBox, 
-    QPushButton, QCheckBox, QProgressBar, QSlider, QLineEdit, QFileDialog, 
-    QMessageBox, QStackedWidget, QTextEdit, QPlainTextEdit, QGridLayout, 
-    QApplication, QAbstractButton, QSizePolicy, QTreeWidget, QTreeWidgetItem,
-    QHeaderView, QTableWidget, QTableWidgetItem, QProgressDialog, QRadioButton,
-    QInputDialog, QAbstractItemView, QLayout, QColorDialog, QStyle, QStyleOptionSlider
+    QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QScrollArea, QFrame, QGroupBox, QPushButton, QCheckBox, QLineEdit, QFileDialog, 
+    QMessageBox, QSizePolicy, QHeaderView, QTableWidget, QTableWidgetItem, QAbstractItemView
 )
-from PyQt6.QtCore import Qt, QSize, pyqtSignal, QTimer, QThread, QEvent, QPointF
-from PyQt6.QtGui import QIcon, QFont, QFontMetrics, QPixmap, QPainter, QPainterPath, QColor, QBrush, QPen, QPolygonF, QImageReader, QMouseEvent
-from PyQt6.QtSvg import QSvgRenderer
-from PyQt6.QtCore import QRectF
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QBrush
 
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.core.data_tools import (
-    get_base_path, get_user_dir, get_default_user_dir, get_custom_data_dir,
-    get_local_workspace_dir, set_custom_data_dir, migrate_user_data, get_meta, set_meta,
-    copy_repertoire_comments, copy_repertoire_variations
+    get_user_dir, get_custom_data_dir,
+    set_custom_data_dir, migrate_user_data
 )
 from opening_fenix.core.utils import (
-    get_repertoire_db_path, get_repertoire_dir, get_elo_display, get_elo_internal,
-    get_repertoire_comment_stats, ELO_DISPLAY_MAP,
-    get_last_active_profile_name, is_free_training_profile, volume_percent_to_gain,
     ENGINE_HASH_OPTIONS, get_default_engine_hash, migrate_legacy_engine_hash
 )
-from opening_fenix.core.translation import tr_ui, tr_widget, translator, escape_mnemonic
-from opening_fenix.core.services.repertoire_core_service import (
-    RepertoireService, fetch_repertoire_info, fetch_repertoire_levels,
-    get_repertoire_levels_fast, get_repertoire_meta_fast, invalidate_repertoire_levels_cache
-)
-from opening_fenix.core.services.backup_service import (
-    create_repertoire_backup, list_repertoire_backups, restore_repertoire_from_backup,
-    export_portable_backup_zip, import_repertoire_from_external_zip, validate_backup_zip,
-)
-from opening_fenix.core.services.maintenance_service import list_all_repertoires
+from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.core.services.update_service import (
-    UpdateCheckWorker, get_config_dict, save_config_dict,
-    get_last_update_check_time, update_signals
+    UpdateCheckWorker, get_last_update_check_time, update_signals
 )
-from opening_fenix.core.threads import (
-    AnalysisThread, LichessImportThread, MaintenanceThread, RepertoireStatsWorker
-)
-from opening_fenix.gui.widgets.board_widget import (
-    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
-    DRAWING_PALETTES, DRAWING_THICKNESS_FACTORS, get_drawing_keybindings,
-    format_drawing_shortcut, resolve_drawing_palette_color,
-    drawing_thickness_to_scale, normalize_drawing_thickness_slider,
-    ARROW_STYLE_CHOICES, paint_styled_arrow,
-)
-from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
-from opening_fenix.gui.dialogs.export_dialog import ExportDialog
+from opening_fenix.gui.widgets.common import clear_table_safely
 from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
+from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.scaling import scale
 
 
-from opening_fenix.core.paths import get_repertoire_cover_path
 from opening_fenix.gui.widgets.controls import (
-    NoWheelComboBox, NoWheelSpinBox, CenteredSpinBoxCell,
-    NoWheelDoubleSpinBox, NoWheelSlider, ToggleSwitch, DualModeCell,
-)
-from opening_fenix.gui.widgets.board_previews import (
-    _get_preview_piece_renderer, ResizablePreviewBoardFrame,
-    ResponsiveSplitCardBody, LiveBoardPreviewWidget,
-    SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
+    NoWheelComboBox,
 )
 from opening_fenix.gui.dialogs.settings.subdialogs import (
-    _detached_threads_keepalive, _fmt_int, _fmt_float,
-    _MAX_PIXMAP_CACHE, invalidate_scaled_pixmap_cache, predecode_scaled_qimage,
-    _PREWARM_ASSETS_LOCK, get_priority_prewarm_repertoires,
-    prewarm_priority_repertoire_assets, get_cached_scaled_pixmap,
-    TrainerRepoStatsWorker, _get_title_font_metrics, RepertoireConfigCard,
-    DiagnosticDialog, AddLevelDialog, DeleteLevelDialog,
-    _SidebarItemCompat, _SidebarCompat, TRAINER_SETTINGS_KEYS,
-    SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
+    _fmt_float,
 )
 
 
@@ -864,6 +809,27 @@ class GeneralPagesMixin:
         from opening_fenix.core.services.cloud_sync_service import CloudSyncService
         from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
         if mode == "push":
+            confirm_msg = tr_ui(
+                "settings.cloud_force_push_confirm",
+                "Möchtest du '{name}' in der Cloud wirklich mit deiner lokalen Version überschreiben? (Lokal → Cloud)",
+                name=name,
+            )
+        else:
+            confirm_msg = tr_ui(
+                "settings.cloud_force_pull_confirm",
+                "Möchtest du '{name}' lokal wirklich mit der Cloud-Version überschreiben? Vorher wird ein lokales Sicherheits-Backup erstellt. (Cloud → Lokal)",
+                name=name,
+            )
+        reply = QMessageBox.warning(
+            self,
+            tr_ui("settings.cloud_force_confirm_title", "Überschreiben bestätigen"),
+            confirm_msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        if mode == "push":
             ok, msg = CloudSyncService.force_push_item(kind, name)
         else:
             ok, msg = CloudSyncService.force_pull_item(kind, name)
@@ -1145,7 +1111,7 @@ class GeneralPagesMixin:
         layout.addStretch()
 
         try: update_signals.check_completed.connect(self.refresh_update_info)
-        except: pass
+        except Exception: pass
         self.refresh_update_info()
 
     def refresh_update_info(self, timestamp=None):

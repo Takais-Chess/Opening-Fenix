@@ -296,7 +296,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
         clean = " ".join(ld.fen.split(" ")[:4])
         try:
             lichess_cache[clean] = json.loads(ld.moves_json)
-        except: pass
+        except Exception: pass
 
     exempt_fens = {
         " ".join(row[0].split(" ")[:4])
@@ -393,7 +393,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                                             board = chess.Board(clean_fen)
                                             move = chess.Move.from_uci(uci)
                                             move_san = board.san(move)
-                                        except:
+                                        except Exception:
                                             move_san = uci
                                             
                                     holes.append({
@@ -443,7 +443,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                                     board = chess.Board(clean_fen)
                                     move = chess.Move.from_uci(uci)
                                     move_san = board.san(move)
-                                except:
+                                except Exception:
                                     move_san = uci
 
                             holes.append({
@@ -1014,13 +1014,19 @@ def find_priority_mismatches(session: Session, level: int, threshold_pct: float,
     from sqlalchemy.orm import joinedload
     # Selection criteria: >= threshold (too important) OR <= threshold (too rare, including 0/NULL priority)
     op = or_(Move.priority_score <= threshold, Move.priority_score == None) if find_rare else Move.priority_score >= threshold
+    # Range filter:
+    # - Promotion (find_rare=False): search `level` and all deeper levels (`RepertoireMove.level >= level`)
+    #   and promote directly to the level above `level` (e.g. L2+ -> L1, L3+ -> L2).
+    # - Demotion (find_rare=True): search `level` and all higher-priority levels (`RepertoireMove.level <= level`)
+    #   and demote directly to the level below `level` (e.g. L1 -> L2, L1-2 -> L3).
+    level_op = (RepertoireMove.level <= level) if find_rare else (RepertoireMove.level >= level)
 
     # Query for RepertoireMoves joined with Moves
     moves_with_rm = session.query(Move, RepertoireMove).join(
         RepertoireMove, Move.id == RepertoireMove.move_id
     ).options(joinedload(Move.from_position)).filter(
         RepertoireMove.is_active == True,
-        RepertoireMove.level == level,
+        level_op,
         op
     ).all()
 
@@ -1069,23 +1075,74 @@ def find_priority_mismatches(session: Session, level: int, threshold_pct: float,
     incoming = collections.defaultdict(list)
     outgoing = collections.defaultdict(list)
     move_levels = {}
+    move_from_pos = {}
     move_to_pos = {}
     for mid, from_id, to_id, lvl in rep_moves:
         if from_id not in reachable_pos_ids:
             continue
         lvl_val = lvl if lvl is not None else 1
         move_levels[mid] = lvl_val
+        move_from_pos[mid] = from_id
         move_to_pos[mid] = to_id
         incoming[to_id].append((from_id, mid))
         outgoing[from_id].append((to_id, mid))
 
+    # Bottleneck active path level per position (used to detect ancestor promotion when promoting across levels)
+    path_lvl = {root_id: 0}
+    pq_pl = [(0, root_id)]
+    while pq_pl:
+        curr_pl, u_pid = heapq.heappop(pq_pl)
+        if curr_pl > path_lvl.get(u_pid, float("inf")):
+            continue
+        for v_pid, emid in outgoing.get(u_pid, ()):
+            if v_pid is None:
+                continue
+            n_pl = max(curr_pl, move_levels.get(emid, 1))
+            if n_pl < path_lvl.get(v_pid, float("inf")):
+                path_lvl[v_pid] = n_pl
+                heapq.heappush(pq_pl, (n_pl, v_pid))
+
+    # Pre-build in-memory parent map to construct path strings for UI context without query overhead
+    # Prefer active reachable moves so inactive branches never hijack displayed move paths.
+    parent_map = {}
+    for m_id, from_pos_id, to_pos_id, san, prio in session.query(
+        Move.id, Move.from_position_id, Move.to_position_id, Move.san, Move.priority_score
+    ).all():
+        prio_val = prio or 0.0
+        is_act_reach = (m_id in move_levels) and (from_pos_id in reachable_pos_ids)
+        existing = parent_map.get(to_pos_id)
+        if not existing or (is_act_reach, prio_val) > (existing[3], existing[2]):
+            parent_map[to_pos_id] = (from_pos_id, san, prio_val, is_act_reach, m_id)
+
     def simulate_move_impact(m_id, t_lvl):
         if t_lvl is None or m_id not in move_levels:
             return 0, 0
-        if move_levels[m_id] == t_lvl:
+        orig_lvl = move_levels[m_id]
+        if orig_lvl == t_lvl:
             return 0, 0
         sim_levels = {m_id: t_lvl}
         changed_mids = {m_id}
+
+        # If promoting a move whose active lead-in path is deeper than t_lvl,
+        # account for ancestor moves along the active lead-in path that will also be promoted.
+        if t_lvl < orig_lvl:
+            from_pid = move_from_pos.get(m_id)
+            if from_pid is not None and path_lvl.get(from_pid, 0) > t_lvl:
+                curr_anc = from_pid
+                seen_anc = {curr_anc}
+                while curr_anc != root_id:
+                    p_info = parent_map.get(curr_anc)
+                    if not p_info or not p_info[3]:
+                        break
+                    prev_pid, _, _, _, anc_mid = p_info
+                    if move_levels.get(anc_mid, 1) > t_lvl:
+                        sim_levels[anc_mid] = t_lvl
+                        changed_mids.add(anc_mid)
+                    if prev_pid in seen_anc:
+                        break
+                    seen_anc.add(prev_pid)
+                    curr_anc = prev_pid
+
         visited_rec = set()
         stack = [move_to_pos[m_id]] if m_id in move_to_pos else []
         while stack:
@@ -1117,18 +1174,6 @@ def find_priority_mismatches(session: Session, level: int, threshold_pct: float,
         final_changed = {mid for mid in changed_mids if sim_levels.get(mid, move_levels[mid]) != move_levels[mid]}
         changed_pos = {move_to_pos[mid] for mid in final_changed if mid in move_to_pos}
         return max(1, len(changed_pos)), max(1, len(final_changed))
-
-    # Pre-build in-memory parent map to construct path strings for UI context without query overhead
-    # Prefer active reachable moves so inactive branches never hijack displayed move paths.
-    parent_map = {}
-    for m_id, from_pos_id, to_pos_id, san, prio in session.query(
-        Move.id, Move.from_position_id, Move.to_position_id, Move.san, Move.priority_score
-    ).all():
-        prio_val = prio or 0.0
-        is_act_reach = (m_id in move_levels) and (from_pos_id in reachable_pos_ids)
-        existing = parent_map.get(to_pos_id)
-        if not existing or (is_act_reach, prio_val) > (existing[3], existing[2]):
-            parent_map[to_pos_id] = (from_pos_id, san, prio_val, is_act_reach)
 
     # Build path strings in memory
     def get_path_to_pos(pid, visited=None):

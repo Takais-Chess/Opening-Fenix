@@ -1,6 +1,4 @@
-import sys
 from PyQt6.QtWidgets import QApplication, QDialog
-from PyQt6.QtCore import Qt
 from PyQt6 import sip
 from opening_fenix.core.logger import logger
 from opening_fenix.gui.display_utils import (
@@ -186,7 +184,7 @@ class WindowManager:
         # Helper to ensure cursor is restored
         try:
             QApplication.restoreOverrideCursor()
-        except: pass
+        except Exception: pass
             
         QApplication.instance().exec()
         
@@ -208,7 +206,7 @@ class WindowManager:
         
         try:
             QApplication.restoreOverrideCursor()
-        except: pass
+        except Exception: pass
         
         QApplication.instance().exec()
         
