@@ -1,6 +1,5 @@
 import os
 import sqlite3
-import time
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import List, Dict, Any, Optional, Tuple, Set
@@ -982,39 +981,55 @@ class RepertoireService:
         from opening_fenix.core.utils import release_repertoire_locks
         release_repertoire_locks(old_name)
 
+        import errno
         import gc
         import shutil
         import stat
+        from opening_fenix.core.db.meta_utils import wait_without_blocking_ui
         gc.collect()
 
-        def _rename_with_fallback(src, dst, retries=8, delay=0.25):
+        def _rename_with_fallback(src, dst, rename_retries=3, move_retries=4, delay=0.05, max_delay=0.2):
             """
             Try os.rename() first (fast, atomic on normal filesystems).
-            If it keeps failing (e.g. Google Drive, OneDrive, network share),
-            fall back to shutil.move() which copies then deletes – always works.
+            Falls back immediately on cross-device errors (EXDEV), or after brief
+            non-blocking retries (e.g. Google Drive, OneDrive, transient Windows handle)
+            to shutil.move() which copies then deletes.
             """
             last_err = None
-            for attempt in range(retries):
+            for attempt in range(rename_retries):
                 try:
                     os.chmod(src, stat.S_IWRITE)
                     os.rename(src, dst)
                     return
+                except OSError as e:
+                    last_err = e
+                    if getattr(e, "errno", None) == errno.EXDEV:
+                        break
+                    if attempt < rename_retries - 1:
+                        release_repertoire_locks(old_name, checkpoint_wal=False)
+                        gc.collect()
+                        wait_without_blocking_ui(min(delay * (attempt + 1), max_delay))
                 except Exception as e:
                     last_err = e
-                    gc.collect()
-                    time.sleep(delay * (attempt + 1))
+                    if attempt < rename_retries - 1:
+                        release_repertoire_locks(old_name, checkpoint_wal=False)
+                        gc.collect()
+                        wait_without_blocking_ui(min(delay * (attempt + 1), max_delay))
+
             # Fallback: shutil.move handles cross-device / virtual FS renames
-            for attempt in range(retries):
+            for attempt in range(move_retries):
                 try:
                     logger.warning(
-                        f"os.rename failed ({last_err}); falling back to shutil.move: {src} -> {dst} (attempt {attempt+1}/{retries})"
+                        f"os.rename failed ({last_err}); falling back to shutil.move: {src} -> {dst} (attempt {attempt + 1}/{move_retries})"
                     )
                     shutil.move(src, dst)
                     return
                 except Exception as e:
                     last_err = e
-                    gc.collect()
-                    time.sleep(delay * (attempt + 1))
+                    if attempt < move_retries - 1:
+                        release_repertoire_locks(old_name, checkpoint_wal=False)
+                        gc.collect()
+                        wait_without_blocking_ui(min(delay * (attempt + 1), max_delay))
             raise OSError(
                 f"Could not rename '{src}' to '{dst}' (tried os.rename and shutil.move): {last_err}"
             ) from last_err
@@ -1027,14 +1042,14 @@ class RepertoireService:
             old_db = os.path.join(new_dir, f"{old_name}.db")
             new_db = os.path.join(new_dir, f"{new_name}.db")
             if os.path.exists(old_db):
-                _rename_with_fallback(old_db, new_db, retries=5, delay=0.2)
+                _rename_with_fallback(old_db, new_db)
 
             # 5. Rename Auxiliary Files
             for ext in [".db-wal", ".db-shm"]:
                 old_aux = os.path.join(new_dir, f"{old_name}{ext}")
                 new_aux = os.path.join(new_dir, f"{new_name}{ext}")
                 if os.path.exists(old_aux):
-                    _rename_with_fallback(old_aux, new_aux, retries=5, delay=0.2)
+                    _rename_with_fallback(old_aux, new_aux)
 
             # 6. Global Profile Update (Keep learning progress)
             update_repertoire_name_globally(old_name, new_name)

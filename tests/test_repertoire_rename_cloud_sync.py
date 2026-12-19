@@ -77,3 +77,77 @@ def test_repertoire_rename_wal_flushing(mock_user_dir, monkeypatch):
     assert os.path.exists(new_db)
     assert not os.path.exists(old_dir)
     assert not os.path.exists(db_path)
+
+
+def test_rename_repertoire_exdev_falls_back_immediately_without_sleep(mock_user_dir, monkeypatch):
+    """Cross-device os.rename errors (EXDEV) should immediately fall back to shutil.move without sleeping."""
+    import errno
+    import shutil
+    from unittest.mock import patch
+
+    monkeypatch.setattr("opening_fenix.core.utils.get_user_dir", lambda: mock_user_dir)
+    old_name = "ExdevOld"
+    new_name = "ExdevNew"
+
+    old_dir = os.path.join(mock_user_dir, "repertoires", old_name)
+    os.makedirs(old_dir, exist_ok=True)
+    initialize_repertoire_assets(old_dir)
+
+    db_path = os.path.join(old_dir, f"{old_name}.db")
+    db = DatabaseManager(db_path, base=Base)
+    db.close()
+
+    real_move = shutil.move
+
+    def fake_rename(src, dst):
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    service = RepertoireService()
+    with patch("os.rename", side_effect=fake_rename), \
+         patch("shutil.move", side_effect=real_move) as mock_move, \
+         patch("time.sleep") as mock_sleep, \
+         patch("opening_fenix.core.db.meta_utils.wait_without_blocking_ui") as mock_wait:
+        success, msg = service.rename_repertoire(old_name, new_name)
+
+    assert success is True, msg
+    assert mock_move.call_count == 2
+    assert not mock_sleep.called
+    assert not mock_wait.called
+    assert os.path.exists(os.path.join(mock_user_dir, "repertoires", new_name, f"{new_name}.db"))
+
+
+def test_rename_repertoire_recovers_from_transient_permission_error_without_sleep(mock_user_dir, monkeypatch):
+    """Transient PermissionError during rename should use non-blocking wait, never time.sleep."""
+    from unittest.mock import patch
+
+    monkeypatch.setattr("opening_fenix.core.utils.get_user_dir", lambda: mock_user_dir)
+    old_name = "TransientOld"
+    new_name = "TransientNew"
+
+    old_dir = os.path.join(mock_user_dir, "repertoires", old_name)
+    os.makedirs(old_dir, exist_ok=True)
+    initialize_repertoire_assets(old_dir)
+
+    db_path = os.path.join(old_dir, f"{old_name}.db")
+    db = DatabaseManager(db_path, base=Base)
+    db.close()
+
+    real_rename = os.rename
+    attempts = {"count": 0}
+
+    def flaky_rename(src, dst):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise PermissionError("Simulated transient lock")
+        return real_rename(src, dst)
+
+    service = RepertoireService()
+    with patch("os.rename", side_effect=flaky_rename), \
+         patch("time.sleep") as mock_sleep, \
+         patch("opening_fenix.core.db.meta_utils.wait_without_blocking_ui") as mock_wait:
+        success, msg = service.rename_repertoire(old_name, new_name)
+
+    assert success is True, msg
+    assert mock_wait.call_count == 1
+    assert not mock_sleep.called
+    assert os.path.exists(os.path.join(mock_user_dir, "repertoires", new_name, f"{new_name}.db"))

@@ -1175,6 +1175,29 @@ class TrainingManager:
             "box_due_counts": box_due_counts
         }
 
+    def _apply_due_catchup(
+        self,
+        repo_name: str,
+        stats_updated_at: Optional[datetime.datetime],
+        due_c: int,
+        dist: Dict[int, int],
+    ) -> Tuple[int, Dict[int, int]]:
+        """Adjust cached (due, dist) for moves that became due since stats_updated_at."""
+        if not stats_updated_at or not self.user_session:
+            return due_c, dist
+        now = datetime.datetime.now()
+        lookahead = now + datetime.timedelta(minutes=5)
+        newly_due = self.user_session.query(TrainingData).filter(
+            TrainingData.repertoire_name == repo_name,
+            TrainingData.next_due > stats_updated_at + datetime.timedelta(minutes=5),
+            TrainingData.next_due <= lookahead,
+        ).all()
+        for td in newly_due:
+            if td.box in dist and dist[td.box] > 0:
+                dist[td.box] -= 1
+                due_c += 1
+        return due_c, dist
+
     def get_stats_for_repertoire(self, repo_name: str) -> Tuple[int, int, Dict[int, int]]:
         """Fast path for checking persistent stats cache without full repertoire switch."""
         if not self.user_session: return 0, 0, {}
@@ -1194,23 +1217,9 @@ class TrainingManager:
                 
                 # CATCH-UP: If time has passed since the last full update, some "learned" moves
                 # might have become "due". We update our counts to reflect this.
-                if settings.stats_updated_at:
-                    now = datetime.datetime.now()
-                    lookahead = now + datetime.timedelta(minutes=5)
-                    
-                    # Find moves for this repertoire that are now due but weren't during the last check
-                    # We query the TrainingData table directly (available in user_session)
-                    newly_due = self.user_session.query(TrainingData).filter(
-                        TrainingData.repertoire_name == repo_name,
-                        TrainingData.next_due > settings.stats_updated_at + datetime.timedelta(minutes=5),
-                        TrainingData.next_due <= lookahead
-                    ).all()
-                    
-                    for td in newly_due:
-                        # Remove from learned distribution and add to due count
-                        if td.box in dist and dist[td.box] > 0:
-                            dist[td.box] -= 1
-                            due_c += 1
+                due_c, dist = self._apply_due_catchup(
+                    repo_name, settings.stats_updated_at, due_c, dist
+                )
                 
                 return new_c, due_c, dist
             except Exception as e:
@@ -1262,16 +1271,22 @@ class TrainingManager:
         if not variation_filter and use_cache:
             settings = self._get_repo_user_settings(repo_name)
             if settings and settings.last_dist_json and (allow_stale_cache or settings.stats_updated_at):
-                is_fresh = allow_stale_cache or (
+                is_recent = (
                     settings.stats_updated_at is not None
                     and (datetime.datetime.now() - settings.stats_updated_at).total_seconds() < 60
                 )
-                if is_fresh:
+                if is_recent or allow_stale_cache:
                     try:
                         dist = json.loads(settings.last_dist_json)
                         dist = {int(k): v for k, v in dist.items()}
-                        res = (settings.last_new_count, settings.last_due_count, dist)
-                        if settings.stats_updated_at is not None and (datetime.datetime.now() - settings.stats_updated_at).total_seconds() < 60:
+                        new_c = settings.last_new_count
+                        due_c = settings.last_due_count
+                        if not is_recent and settings.stats_updated_at is not None:
+                            due_c, dist = self._apply_due_catchup(
+                                repo_name, settings.stats_updated_at, due_c, dist
+                            )
+                        res = (new_c, due_c, dist)
+                        if is_recent:
                             self._last_stats_cache = (mem_cache_key, (*res, settings.stats_updated_at))
                         return res
                     except Exception:

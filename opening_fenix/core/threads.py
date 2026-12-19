@@ -262,7 +262,7 @@ class RepertoireStatsWorker(QThread):
             for item in self.repo_data_list:
                 if self._is_stopped or self.isInterruptionRequested():
                     break
-                self.msleep(15)  # Yield GIL between repertoire stats queries
+                time.sleep(0)  # Yield GIL between repertoire stats queries without 15.6ms Windows timer sleep
                 try:
                     service.set_active_repertoire(item['name'])
                     info = service.get_repertoire_info()

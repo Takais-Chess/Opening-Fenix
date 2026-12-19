@@ -448,7 +448,7 @@ class UnifiedSettingsDialog(
 
     def sync_creator_tab_checkboxes(self):
         """Synchronizes tab checkboxes with the live creator_active_tabs config without triggering save signals."""
-        if not self._is_page_built(getattr(self, 'page_appearance', None)) or 'chk_details' not in self.__dict__:
+        if not self._is_page_built(getattr(self, 'page_cr_workspace', None)) or 'chk_details' not in self.__dict__:
             return
         active_tabs = self.get_config().get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
         for chk, key in [(self.chk_details, "DETAILS"), (self.chk_analysis, "ANALYSIS"), 
@@ -459,14 +459,28 @@ class UnifiedSettingsDialog(
             chk.blockSignals(False)
 
     def sync_appearance_controls(self):
-        """Synchronizes theme, highlight color, volume, etc. with live settings."""
-        if not self._is_page_built(getattr(self, 'page_appearance', None)):
-            return
-        if 'chk_spellcheck' in self.__dict__:
+        """Synchronizes theme, highlight color, volume, spellcheck, etc. with live settings."""
+        if self._is_page_built(getattr(self, 'page_cr_workspace', None)) and 'chk_spellcheck' in self.__dict__:
             from opening_fenix.core.spellcheck_service import get_spellcheck_service
             self.chk_spellcheck.blockSignals(True)
             self.chk_spellcheck.setChecked(get_spellcheck_service().is_enabled())
             self.chk_spellcheck.blockSignals(False)
+
+        if self._is_page_built(getattr(self, 'page_general', None)):
+            if 'spin_anim' in self.__dict__:
+                self.spin_anim.blockSignals(True)
+                self.spin_anim.setValue(int(self.get_setting("anim_speed", 300)))
+                self.spin_anim.blockSignals(False)
+            if 'volume_slider' in self.__dict__:
+                vol = int(self.get_setting("master_volume", 100))
+                self.volume_slider.blockSignals(True)
+                self.volume_slider.setValue(vol)
+                self.volume_slider.blockSignals(False)
+                if 'lbl_volume' in self.__dict__:
+                    self.lbl_volume.setText(f"{vol}%")
+
+        if not self._is_page_built(getattr(self, 'page_appearance', None)):
+            return
 
         if 'combo_theme' in self.__dict__:
             current_theme = self.get_setting("theme", "Braun (Klassisch)")
@@ -654,6 +668,9 @@ class UnifiedSettingsDialog(
                 self.combo_highlight.setCurrentIndex(idx_hl)
                 self.combo_highlight.blockSignals(False)
 
+        if hasattr(self, '_sync_custom_board_and_piece_controls'):
+            self._sync_custom_board_and_piece_controls()
+
     @property
     def selected_repo(self):
         return self.selected_trainer_repo
@@ -721,7 +738,9 @@ class UnifiedSettingsDialog(
             if idx >= 0:
                 self.combo_theme.setCurrentIndex(idx)
         self.set_setting("theme", theme_name)
-        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_theme'):
+        if hasattr(self, '_apply_board_optics_live'):
+            self._apply_board_optics_live()
+        elif self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_theme'):
             self.main_window.board_widget.set_theme(theme_name)
 
     def change_highlight_color(self, color_name):
@@ -735,7 +754,9 @@ class UnifiedSettingsDialog(
             if idx >= 0:
                 self.combo_highlight.setCurrentIndex(idx)
         self.set_setting("highlight_color", color_name)
-        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_highlight_color'):
+        if hasattr(self, '_apply_board_optics_live'):
+            self._apply_board_optics_live()
+        elif self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_highlight_color'):
             self.main_window.board_widget.set_highlight_color(color_name)
 
     def change_volume(self, val):
@@ -1175,10 +1196,13 @@ class UnifiedSettingsDialog(
         if page_widget is None:
             return ""
         static_keywords = {
+            getattr(self, "page_general", None): (
+                "general allgemein language sprache ui notation animation speed tempo "
+                "audio volume lautstärke sound ton"
+            ),
             getattr(self, "page_appearance", None): (
-                "theme brett board farbe color highlight legal moves arrow pfeil lösungspfeil "
-                "solution arrow drawing zeichnungen shortcut tastenkürzel audio volume lautstärke "
-                "sound ton language sprache ui creator tabs tab visibility spellcheck rechtschreibung"
+                "theme brett board farbe color highlight piece figur legal moves arrow pfeil lösungspfeil "
+                "solution arrow drawing zeichnungen shortcut tastenkürzel"
             ),
             getattr(self, "page_engine", None): (
                 "stockfish engine uci hash ram threads kerne cores lichess api token "
@@ -1231,6 +1255,11 @@ class UnifiedSettingsDialog(
             ),
             getattr(self, "page_cr_maintenance", None): (
                 "maintenance wartung batch lichess engine cleanup stats"
+            ),
+            getattr(self, "page_cr_workspace", None): (
+                "creator workspace arbeitsbereich tabs tab visibility sichtbarkeit details "
+                "analysis analyse transpositions holes lücken kontrolle editor comment kommentar "
+                "spellcheck rechtschreibung"
             ),
         }
         parts = [static_keywords.get(page_widget, "")]
@@ -1493,6 +1522,7 @@ class UnifiedSettingsDialog(
         self.sidebar_tree.setUpdatesEnabled(False)
 
         # Instantiate lightweight page shells; contents are built lazily on first visit or attribute access
+        self.page_general = QWidget()
         self.page_appearance = QWidget()
         self.page_engine = QWidget()
         self.page_storage = QWidget()
@@ -1508,8 +1538,10 @@ class UnifiedSettingsDialog(
         self.page_cr_tools = QWidget()
         self.page_cr_diag = QWidget()
         self.page_cr_maintenance = QWidget()
+        self.page_cr_workspace = QWidget()
 
         self._page_builders = {
+            self.page_general: "init_page_general_app",
             self.page_appearance: "init_page_appearance",
             self.page_engine: "init_page_engine_apis",
             self.page_storage: "init_page_storage",
@@ -1525,6 +1557,7 @@ class UnifiedSettingsDialog(
             self.page_cr_tools: "init_page_creator_tools",
             self.page_cr_diag: "init_page_creator_diagnostics",
             self.page_cr_maintenance: "init_page_creator_maintenance",
+            self.page_cr_workspace: "init_page_creator_workspace",
         }
 
         # Pre-register primary pages to self.pages so legacy indices 0..N match expectations
@@ -1552,7 +1585,8 @@ class UnifiedSettingsDialog(
 
         # 1. GLOBAL SETTINGS
         self.sec_global = self.add_section_header(tr_ui("settings.sec_global", "🌐 GLOBALE EINSTELLUNGEN"))
-        self.add_nav_item(self.sec_global, tr_ui("settings.nav_appearance", "🎨 Darstellung & Audio"), self.page_appearance)
+        self.add_nav_item(self.sec_global, tr_ui("settings.nav_general_audio", "⚙️ Allgemein & Audio"), self.page_general)
+        self.add_nav_item(self.sec_global, tr_ui("settings.nav_appearance", "🎨 Brett & Darstellung"), self.page_appearance)
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_engine_apis", "🤖 Schach-Engine, Lichess APIs & Fairplay"), self.page_engine)
         self.item_storage = self.add_nav_item(self.sec_global, tr_ui("settings.nav_storage", "💾 Speicherort & Daten"), self.page_storage)
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_updates", "🔄 Software-Updates"), self.page_updates)
@@ -1576,6 +1610,7 @@ class UnifiedSettingsDialog(
         self.add_nav_item(self.sec_creator, tr_ui("settings.nav_creator_backups", "⏮️ Backups & Wiederherstellung"), self.page_cr_backups, is_creator=True)
         self.add_nav_item(self.sec_creator, tr_ui("settings.nav_creator_tools", "🔧 Verschiedene Werkzeuge"), self.page_cr_tools, is_creator=True)
         self.add_nav_item(self.sec_creator, tr_ui("settings.nav_creator_diag", "🔍 Datenbank-Diagnose"), self.page_cr_diag, is_creator=True)
+        self.item_creator_workspace = self.add_nav_item(self.sec_creator, tr_ui("settings.nav_creator_workspace", "🧱 Arbeitsbereich & Editor"), self.page_cr_workspace, is_creator=True)
         self.pages.setUpdatesEnabled(True)
         self.sidebar_tree.setUpdatesEnabled(True)
         self._fit_sidebar_width()
@@ -1638,7 +1673,8 @@ class UnifiedSettingsDialog(
             self.pages.setCurrentIndex(idx)
             is_creator = item.data(0, Qt.ItemDataRole.UserRole + 1)
             is_maintenance = (idx == self.pages.indexOf(self.page_cr_maintenance))
-            self.creator_header_bar.setVisible(bool(is_creator) and not is_maintenance)
+            is_cr_workspace = (idx == self.pages.indexOf(self.page_cr_workspace))
+            self.creator_header_bar.setVisible(bool(is_creator) and not is_maintenance and not is_cr_workspace)
 
             if is_maintenance:
                 if hasattr(self, 'chk_m_transpos'):
@@ -1646,7 +1682,7 @@ class UnifiedSettingsDialog(
                 if not self.maintenance_loaded:
                     self.maintenance_loaded = True
                     self.refresh_maintenance_table(start_stats_worker=True)
-            elif is_creator and not is_maintenance:
+            elif is_creator and not is_maintenance and not is_cr_workspace:
                 backend = self.ensure_backend_for_active_repo()
                 active_name = getattr(backend, 'active_repo_name', None) if backend else None
                 if getattr(self, '_creator_info_dirty', True) or getattr(self, '_loaded_creator_repo', None) != active_name:

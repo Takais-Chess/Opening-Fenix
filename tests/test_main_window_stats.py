@@ -99,4 +99,79 @@ def test_repertoire_tabs_sorting_order(main_window, qapp):
         # 4. Repo_D (0 due, 800 Elo)
         # 5. Repo_E (0 due, 800 Elo)
         assert main_window.sorted_repo_names == ["Repo_A", "Repo_B", "Repo_C", "Repo_D", "Repo_E"]
+        assert all(donut.show_due_dot for donut in main_window.repo_mini_donuts.values())
+
+
+def test_pie_chart_due_dot_rendering(qapp):
+    """Mini-donut shows an amber center dot iff show_due_dot=True and due > 0."""
+    from PyQt6.QtGui import QColor
+    from opening_fenix.gui.widgets.charts import PieChartWidget, _COL_DUE
+
+    def render_center_color(widget: PieChartWidget) -> QColor:
+        widget.grab()
+        assert widget._cached_pixmap is not None
+        img = widget._cached_pixmap.toImage()
+        return img.pixelColor(img.width() // 2, img.height() // 2)
+
+    mini = PieChartWidget(show_text=False, show_due_dot=True)
+    mini.setFixedSize(24, 24)
+
+    # Even with tiny due ratio (2 due vs 500 learned), center dot is visible in due color
+    mini.update_stats(0, 2, {1: 500})
+    assert render_center_color(mini) == _COL_DUE
+
+    # When due drops to 0, center dot disappears (transparent center)
+    mini.update_stats(0, 0, {1: 500})
+    assert render_center_color(mini).alpha() == 0
+
+    # Without show_due_dot, center remains transparent even when due > 0
+    plain = PieChartWidget(show_text=False, show_due_dot=False)
+    plain.setFixedSize(24, 24)
+    plain.update_stats(0, 2, {1: 500})
+    assert render_center_color(plain).alpha() == 0
+
+
+def test_stats_update_timer_has_parent(main_window):
+    """stats_update_timer is parented to MainWindow for clean lifecycle teardown."""
+    assert main_window.stats_update_timer.parent() is main_window
+
+
+def test_get_stats_allow_stale_cache_applies_due_catchup(main_window, sample_repertoire):
+    """get_stats(allow_stale_cache=True) applies due catch-up so startup stats don't flicker."""
+    import datetime
+    from opening_fenix.core.db.models import TrainingData, UserRepertoireSettings
+
+    tm = main_window.training_manager
+    # Ensure persistent settings row exists and is committed
+    tm.get_stats(variation_filter=None, use_cache=False, auto_commit=True)
+    tm._last_stats_cache = None
+
+    yesterday = datetime.datetime.now() - datetime.timedelta(days=1)
+    settings = (
+        tm.user_session.query(UserRepertoireSettings)
+        .filter_by(repertoire_name=sample_repertoire)
+        .first()
+    )
+    assert settings is not None
+    settings.last_new_count = 0
+    settings.last_due_count = 0
+    settings.last_dist_json = json.dumps({"2": 5})
+    settings.stats_updated_at = yesterday
+
+    td = TrainingData(
+        repertoire_name=sample_repertoire,
+        fen="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        move_uci="e2e4",
+        box=2,
+        next_due=datetime.datetime.now() - datetime.timedelta(minutes=10),
+    )
+    tm.user_session.add(td)
+    tm.user_session.commit()
+
+    new_c, due_c, dist = tm.get_stats(variation_filter=None, use_cache=True, allow_stale_cache=True)
+    assert new_c == 0
+    assert due_c == 1
+    assert dist[2] == 4
+
+
 

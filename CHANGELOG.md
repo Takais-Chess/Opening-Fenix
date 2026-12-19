@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.11] - 2026-12-19
+
+### Added & Improved
+- **Custom Board Themes & Chess Piece Sets**: Added `piece_set_manager.py` and bundled multiple chess piece sets (`cburnett`, `chessnut`, `fantasy`, `mpchess`, `spatial`) with live board/piece previews and customizable board colors in Settings (`page_appearance.py`, `board_previews.py`, `board_widget.py`).
+- **Due-Move Indicator Dot on Repertoire Tabs**: Added a centered amber dot inside each repertoire tab's mini-donut (`charts.py`, `main_window.py`) whenever a course has due moves, making even 1–3 due moves in large repertoires immediately visible at a glance.
+- **Variation Tree Popover & Repertoire Management**: Enhanced `VariationTreePopover` layout/interactions and improved repertoire metadata, maintenance, deletion, and rename handling across profiles and Cloud Sync.
+
+### Fixed
+- **Startup CloudSync Guard & Exit Handling**: Prevented `main.py` from running a shutdown CloudSync push when the user aborts startup on an active-other-device warning, preserved non-zero exit codes on startup crashes, and used `is_free_training_profile` for auto-login checks.
+- **Startup Stale-Cache Flicker & Initialization Ordering**: Applied due-move catch-up to `TrainingManager.get_stats(allow_stale_cache=True)` so the first repertoire tab and main chart no longer flicker with stale counts at startup, moved `MainWindow` title localization after profile language loading, parented `stats_update_timer`, applied the stylesheet before `init_ui()`, and ensured profile DB pools are disposed on profile switch.
+
 ## [1.4.10] - 2026-12-17
 
 ### Added & Improved

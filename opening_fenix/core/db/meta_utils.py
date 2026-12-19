@@ -27,6 +27,32 @@ def set_meta(session: Session, key: str, value: Any) -> None:
     else:
         session.add(Metadata(key=key, value=str(value)))
 
+def wait_without_blocking_ui(seconds: float) -> None:
+    """
+    Waits for `seconds` without freezing the Qt GUI main thread.
+
+    On the Qt main thread, flushes pending DeferredDelete events and runs a
+    short QEventLoop with ExcludeUserInputEvents so repaints/timers stay alive.
+    On background threads or headless runs, waits via threading.Event.
+    """
+    if seconds <= 0:
+        return
+    try:
+        from PyQt6.QtCore import QCoreApplication, QEvent, QEventLoop, QThread, QTimer
+        app = QCoreApplication.instance()
+        if app is not None and QThread.currentThread() == app.thread():
+            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+            ms = max(1, int(round(seconds * 1000)))
+            loop = QEventLoop()
+            QTimer.singleShot(ms, loop.quit)
+            loop.exec(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            return
+    except Exception:
+        pass
+    import threading
+    threading.Event().wait(seconds)
+
+
 def delete_repertoire_db(repo_name: str) -> Tuple[bool, str]:
     """
     Deletes the directory and database file for a given repertoire.
@@ -70,14 +96,14 @@ def delete_repertoire_db(repo_name: str) -> Tuple[bool, str]:
             except Exception:
                 pass
 
-        import time
         import gc
         import stat
         last_err = None
+        max_attempts = 6
 
         for repo_dir in dirs_to_delete:
             deleted = False
-            for attempt in range(10):
+            for attempt in range(max_attempts):
                 try:
                     if os.path.exists(repo_dir):
                         # Ensure all files and subdirectories are writable
@@ -98,9 +124,10 @@ def delete_repertoire_db(repo_name: str) -> Tuple[bool, str]:
                         break
                 except Exception as e:
                     last_err = e
-                    release_repertoire_locks(repo_name, checkpoint_wal=False)
-                    gc.collect()
-                    time.sleep(0.25 * (attempt + 1))
+                    if attempt < max_attempts - 1:
+                        release_repertoire_locks(repo_name, checkpoint_wal=False)
+                        gc.collect()
+                        wait_without_blocking_ui(min(0.05 * (2 ** attempt), 0.25))
 
             if not deleted and os.path.exists(repo_dir):
                 logger.error(f"delete_repertoire_db failed for '{repo_name}': {last_err}")

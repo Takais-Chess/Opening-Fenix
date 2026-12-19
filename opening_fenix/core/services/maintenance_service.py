@@ -144,7 +144,7 @@ class MaintenanceOrchestrator:
                 if self.repo_status_cb:
                     self.repo_status_cb(name, "engine", 100, "Fertig" if success else "Fehlgeschlagen")
                 self._mark_task_finished(name, "engine")
-                time.sleep(0.01)
+                time.sleep(0)
 
             # 2. 2-Move Transposition Scan
             if self.tasks.get('transpositions') and not self._is_aborted:
@@ -200,9 +200,9 @@ class MaintenanceOrchestrator:
                 if self.repo_status_cb:
                     self.repo_status_cb(name, "transpositions", 100, "Fertig" if transpos_success else "Fehler")
                 self._mark_task_finished(name, "transpositions")
-                time.sleep(0.01)
+                time.sleep(0)
 
-            time.sleep(0.01)
+            time.sleep(0)
 
     def _data_worker(self):
         for cfg in self.repo_configs:
@@ -229,7 +229,7 @@ class MaintenanceOrchestrator:
                 if self.repo_status_cb:
                     self.repo_status_cb(name, "cleanup", 100, "Fertig" if success else "Fehler")
                 self._mark_task_finished(name, "cleanup")
-                time.sleep(0.01)  # Yield GIL between stages
+                time.sleep(0)  # Yield GIL between stages
 
             # 2. Lichess Import
             if self.tasks.get('lichess') and not self._is_aborted:
@@ -300,14 +300,14 @@ class MaintenanceOrchestrator:
                 if self.repo_status_cb:
                     self.repo_status_cb(name, "lichess", 100, "Fertig" if overall_success else "Fehlgeschlagen")
                 self._mark_task_finished(name, "lichess")
-                time.sleep(0.01)  # Yield GIL between stages
+                time.sleep(0)  # Yield GIL between stages
 
             # Pipelining: As soon as Lichess/cleanup finishes for this course, queue it for Stats!
             # The next course can immediately start downloading Lichess in parallel with this course calculating stats.
             if self.tasks.get('stats') and not self._is_aborted:
                 self.stats_queue.put(cfg)
 
-            time.sleep(0.01)  # Yield GIL between repertoires
+            time.sleep(0)  # Yield GIL between repertoires
 
         # Signal completion to _stats_worker
         if self.tasks.get('stats'):
@@ -372,7 +372,7 @@ class MaintenanceOrchestrator:
                     self.repo_status_cb(name, "stats", 100, "Fehler")
             self._mark_task_finished(name, "stats")
             self.stats_queue.task_done()
-            time.sleep(0.01)
+            time.sleep(0)
 
     def run(self):
         if self.check_cancel and self.check_cancel():

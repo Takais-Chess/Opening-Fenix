@@ -168,8 +168,6 @@ class MainWindow(QMainWindow):
     def __init__(self, profile_name):
         super().__init__()
         self.profile_name = profile_name
-        display_profile_name = tr_ui("login.free_training", "Freies Training") if is_free_training_profile(profile_name) else profile_name
-        self.setWindowTitle(tr_ui("main_window.window_title", "Opening Fenix v{version} - {profile}", version=APP_VERSION, profile=display_profile_name))
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         
         set_consistent_icon(self)
@@ -181,7 +179,7 @@ class MainWindow(QMainWindow):
         self.repertoire_manager = RepertoireManager(profile_name=profile_name)
         self.training_manager = TrainingManager(profile_name=profile_name, repertoire_manager=self.repertoire_manager)
         
-        # Load profile-specific or global language setting before initializing UI
+        # Load profile-specific or global language setting before initializing UI & window title
         from opening_fenix.core.translation import translator
         profile_lang = self.training_manager.get_setting("ui_language") or getattr(translator, "current_lang", None)
         if not profile_lang:
@@ -194,6 +192,9 @@ class MainWindow(QMainWindow):
                 pass
         profile_lang = profile_lang or "de"
         translator.load_language(profile_lang)
+
+        display_profile_name = tr_ui("login.free_training", "Freies Training") if is_free_training_profile(profile_name) else profile_name
+        self.setWindowTitle(tr_ui("main_window.window_title", "Opening Fenix v{version} - {profile}", version=APP_VERSION, profile=display_profile_name))
         
         self.current_move_obj = None
         self._preloaded_challenge = None
@@ -231,11 +232,12 @@ class MainWindow(QMainWindow):
         self._auto_size_board = True
         
         # Debounce timer for updating the large stats pie chart
-        self.stats_update_timer = QTimer()
+        self.stats_update_timer = QTimer(self)
         self.stats_update_timer.setSingleShot(True)
         self.stats_update_timer.timeout.connect(self._on_stats_timer_timeout)
         self._pending_stats_task = None
 
+        self.setStyleSheet(get_main_window_style())
         self.init_ui()
         self._arrow_key_filter = WindowArrowKeyFilter(
             self, self._handle_arrow_key, watch_window=True
@@ -254,7 +256,6 @@ class MainWindow(QMainWindow):
             self.change_repertoire(None, refresh_buttons=False)
         
         self.set_button_state('start')
-        self.setStyleSheet(get_main_window_style())
 
         # Trigger background update check 2 seconds after startup
         QTimer.singleShot(2000, self.check_for_updates)
@@ -1086,7 +1087,7 @@ class MainWindow(QMainWindow):
             layout = QHBoxLayout(container)
             layout.setContentsMargins(0, 0, 0, 0); layout.setSpacing(5)
 
-            mini_donut = PieChartWidget(parent=container, show_text=False)
+            mini_donut = PieChartWidget(parent=container, show_text=False, show_due_dot=True)
             mini_donut.setFixedSize(scale(24), scale(24))
             mini_donut.update_stats(new, due, dist)
             self.repo_mini_donuts[repo_name] = mini_donut
@@ -2215,16 +2216,34 @@ class MainWindow(QMainWindow):
         self.btn_auto_continue.setChecked(not self.training_manager.get_setting("stop_at_variation_end"))
 
     def apply_theme(self):
-        t_name = self.training_manager.get_setting("theme") or get_config_dict().get("theme") or "Braun (Klassisch)"
-        self.board_widget.set_theme(t_name)
-        hl_color = self.training_manager.get_setting("highlight_color") or get_config_dict().get("highlight_color") or "Gelb (Standard)"
-        self.board_widget.set_highlight_color(hl_color)
+        cfg = get_config_dict()
+        t_name = self.training_manager.get_setting("theme") or cfg.get("theme") or "Braun (Klassisch)"
+        c_light = self.training_manager.get_setting("custom_board_light") or cfg.get("custom_board_light")
+        c_dark = self.training_manager.get_setting("custom_board_dark") or cfg.get("custom_board_dark")
+        c_themes = self.training_manager.get_setting("custom_board_themes")
+        if not isinstance(c_themes, dict):
+            c_themes = cfg.get("custom_board_themes")
+        self.board_widget.set_theme(t_name, custom_light=c_light, custom_dark=c_dark, custom_themes=c_themes)
+
+        hl_color = self.training_manager.get_setting("highlight_color") or cfg.get("highlight_color") or "Gelb (Standard)"
+        c_hl_hex = self.training_manager.get_setting("custom_highlight_color") or cfg.get("custom_highlight_color")
+        c_hl_op = self.training_manager.get_setting("custom_highlight_opacity")
+        if c_hl_op is None:
+            c_hl_op = cfg.get("custom_highlight_opacity")
+        self.board_widget.set_highlight_color(hl_color, custom_hex=c_hl_hex, custom_opacity_pct=c_hl_op)
+
+        p_set = self.training_manager.get_setting("piece_set") or cfg.get("piece_set") or "merida"
+        p_scale = self.training_manager.get_setting("piece_scale")
+        if p_scale is None:
+            p_scale = cfg.get("piece_scale", 100)
+        if hasattr(self.board_widget, "set_piece_set"):
+            self.board_widget.set_piece_set(p_set, piece_scale=p_scale)
+
         show_legal = self.training_manager.get_setting("show_legal_moves")
         if show_legal is None:
-            show_legal = get_config_dict().get("show_legal_moves", True)
+            show_legal = cfg.get("show_legal_moves", True)
         self.board_widget.set_show_legal_moves(bool(show_legal))
 
-        cfg = get_config_dict()
         sol_color = self.training_manager.get_setting("solution_arrow_color")
         if not sol_color:
             sol_color = cfg.get("solution_arrow_color", "#81CDFF")

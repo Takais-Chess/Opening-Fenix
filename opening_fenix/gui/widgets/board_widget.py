@@ -1,4 +1,3 @@
-import os
 import sys
 import math
 import time
@@ -21,10 +20,14 @@ def _set_winmm_timer_period(enable: bool) -> None:
 from PyQt6.QtWidgets import QWidget, QSizePolicy
 from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent
 from PyQt6.QtCore import Qt, QEvent, QRect, QRectF, pyqtSignal, QPoint, QTimer, QPointF, QVariantAnimation, QEasingCurve
-from PyQt6.QtSvg import QSvgRenderer
-from opening_fenix.core.data_tools import get_base_path
 from opening_fenix.core.logger import logger
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.piece_set_manager import (
+    DEFAULT_PIECE_SET,
+    load_piece_set_assets,
+    bake_piece_pixmaps,
+    clamp_piece_scale,
+)
 
 # Fast O(1) lookup table for piece pixmap keys (avoids string allocations in 144Hz animation paint loop)
 PIECE_KEY_MAP = {}
@@ -57,13 +60,23 @@ def normalize_text_encoding(text: str) -> str:
     return text
 
 
+CUSTOM_THEME_KEY = "Benutzerdefiniert"
+CUSTOM_HIGHLIGHT_KEY = "Benutzerdefiniert"
+
 THEMES = {
     "Dunkel (Modern)": (QColor("#71717a"), QColor("#3f3f46")),
     "Grün": (QColor(240, 217, 181), QColor(118, 150, 86)),
     "Braun (Klassisch)": (QColor(240, 217, 181), QColor(181, 136, 99)),
     "Blau (Turnier)": (QColor(232, 235, 239), QColor(125, 135, 150)),
     "Grau (Neutral)": (QColor(240, 240, 240), QColor(160, 160, 160)),
-    "Icy Sea": (QColor(211, 220, 227), QColor(108, 166, 192))
+    "Icy Sea": (QColor(211, 220, 227), QColor(108, 166, 192)),
+    "Walnuss (Holz)": (QColor("#EAD7C0"), QColor("#8B5A2B")),
+    "Smaragd": (QColor("#ECFDF5"), QColor("#059669")),
+    "Koralle": (QColor("#FFE4E1"), QColor("#CD5C5C")),
+    "Amethyst": (QColor("#F3E8FF"), QColor("#7E22CE")),
+    "Schiefer": (QColor("#CBD5E1"), QColor("#475569")),
+    "Mitternacht": (QColor("#94A3B8"), QColor("#1E293B")),
+    CUSTOM_THEME_KEY: (QColor("#F0D9B5"), QColor("#B58863")),
 }
 
 THEME_FALLBACKS = {
@@ -74,6 +87,15 @@ THEME_FALLBACKS = {
     "Brown (Classic)": "Braun (Klassisch)",
     "Blue (Tournament)": "Blau (Turnier)",
     "Grey (Neutral)": "Grau (Neutral)",
+    "Walnut (Wood)": "Walnuss (Holz)",
+    "Emerald": "Smaragd",
+    "Coral": "Koralle",
+    "Amethyst": "Amethyst",
+    "Slate": "Schiefer",
+    "Midnight": "Mitternacht",
+    "Custom": CUSTOM_THEME_KEY,
+    "Custom...": CUSTOM_THEME_KEY,
+    "Benutzerdefiniert…": CUSTOM_THEME_KEY,
     "GrÃ¼n": "Grün",
     "Gr\u00c3\u0192\u00c2\u00bcn": "Grün",
     "Gr\u00c3\u00bcn": "Grün",
@@ -88,6 +110,7 @@ HIGHLIGHT_COLORS = {
     "Rot": QColor(239, 68, 68, 110),
     "Lila": QColor(168, 85, 247, 110),
     "Türkis": QColor(6, 182, 212, 110),
+    CUSTOM_HIGHLIGHT_KEY: QColor(255, 255, 0, 100),
 }
 
 HIGHLIGHT_COLOR_FALLBACKS = {
@@ -104,6 +127,9 @@ HIGHLIGHT_COLOR_FALLBACKS = {
     "Purple": "Lila",
     "Turquoise": "Türkis",
     "Cyan": "Türkis",
+    "Custom": CUSTOM_HIGHLIGHT_KEY,
+    "Custom...": CUSTOM_HIGHLIGHT_KEY,
+    "Benutzerdefiniert…": CUSTOM_HIGHLIGHT_KEY,
     "GrÃ¼n": "Grün",
     "Gr\u00c3\u0192\u00c2\u00bcn": "Grün",
     "Gr\u00c3\u00bcn": "Grün",
@@ -111,6 +137,73 @@ HIGHLIGHT_COLOR_FALLBACKS = {
     "T\u00c3\u0192\u00c2\u00bcrkis": "Türkis",
     "T\u00c3\u00bcrkis": "Türkis",
 }
+
+
+def resolve_board_theme_colors(
+    theme_name,
+    custom_light=None,
+    custom_dark=None,
+    custom_themes=None,
+):
+    """Resolves (light_qcolor, dark_qcolor) for built-in, custom, or user-saved board themes."""
+    resolved = normalize_text_encoding(theme_name) if isinstance(theme_name, str) else theme_name
+    if resolved in THEME_FALLBACKS:
+        resolved = THEME_FALLBACKS[resolved]
+
+    if resolved == CUSTOM_THEME_KEY:
+        default_l, default_d = THEMES[CUSTOM_THEME_KEY]
+        lc = QColor(str(custom_light)) if custom_light else QColor(default_l)
+        dc = QColor(str(custom_dark)) if custom_dark else QColor(default_d)
+        return (lc if lc.isValid() else QColor(default_l), dc if dc.isValid() else QColor(default_d))
+
+    if isinstance(resolved, str) and resolved.startswith("user:"):
+        preset_name = resolved[5:]
+        if isinstance(custom_themes, dict) and preset_name in custom_themes:
+            entry = custom_themes.get(preset_name)
+            if isinstance(entry, dict):
+                lc = QColor(str(entry.get("light", "")))
+                dc = QColor(str(entry.get("dark", "")))
+                if lc.isValid() and dc.isValid():
+                    return lc, dc
+            elif isinstance(entry, (tuple, list)) and len(entry) >= 2:
+                lc = QColor(str(entry[0]))
+                dc = QColor(str(entry[1]))
+                if lc.isValid() and dc.isValid():
+                    return lc, dc
+        return QColor(THEMES["Braun (Klassisch)"][0]), QColor(THEMES["Braun (Klassisch)"][1])
+
+    if resolved in THEMES:
+        return QColor(THEMES[resolved][0]), QColor(THEMES[resolved][1])
+
+    return QColor(THEMES["Braun (Klassisch)"][0]), QColor(THEMES["Braun (Klassisch)"][1])
+
+
+def resolve_highlight_qcolor(
+    color_name_or_color,
+    custom_hex=None,
+    custom_opacity_pct=None,
+) -> QColor:
+    """Resolves a move-highlight QColor from preset key, fallback, QColor, or custom hex + opacity."""
+    if isinstance(color_name_or_color, QColor):
+        return color_name_or_color
+    name = normalize_text_encoding(color_name_or_color) if isinstance(color_name_or_color, str) else color_name_or_color
+    if name in HIGHLIGHT_COLOR_FALLBACKS:
+        name = HIGHLIGHT_COLOR_FALLBACKS[name]
+    if name == CUSTOM_HIGHLIGHT_KEY:
+        if custom_hex is None and custom_opacity_pct is None:
+            return QColor(HIGHLIGHT_COLORS[CUSTOM_HIGHLIGHT_KEY])
+        base = QColor(str(custom_hex)) if custom_hex else QColor("#FFFF00")
+        if not base.isValid():
+            base = QColor("#FFFF00")
+        op = 39 if custom_opacity_pct is None else max(10, min(95, int(custom_opacity_pct)))
+        return QColor(base.red(), base.green(), base.blue(), int(round(255 * op / 100.0)))
+    if name in HIGHLIGHT_COLORS:
+        return QColor(HIGHLIGHT_COLORS[name])
+    if isinstance(name, str) and name.startswith("#"):
+        c = QColor(name)
+        if c.isValid():
+            return c
+    return QColor(HIGHLIGHT_COLORS["Gelb (Standard)"])
 
 # ChessBase standard arrow and highlight colors (Modern Opening Fenix palette)
 USER_ARROW_COLORS = {
@@ -698,7 +791,15 @@ class ChessBoardWidget(QWidget):
         self.padding = scale(26) # Space for notation labels
         self.pieces = {}
 
-        self.piece_pixmaps = {} 
+        self.piece_set = DEFAULT_PIECE_SET
+        self.piece_scale = 100
+        self.theme_name = "Braun (Klassisch)"
+        self.custom_board_light = None
+        self.custom_board_dark = None
+        self.custom_board_themes = {}
+        self.custom_highlight_color = None
+        self.custom_highlight_opacity = None
+        self.piece_pixmaps = {}
         self._last_scaled_size = 0
         self.load_pieces()
         self.light_color, self.dark_color = THEMES["Braun (Klassisch)"]
@@ -877,15 +978,22 @@ class ChessBoardWidget(QWidget):
         y_offset = float((h - side) / 2.0)
         return side, square_size, x_offset, y_offset
 
-    def set_theme(self, theme_name):
+    def set_theme(self, theme_name, custom_light=None, custom_dark=None, custom_themes=None):
         if isinstance(theme_name, str):
             theme_name = normalize_text_encoding(theme_name)
-        if theme_name in THEMES:
-            self.light_color, self.dark_color = THEMES[theme_name]
-        elif theme_name in THEME_FALLBACKS:
-            self.light_color, self.dark_color = THEMES[THEME_FALLBACKS[theme_name]]
-        else:
-            self.light_color, self.dark_color = THEMES["Braun (Klassisch)"]
+        self.theme_name = theme_name
+        if custom_light is not None:
+            self.custom_board_light = custom_light
+        if custom_dark is not None:
+            self.custom_board_dark = custom_dark
+        if isinstance(custom_themes, dict):
+            self.custom_board_themes = dict(custom_themes)
+        self.light_color, self.dark_color = resolve_board_theme_colors(
+            theme_name,
+            custom_light=self.custom_board_light,
+            custom_dark=self.custom_board_dark,
+            custom_themes=self.custom_board_themes,
+        )
         self._light_brush = QBrush(self.light_color)
         self._dark_brush = QBrush(self.dark_color)
         self._squares_pixmap = None
@@ -894,20 +1002,16 @@ class ChessBoardWidget(QWidget):
         self._needs_full_board_paint = True
         self.update()
 
-    def set_highlight_color(self, color_name_or_color):
-        if isinstance(color_name_or_color, QColor):
-            self.highlight_color = color_name_or_color
-        else:
-            if isinstance(color_name_or_color, str):
-                color_name_or_color = normalize_text_encoding(color_name_or_color)
-            if color_name_or_color in HIGHLIGHT_COLORS:
-                self.highlight_color = HIGHLIGHT_COLORS[color_name_or_color]
-            elif color_name_or_color in HIGHLIGHT_COLOR_FALLBACKS:
-                self.highlight_color = HIGHLIGHT_COLORS[HIGHLIGHT_COLOR_FALLBACKS[color_name_or_color]]
-            elif isinstance(color_name_or_color, str) and color_name_or_color.startswith("#"):
-                self.highlight_color = QColor(color_name_or_color)
-            else:
-                self.highlight_color = HIGHLIGHT_COLORS["Gelb (Standard)"]
+    def set_highlight_color(self, color_name_or_color, custom_hex=None, custom_opacity_pct=None):
+        if custom_hex is not None:
+            self.custom_highlight_color = custom_hex
+        if custom_opacity_pct is not None:
+            self.custom_highlight_opacity = custom_opacity_pct
+        self.highlight_color = resolve_highlight_qcolor(
+            color_name_or_color,
+            custom_hex=self.custom_highlight_color,
+            custom_opacity_pct=self.custom_highlight_opacity,
+        )
         self._highlight_brush = QBrush(self.highlight_color)
         self._invalidate_snapshot()
         self._needs_full_board_paint = True
@@ -934,18 +1038,41 @@ class ChessBoardWidget(QWidget):
             self._invalidate_snapshot()
             self.update()
 
-    def load_pieces(self):
-        pieces = ['P', 'N', 'B', 'R', 'Q', 'K']
-        colors = ['w', 'b']
-        assets_path = os.path.join(get_base_path(), "assets", "pieces")
-        for c in colors:
-            for p in pieces:
-                filename = f"{c}{p}.svg"
-                path = os.path.join(assets_path, filename)
-                if os.path.exists(path):
-                    self.pieces[f"{c}{p}"] = QSvgRenderer(path)
-        self.piece_pixmaps = {} 
+    def load_pieces(self, piece_set=None, piece_scale=None):
+        if piece_set is not None:
+            self.piece_set = piece_set or DEFAULT_PIECE_SET
+        if piece_scale is not None:
+            self.piece_scale = clamp_piece_scale(piece_scale)
+        self.pieces = load_piece_set_assets(self.piece_set)
+        self.piece_pixmaps = {}
         self._last_scaled_size = 0
+
+    def set_piece_set(self, piece_set: str, piece_scale=None):
+        target_set = piece_set or DEFAULT_PIECE_SET
+        target_scale = self.piece_scale if piece_scale is None else clamp_piece_scale(piece_scale)
+        if target_set == self.piece_set and target_scale == self.piece_scale and self.pieces:
+            return
+        self.load_pieces(piece_set=target_set, piece_scale=target_scale)
+        _, square_size, _, _ = self.get_metrics()
+        if square_size > 0:
+            self._update_pixmap_cache(square_size)
+        self._invalidate_snapshot()
+        self._needs_full_board_paint = True
+        self.update()
+
+    def set_piece_scale(self, piece_scale: int):
+        target_scale = clamp_piece_scale(piece_scale)
+        if target_scale == self.piece_scale:
+            return
+        self.piece_scale = target_scale
+        self.piece_pixmaps = {}
+        self._last_scaled_size = 0
+        _, square_size, _, _ = self.get_metrics()
+        if square_size > 0:
+            self._update_pixmap_cache(square_size)
+        self._invalidate_snapshot()
+        self._needs_full_board_paint = True
+        self.update()
 
     def _update_pixmap_cache(self, square_size):
         if getattr(self, '_is_resizing', False) and self.piece_pixmaps:
@@ -955,17 +1082,12 @@ class ChessBoardWidget(QWidget):
         if scaled_size <= 0 or scaled_size == self._last_scaled_size:
             return
         self._last_scaled_size = scaled_size
-        self.piece_pixmaps = {}
-        for key, renderer in self.pieces.items():
-            pixmap = QPixmap(scaled_size, scaled_size)
-            pixmap.setDevicePixelRatio(dpr)
-            pixmap.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pixmap)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            renderer.render(painter, QRectF(0, 0, square_size, square_size))
-            painter.end()
-            self.piece_pixmaps[key] = pixmap
+        self.piece_pixmaps = bake_piece_pixmaps(
+            self.piece_set,
+            square_size,
+            dpr,
+            piece_scale=self.piece_scale,
+        )
 
     def set_fen(self, fen):
         self.board.set_fen(fen)

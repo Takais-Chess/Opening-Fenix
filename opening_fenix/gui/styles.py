@@ -12,15 +12,30 @@ _cached_icon = None
 
 class _GlobalTooltipFixFilter(QObject):
     """Ensures every Qt QTipLabel renders with an explicit light-mode background on Windows,
-    preventing blacked-out tooltips when triggered from widgets with inline setStyleSheet()."""
+    preventing blacked-out tooltips when triggered from widgets with inline setStyleSheet()
+    (including when Qt reuses an open tooltip via QTipLabel::reuseTip(), which resets the
+    stylesheet to '/* */' via StyleChange without emitting Show)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._applying = False
 
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.Type.Show:
+        ev_type = event.type()
+        if not self._applying and ev_type in (QEvent.Type.Show, QEvent.Type.StyleChange):
             try:
-                if obj.objectName() == "qtooltip_label" or type(obj).__name__ == "QTipLabel":
+                is_tip = (
+                    obj.objectName() == "qtooltip_label"
+                    or obj.metaObject().className() == "QTipLabel"
+                )
+                if is_tip:
                     css = get_tooltip_style()
                     if obj.styleSheet() != css:
-                        obj.setStyleSheet(css)
+                        self._applying = True
+                        try:
+                            obj.setStyleSheet(css)
+                        finally:
+                            self._applying = False
             except Exception:
                 pass
         return False

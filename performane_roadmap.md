@@ -2,6 +2,9 @@
 
 *Generated: 2026-10-28 | Context Handoff & Implementation Plan*
 
+> [!NOTE]
+> **Status (2026-12-18): Completed.** All P1–P3 items in this roadmap were implemented (primarily in commit `77d68cf`, with remaining GIL-yield `time.sleep(0.01)` / `msleep(15)` calls in `maintenance_service.py` and `threads.py` cleaned up on `2026-12-18`). No further action from this roadmap is required.
+
 ---
 
 ## 📌 Executive Summary
@@ -139,15 +142,15 @@ Benchmark tests confirm that resolving these bottlenecks yields **2x to 18x spee
 
 ## 🎯 Prioritized Action Plan
 
-| Priority | Task | Target Files | Expected Gain |
-| :--- | :--- | :--- | :--- |
-| **P1** | **Batch queries in `detect_islands`** (eliminate N+1 loop) | [`priority_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/priority_service.py) | **~18x faster** island detection; instantaneous UI response |
-| **P1** | **Add composite & missing indexes** (`TrainingData(repo, next_due)`, `Position.analysis_depth`) | [`models.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/models.py), [`database.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/database.py) | Eliminates full table scans during stats checks and analysis sync |
-| **P1** | **Move `StatsDialog` level/profile switching to background thread** | [`stats_dialog.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/gui/dialogs/stats_dialog.py) | Eliminates UI freezing when interacting with the stats dialog |
-| **P2** | **Tune SQLite PRAGMAs** (`cache_size=-64000`, `temp_store=MEMORY`, `mmap_size=256MB`) | [`database.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/database.py) | Faster queries across all features by keeping DB pages in RAM |
-| **P2** | **Replace `time.sleep(0.001)` with `time.sleep(0)`** in BFS | [`lichess_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/lichess_service.py) | Eliminates up to ~800 ms of artificial lag during Lichess BFS |
-| **P2** | **Batch NAG updates in PGN import** | [`import_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/import_service.py) | Faster imports on large courses with rich annotations |
-| **P3** | **Reuse thread-local SQLite connection** in engine cache | [`engine_cache_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/engine_cache_service.py) | Reduces connection thrashing during evaluation queries |
+| Priority | Status | Task | Target Files | Expected Gain |
+| :--- | :--- | :--- | :--- | :--- |
+| **P1** | ✅ Done | **Batch queries in `detect_islands`** (eliminate N+1 loop) | [`priority_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/priority_service.py) | **~18x faster** island detection; instantaneous UI response |
+| **P1** | ✅ Done | **Add composite & missing indexes** (`TrainingData(repo, next_due)`, `Position.analysis_depth`) | [`models.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/models.py), [`database.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/database.py) | Eliminates full table scans during stats checks and analysis sync |
+| **P1** | ✅ Done | **Move `StatsDialog` level/profile switching to background thread** | [`stats_dialog.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/gui/dialogs/stats_dialog.py) | Eliminates UI freezing when interacting with the stats dialog |
+| **P2** | ✅ Done | **Tune SQLite PRAGMAs** (`cache_size=-64000`, `temp_store=MEMORY`, `mmap_size=256MB`) | [`database.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/db/database.py) | Faster queries across all features by keeping DB pages in RAM |
+| **P2** | ✅ Done | **Replace `time.sleep(0.001)` with `time.sleep(0)`** in BFS | [`lichess_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/lichess_service.py) | Eliminates up to ~800 ms of artificial lag during Lichess BFS |
+| **P2** | ✅ Done | **Batch NAG updates in PGN import** | [`import_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/import_service.py) | Faster imports on large courses with rich annotations |
+| **P3** | ✅ Done | **Reuse thread-local SQLite connection** in engine cache | [`engine_cache_service.py`](file:///c:/Users/Felix/eigene%20Programme/Opening-Fenix/Opening-Fenix/opening_fenix/core/services/engine_cache_service.py) | Reduces connection thrashing during evaluation queries |
 
 ---
 

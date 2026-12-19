@@ -8,9 +8,14 @@ from PyQt6.QtSvg import QSvgRenderer
 
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.piece_set_manager import (
+    DEFAULT_PIECE_SET,
+    load_piece_set_assets,
+    clamp_piece_scale,
+)
 from opening_fenix.gui.widgets.board_widget import (
-    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS,
     DRAWING_PALETTES, resolve_drawing_palette_color,
+    resolve_board_theme_colors, resolve_highlight_qcolor,
     drawing_thickness_to_scale, normalize_drawing_thickness_slider,
     ARROW_STYLE_CHOICES, paint_styled_arrow,
 )
@@ -47,6 +52,11 @@ class ResizablePreviewBoardFrame(QFrame):
         theme_key: str = "Braun (Klassisch)",
         min_board_w: Optional[int] = None,
         max_board_w: Optional[int] = None,
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: str = DEFAULT_PIECE_SET,
+        piece_scale: int = 100,
         parent=None,
     ):
         super().__init__(parent)
@@ -59,6 +69,11 @@ class ResizablePreviewBoardFrame(QFrame):
         self._pad_br = scale(13)
         self._current_bw = self._default_bw
         self.theme_key = theme_key
+        self.custom_light = custom_light
+        self.custom_dark = custom_dark
+        self.custom_themes = dict(custom_themes) if isinstance(custom_themes, dict) else {}
+        self.piece_set = piece_set or DEFAULT_PIECE_SET
+        self.piece_scale = clamp_piece_scale(piece_scale)
 
         self._is_corner_resizing = False
         self._corner_resize_hovered = False
@@ -129,17 +144,21 @@ class ResizablePreviewBoardFrame(QFrame):
         return self._get_corner_grip_rect().contains(pos)
 
     def _resolve_theme_colors(self) -> tuple[QColor, QColor]:
-        theme_data = THEMES.get(self.theme_key)
-        if not theme_data and self.theme_key in THEME_FALLBACKS:
-            theme_data = THEMES.get(THEME_FALLBACKS[self.theme_key])
-        if isinstance(theme_data, (tuple, list)) and len(theme_data) >= 2:
-            return QColor(theme_data[0]), QColor(theme_data[1])
-        if isinstance(theme_data, dict):
-            return (
-                QColor(theme_data.get("light", "#f0d9b5")),
-                QColor(theme_data.get("dark", "#b58863")),
-            )
-        return QColor("#f0d9b5"), QColor("#b58863")
+        return resolve_board_theme_colors(
+            self.theme_key,
+            custom_light=self.custom_light,
+            custom_dark=self.custom_dark,
+            custom_themes=self.custom_themes,
+        )
+
+    def _draw_preview_piece(self, painter: QPainter, cell_rect: QRectF, piece_key: str, extra_inset_ratio: float = 0.0) -> None:
+        assets = load_piece_set_assets(self.piece_set)
+        asset = assets.get(piece_key)
+        if asset is None:
+            return
+        scale_pct = clamp_piece_scale(self.piece_scale)
+        inset = cell_rect.width() * ((1.0 - scale_pct / 100.0) / 2.0 + extra_inset_ratio)
+        asset.render(painter, cell_rect.adjusted(inset, inset, -inset, -inset))
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._is_in_corner_grip(event.position()):
@@ -294,27 +313,72 @@ class ResponsiveSplitCardBody(QWidget):
 
 
 class LiveBoardPreviewWidget(ResizablePreviewBoardFrame):
-    """Compact 4x4 live chessboard preview widget reflecting the selected board theme and highlight color."""
-    def __init__(self, theme_key: str = "Braun (Klassisch)", hl_key: str = "Gelb (Standard)", parent=None):
+    """Compact 4x4 live chessboard preview widget reflecting the selected board theme, highlight color, and piece set."""
+    def __init__(
+        self,
+        theme_key: str = "Braun (Klassisch)",
+        hl_key: str = "Gelb (Standard)",
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        custom_hl_hex: Optional[str] = None,
+        custom_hl_opacity: Optional[int] = None,
+        piece_set: str = DEFAULT_PIECE_SET,
+        piece_scale: int = 100,
+        parent=None,
+    ):
         self.hl_key = hl_key
-        super().__init__(4, 4, scale(108), theme_key=theme_key, parent=parent)
+        self.custom_hl_hex = custom_hl_hex
+        self.custom_hl_opacity = custom_hl_opacity
+        super().__init__(
+            4, 4, scale(108),
+            theme_key=theme_key,
+            custom_light=custom_light,
+            custom_dark=custom_dark,
+            custom_themes=custom_themes,
+            piece_set=piece_set,
+            piece_scale=piece_scale,
+            parent=parent,
+        )
 
-    def set_preview_state(self, theme_key: str, hl_key: str):
-        self.theme_key = theme_key
-        self.hl_key = hl_key
+    def set_preview_state(
+        self,
+        theme_key: Optional[str] = None,
+        hl_key: Optional[str] = None,
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        custom_hl_hex: Optional[str] = None,
+        custom_hl_opacity: Optional[int] = None,
+        piece_set: Optional[str] = None,
+        piece_scale: Optional[int] = None,
+    ):
+        if theme_key is not None:
+            self.theme_key = theme_key
+        if hl_key is not None:
+            self.hl_key = hl_key
+        if custom_light is not None:
+            self.custom_light = custom_light
+        if custom_dark is not None:
+            self.custom_dark = custom_dark
+        if isinstance(custom_themes, dict):
+            self.custom_themes = dict(custom_themes)
+        if custom_hl_hex is not None:
+            self.custom_hl_hex = custom_hl_hex
+        if custom_hl_opacity is not None:
+            self.custom_hl_opacity = custom_hl_opacity
+        if piece_set is not None:
+            self.piece_set = piece_set or DEFAULT_PIECE_SET
+        if piece_scale is not None:
+            self.piece_scale = clamp_piece_scale(piece_scale)
         self.update()
 
     def _paint_preview_board(self, painter: QPainter, ox: float, oy: float, bw: float, bh: float, sq: float, light_col: QColor, dark_col: QColor):
-        hl_val = HIGHLIGHT_COLORS.get(self.hl_key)
-        if not hl_val and self.hl_key in HIGHLIGHT_COLOR_FALLBACKS:
-            hl_val = HIGHLIGHT_COLORS.get(HIGHLIGHT_COLOR_FALLBACKS[self.hl_key])
-        if isinstance(hl_val, QColor):
-            hl_col = QColor(hl_val)
-        elif isinstance(hl_val, (tuple, list)) and len(hl_val) >= 3:
-            hl_col = QColor(*hl_val)
-        else:
-            hl_col = QColor(str(hl_val) if hl_val else "#f1c40f")
-            hl_col.setAlpha(155)
+        hl_col = resolve_highlight_qcolor(
+            self.hl_key,
+            custom_hex=self.custom_hl_hex,
+            custom_opacity_pct=self.custom_hl_opacity,
+        )
 
         pieces = {
             (0, 0): "bR", (0, 2): "bB", (0, 3): "bK",
@@ -332,11 +396,7 @@ class LiveBoardPreviewWidget(ResizablePreviewBoardFrame):
                 if (r, c) in highlighted:
                     painter.fillRect(rect, hl_col)
                 if (r, c) in pieces:
-                    piece_key = pieces[(r, c)]
-                    renderer = _get_preview_piece_renderer(piece_key)
-                    if renderer is not None:
-                        inset = sq * 0.05
-                        renderer.render(painter, rect.adjusted(inset, inset, -inset, -inset))
+                    self._draw_preview_piece(painter, rect, pieces[(r, c)], extra_inset_ratio=0.04)
 
 
 class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
@@ -356,6 +416,11 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         creator_arrow_opacity: int = 100,
         creator_arrow_thickness=7,
         creator_arrow_style: str = "lichess",
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: str = DEFAULT_PIECE_SET,
+        piece_scale: int = 100,
         parent=None,
     ):
         self.arrow_color = QColor(arrow_color) if QColor(arrow_color).isValid() else QColor("#81CDFF")
@@ -368,7 +433,16 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         self.creator_arrow_opacity = max(0, min(100, int(creator_arrow_opacity)))
         self.creator_arrow_thickness = normalize_drawing_thickness_slider(creator_arrow_thickness)
         self.creator_arrow_style = creator_arrow_style if creator_arrow_style in ARROW_STYLE_CHOICES else "lichess"
-        super().__init__(4, 2, scale(176), theme_key=theme_key, parent=parent)
+        super().__init__(
+            4, 2, scale(176),
+            theme_key=theme_key,
+            custom_light=custom_light,
+            custom_dark=custom_dark,
+            custom_themes=custom_themes,
+            piece_set=piece_set,
+            piece_scale=piece_scale,
+            parent=parent,
+        )
 
     def set_preview_state(
         self,
@@ -383,9 +457,24 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         creator_arrow_opacity=None,
         creator_arrow_thickness=None,
         creator_arrow_style=None,
+        custom_light=None,
+        custom_dark=None,
+        custom_themes=None,
+        piece_set=None,
+        piece_scale=None,
     ):
         if theme_key is not None:
             self.theme_key = theme_key
+        if custom_light is not None:
+            self.custom_light = custom_light
+        if custom_dark is not None:
+            self.custom_dark = custom_dark
+        if isinstance(custom_themes, dict):
+            self.custom_themes = dict(custom_themes)
+        if piece_set is not None:
+            self.piece_set = piece_set or DEFAULT_PIECE_SET
+        if piece_scale is not None:
+            self.piece_scale = clamp_piece_scale(piece_scale)
         if arrow_color is not None:
             c = arrow_color if isinstance(arrow_color, QColor) else QColor(str(arrow_color))
             self.arrow_color = c if c.isValid() else QColor("#81CDFF")
@@ -422,16 +511,12 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
                 rect = QRectF(ox + c * sq, oy + r * sq, sq, sq)
                 painter.fillRect(rect, light_col if (r + c) % 2 == 0 else dark_col)
 
-        # 2. Sample pieces using Opening Fenix's actual SVG piece set
+        # 2. Sample pieces using Opening Fenix's active piece set
         def _draw_piece(r, c, piece_key, opacity=1.0):
-            renderer = _get_preview_piece_renderer(piece_key)
-            if renderer is None:
-                return
             painter.save()
             painter.setOpacity(opacity)
-            inset = sq * 0.04
-            rect = QRectF(ox + c * sq + inset, oy + r * sq + inset, sq - 2 * inset, sq - 2 * inset)
-            renderer.render(painter, rect)
+            rect = QRectF(ox + c * sq, oy + r * sq, sq, sq)
+            self._draw_preview_piece(painter, rect, piece_key, extra_inset_ratio=0.04)
             painter.restore()
 
         _draw_piece(0, 0, "bK", 1.0)
@@ -492,6 +577,11 @@ class CreatorDrawingsPreviewWidget(ResizablePreviewBoardFrame):
         custom_colors=None,
         frame_fill_enabled: bool = False,
         frame_fill_opacity: int = 15,
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: str = DEFAULT_PIECE_SET,
+        piece_scale: int = 100,
         parent=None,
     ):
         self.palette = palette if (palette in DRAWING_PALETTES or palette == "custom") else "modern"
@@ -503,7 +593,16 @@ class CreatorDrawingsPreviewWidget(ResizablePreviewBoardFrame):
         self.highlight_opacity = max(0, min(100, int(highlight_opacity)))
         self.arrow_thickness = normalize_drawing_thickness_slider(arrow_thickness)
         self.arrow_style = arrow_style if arrow_style in ARROW_STYLE_CHOICES else "lichess"
-        super().__init__(5, 3, scale(220), theme_key=theme_key, parent=parent)
+        super().__init__(
+            5, 3, scale(220),
+            theme_key=theme_key,
+            custom_light=custom_light,
+            custom_dark=custom_dark,
+            custom_themes=custom_themes,
+            piece_set=piece_set,
+            piece_scale=piece_scale,
+            parent=parent,
+        )
 
     def set_preview_state(
         self,
@@ -517,9 +616,24 @@ class CreatorDrawingsPreviewWidget(ResizablePreviewBoardFrame):
         custom_colors=None,
         frame_fill_enabled=None,
         frame_fill_opacity=None,
+        custom_light=None,
+        custom_dark=None,
+        custom_themes=None,
+        piece_set=None,
+        piece_scale=None,
     ):
         if theme_key is not None:
             self.theme_key = theme_key
+        if custom_light is not None:
+            self.custom_light = custom_light
+        if custom_dark is not None:
+            self.custom_dark = custom_dark
+        if isinstance(custom_themes, dict):
+            self.custom_themes = dict(custom_themes)
+        if piece_set is not None:
+            self.piece_set = piece_set or DEFAULT_PIECE_SET
+        if piece_scale is not None:
+            self.piece_scale = clamp_piece_scale(piece_scale)
         if palette is not None:
             self.palette = palette if (palette in DRAWING_PALETTES or palette == "custom") else "modern"
         if custom_colors is not None and isinstance(custom_colors, dict):
@@ -559,10 +673,7 @@ class CreatorDrawingsPreviewWidget(ResizablePreviewBoardFrame):
             (2, 4): "wQ",
         }
         for (r, c), pk in sample_pieces.items():
-            renderer = _get_preview_piece_renderer(pk)
-            if renderer is not None:
-                inset = sq * 0.05
-                renderer.render(painter, QRectF(ox + c * sq + inset, oy + r * sq + inset, sq - 2 * inset, sq - 2 * inset))
+            self._draw_preview_piece(painter, QRectF(ox + c * sq, oy + r * sq, sq, sq), pk, extra_inset_ratio=0.04)
 
         color_order = ["green", "red", "yellow", "blue", "orange"]
 

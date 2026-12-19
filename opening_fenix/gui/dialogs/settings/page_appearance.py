@@ -1,8 +1,9 @@
 
+import os
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QFrame, QGroupBox, QPushButton, QCheckBox, QMessageBox, QGridLayout, 
-    QApplication, QSizePolicy, QColorDialog
+    QApplication, QSizePolicy, QColorDialog, QMenu, QFileDialog, QInputDialog
 )
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtGui import QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen
@@ -13,8 +14,19 @@ from opening_fenix.core.utils import (
     volume_percent_to_gain
 )
 from opening_fenix.core.translation import tr_ui, tr_widget, translator
+from opening_fenix.gui.piece_set_manager import (
+    DEFAULT_PIECE_SET,
+    list_available_piece_sets,
+    is_custom_piece_set,
+    make_piece_set_preview_icon,
+    import_custom_piece_set,
+    delete_custom_piece_set,
+    clamp_piece_scale,
+)
 from opening_fenix.gui.widgets.board_widget import (
-    THEMES, THEME_FALLBACKS, HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, normalize_text_encoding,
+    THEMES, THEME_FALLBACKS, CUSTOM_THEME_KEY,
+    HIGHLIGHT_COLORS, HIGHLIGHT_COLOR_FALLBACKS, CUSTOM_HIGHLIGHT_KEY,
+    normalize_text_encoding, resolve_board_theme_colors,
     DRAWING_PALETTES, get_drawing_keybindings,
     format_drawing_shortcut, drawing_thickness_to_scale, normalize_drawing_thickness_slider,
 )
@@ -32,34 +44,209 @@ from opening_fenix.gui.widgets.board_previews import (
 
 class AppearancePageMixin:
 
+    def init_page_general_app(self, page):
+        layout = QVBoxLayout(page)
+        layout.setSpacing(scale(18))
+        layout.setContentsMargins(scale(28), scale(22), scale(28), scale(24))
+
+        layout.addWidget(self._make_page_header(
+            tr_ui("settings.nav_general_audio", "⚙️ Allgemein & Audio"),
+            tr_ui("settings.general_audio_page_sub", "Lege Anwendungs- und Notationssprache, Animationstempo sowie Lautstärke fest.")
+        ))
+
+        # 🌐 Language & Notation Card
+        g_lang = QGroupBox(tr_widget("settings.language_card_title", "🌐 Sprache & Notation"))
+        v_lang_card = QVBoxLayout(g_lang)
+        v_lang_card.setSpacing(0)
+
+        self.combo_ui_lang = NoWheelComboBox()
+        self.combo_ui_lang.setMinimumWidth(scale(200))
+        self.combo_ui_lang.addItem("Deutsch (DE)", "de")
+        self.combo_ui_lang.addItem("English (EN)", "en")
+        curr_ui_l = self.get_setting("ui_language", "de")
+        idx_ui_l = self.combo_ui_lang.findData(curr_ui_l)
+        if idx_ui_l >= 0:
+            self.combo_ui_lang.setCurrentIndex(idx_ui_l)
+        self.combo_ui_lang.currentIndexChanged.connect(self.on_ui_language_changed)
+
+        w_lang = QWidget()
+        v_lang = QVBoxLayout(w_lang)
+        v_lang.setContentsMargins(0, 0, 0, 0)
+        v_lang.setSpacing(scale(4))
+        v_lang.addWidget(self.combo_ui_lang, 0, Qt.AlignmentFlag.AlignRight)
+        self.lbl_lang_hint = QLabel(tr_ui("settings.ui_lang_hint", "⚠️ Änderung erfordert einen Neustart des Programms."))
+        self.lbl_lang_hint.setWordWrap(True)
+        self.lbl_lang_hint.setStyleSheet(f"color: #64748b; font-size: {scale(10)}px; border: none; background: transparent;")
+        v_lang.addWidget(self.lbl_lang_hint, 0, Qt.AlignmentFlag.AlignRight)
+
+        v_lang_card.addWidget(self._make_hairline_row(
+            tr_ui("settings.ui_lang_label", "Anwendungs-Sprache:"),
+            tr_ui("settings.ui_lang_sub", "Sprache aller Menüs, Dialoge und Hinweise in Opening Fenix."),
+            w_lang,
+        ))
+
+        self.combo_notation = NoWheelComboBox()
+        self.combo_notation.setMinimumWidth(scale(200))
+        self.combo_notation.addItem(tr_ui("settings.notation_standard", "Standard (English) – K, Q, R, B, N"), "en")
+        self.combo_notation.addItem(tr_ui("settings.notation_german", "Deutsch – K, D, T, L, S"), "de")
+        curr_not = self.get_setting("notation_language", "en")
+        idx_not = self.combo_notation.findData(curr_not)
+        if idx_not >= 0:
+            self.combo_notation.setCurrentIndex(idx_not)
+        self.combo_notation.currentIndexChanged.connect(self.on_notation_language_changed)
+        v_lang_card.addWidget(self._make_hairline_row(
+            tr_ui("settings.notation_lang_label", "Notation-Sprache:"),
+            tr_ui("settings.notation_lang_sub", "Darstellung der Figurenbuchstaben in Variantenbaum und PGN-Ansicht."),
+            self.combo_notation,
+            is_last=True,
+        ))
+        layout.addWidget(g_lang)
+
+        # 🔊 Animation & Audio Card
+        g_audio = QGroupBox(tr_widget("settings.motion_audio_card_title", "🔊 Animation & Audio"))
+        v_audio = QVBoxLayout(g_audio)
+        v_audio.setSpacing(0)
+
+        self.spin_anim = NoWheelSpinBox()
+        self.spin_anim.setRange(50, 1000)
+        self.spin_anim.setSingleStep(50)
+        self.spin_anim.setSuffix(" ms")
+        self.spin_anim.setMinimumWidth(scale(120))
+        self.spin_anim.setValue(self.get_setting("anim_speed", 300))
+        self.spin_anim.valueChanged.connect(lambda v: self.set_setting("anim_speed", v))
+        v_audio.addWidget(self._make_hairline_row(
+            tr_ui("settings.anim_speed", "Animations-Tempo:"),
+            tr_ui("settings.anim_speed_sub", "Dauer einer Figurenbewegung in Millisekunden (kleiner = schneller)."),
+            self.spin_anim,
+        ))
+
+        self.volume_slider = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.volume_slider.setRange(0, 100)
+        self.volume_slider.setFixedWidth(scale(200))
+        self.volume_slider.setValue(int(self.get_setting("master_volume", 100)))
+        self.volume_slider.valueChanged.connect(self.on_volume_changed)
+        self.volume_slider.sliderReleased.connect(self.on_volume_slider_released)
+
+        self.lbl_volume = QLabel(f"{self.volume_slider.value()}%")
+        self.lbl_volume.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_volume.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(8)}px;
+            font-weight: 700;
+            min-width: {scale(44)}px;
+        """)
+        w_vol = QWidget()
+        h_vol = QHBoxLayout(w_vol)
+        h_vol.setContentsMargins(0, 0, 0, 0)
+        h_vol.setSpacing(scale(10))
+        h_vol.addWidget(self.volume_slider)
+        h_vol.addWidget(self.lbl_volume)
+
+        v_audio.addWidget(self._make_hairline_row(
+            tr_ui("settings.volume", "Gesamtlautstärke:"),
+            tr_ui("settings.volume_sub", "Lautstärke für Zuggeräusche, Schlag-Effekte und Trainings-Feedback."),
+            w_vol,
+            is_last=True,
+        ))
+        layout.addWidget(g_audio)
+
+        self.slider_vol = self.volume_slider
+        self.combo_not = self.combo_notation
+        layout.addStretch()
+
+    def init_page_creator_workspace(self, page):
+        layout = QVBoxLayout(page)
+        layout.setSpacing(scale(18))
+        layout.setContentsMargins(scale(28), scale(22), scale(28), scale(24))
+
+        layout.addWidget(self._make_page_header(
+            tr_ui("settings.nav_creator_workspace", "🧱 Arbeitsbereich & Editor"),
+            tr_ui("settings.creator_workspace_page_sub", "Konfiguriere sichtbare Tabs und den Kommentar-Editor für die Creator-Ansicht (gilt für alle Kurse).")
+        ))
+
+        # 🧱 Creator Workspace Tab Visibility Card
+        g_tabs = QGroupBox(tr_widget("repo_settings.tab_config_title", "🧱 Creator Tab-Konfiguration"))
+        v_tabs = QVBoxLayout(g_tabs)
+        v_tabs.setSpacing(scale(8))
+        lbl_tab_info = QLabel(tr_ui("repo_settings.tab_info", "Wähle aus, welche Tabs in der Creator-Ansicht (unten rechts) angezeigt werden sollen:"))
+        lbl_tab_info.setWordWrap(True)
+        lbl_tab_info.setStyleSheet(f"color: #64748b; font-size: {scale(12)}px; margin-bottom: {scale(4)}px;")
+        v_tabs.addWidget(lbl_tab_info)
+
+        active_tabs = self.get_config().get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
+        self.chk_details = QCheckBox(tr_widget("repo_settings.tab_details", "📋 Details (Position-Infos)"))
+        self.chk_analysis = QCheckBox(tr_widget("repo_settings.tab_analysis", "🧠 Analyse (Engine & Lichess)"))
+        self.chk_transpositions = QCheckBox(tr_widget("repo_settings.tab_transpositions", "🔄 Transpositionen"))
+        self.chk_holes = QCheckBox(tr_widget("repo_settings.tab_search_mode", "🕳️ Suchmodus (Lücken)"))
+        self.chk_kontrolle = QCheckBox(tr_widget("repo_settings.tab_control", "✅ Kontrolle (Varianten-Filter)"))
+
+        grid_tabs = QGridLayout()
+        grid_tabs.setSpacing(scale(10))
+        tab_items = [
+            (self.chk_details, "DETAILS"),
+            (self.chk_analysis, "ANALYSIS"),
+            (self.chk_transpositions, "TRANSPOSITIONS"),
+            (self.chk_holes, "HOLES"),
+            (self.chk_kontrolle, "KONTROLLE")
+        ]
+        for idx_t, (chk, key) in enumerate(tab_items):
+            chk.setChecked(key in active_tabs)
+            chk.toggled.connect(self.save_creator_tab_settings)
+            grid_tabs.addWidget(chk, idx_t // 2, idx_t % 2)
+        v_tabs.addLayout(grid_tabs)
+        layout.addWidget(g_tabs)
+
+        # ✍️ Editor & Rechtschreibung Group
+        g_editor = QGroupBox(tr_widget("repo_settings.group_editor", "✍️ Kommentar-Editor & Rechtschreibung"))
+        v_editor = QVBoxLayout(g_editor)
+        v_editor.setContentsMargins(scale(16), scale(16), scale(16), scale(16))
+        v_editor.setSpacing(scale(8))
+        self.chk_spellcheck = QCheckBox(tr_widget("repo_settings.chk_spellcheck", "Automatische Rechtschreibprüfung in Kommentaren aktivieren"))
+        from opening_fenix.core.spellcheck_service import get_spellcheck_service
+        self.chk_spellcheck.setChecked(get_spellcheck_service().is_enabled())
+        self.chk_spellcheck.toggled.connect(self.on_spellcheck_toggled)
+        v_editor.addWidget(self.chk_spellcheck)
+        layout.addWidget(g_editor)
+
+        layout.addStretch()
+
     def init_page_appearance(self, page):
         layout = QVBoxLayout(page)
         layout.setSpacing(scale(18))
         layout.setContentsMargins(scale(28), scale(22), scale(28), scale(24))
 
         layout.addWidget(self._make_page_header(
-            tr_ui("settings.nav_appearance", "🎨 Darstellung & Audio"),
-            tr_ui("settings.appearance_page_sub", "Passe Schachbrett-Design, Zug-Hervorhebung, Animationstempo, Sprache und Soundeffekte an.")
+            tr_ui("settings.nav_appearance", "🎨 Brett & Darstellung"),
+            tr_ui("settings.appearance_page_sub", "Passe Schachbrett-Design, Figuren, Zug-Hervorhebung, Hinweis-Pfeile und Kommentar-Zeichnungen mit Live-Vorschau an.")
         ))
 
-        # 🎨 Optics Card (Responsive Split Layout: Live Board Preview left + Compact Tooltip Rows right)
-        g_design = QGroupBox(tr_widget("settings.optics_title", "🎨 Optik & Schachbrett"))
+        # ♟️ Chessboard & Pieces Card (Responsive Split Layout: Live Board Preview left + Compact Tooltip Rows right)
+        g_design = QGroupBox(tr_widget("settings.optics_title", "♟️ Schachbrett & Figuren"))
         v_design = QVBoxLayout(g_design)
         v_design.setContentsMargins(scale(14), scale(14), scale(14), scale(12))
         v_design.setSpacing(0)
 
+        self._custom_board_light = str(self.get_setting("custom_board_light", "#F0D9B5") or "#F0D9B5")
+        self._custom_board_dark = str(self.get_setting("custom_board_dark", "#B58863") or "#B58863")
+        raw_c_themes = self.get_setting("custom_board_themes", {})
+        self._custom_board_themes = dict(raw_c_themes) if isinstance(raw_c_themes, dict) else {}
+
+        self._custom_hl_color = str(self.get_setting("custom_highlight_color", "#FFFF00") or "#FFFF00")
+        raw_hl_op = self.get_setting("custom_highlight_opacity", 39)
+        self._custom_hl_opacity = 39 if raw_hl_op is None else max(15, min(90, int(raw_hl_op)))
+
+        self._piece_set = str(self.get_setting("piece_set", DEFAULT_PIECE_SET) or DEFAULT_PIECE_SET)
+        self._piece_scale = clamp_piece_scale(self.get_setting("piece_scale", 100))
+
         self.combo_theme = NoWheelComboBox()
         self.combo_theme.setMinimumWidth(scale(165))
-        for t_key in THEMES.keys():
-            self.combo_theme.addItem(tr_ui(f"themes.{t_key}", t_key), t_key)
         current_theme = self.get_setting("theme", "Braun (Klassisch)")
         if isinstance(current_theme, str):
             current_theme = normalize_text_encoding(current_theme)
-        idx = self.combo_theme.findData(current_theme)
-        if idx < 0: idx = self.combo_theme.findText(current_theme)
-        if idx < 0 and current_theme in THEME_FALLBACKS:
-            idx = self.combo_theme.findData(THEME_FALLBACKS[current_theme])
-        if idx >= 0: self.combo_theme.setCurrentIndex(idx)
+        self._populate_theme_combo(select_theme=current_theme)
         self.combo_theme.currentIndexChanged.connect(self.on_theme_changed)
 
         self.combo_highlight = NoWheelComboBox()
@@ -97,17 +284,25 @@ class AppearancePageMixin:
 
         self.board_preview_widget = LiveBoardPreviewWidget(
             self.combo_theme.currentData() or "Braun (Klassisch)",
-            self.combo_highlight.currentData() or "Gelb (Standard)"
+            self.combo_highlight.currentData() or "Gelb (Standard)",
+            custom_light=self._custom_board_light,
+            custom_dark=self._custom_board_dark,
+            custom_themes=self._custom_board_themes,
+            custom_hl_hex=self._custom_hl_color,
+            custom_hl_opacity=self._custom_hl_opacity,
+            piece_set=self._piece_set,
+            piece_scale=self._piece_scale,
         )
         v_prev_pane.addWidget(self.board_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
 
-        # Compact 3x2 Quick Theme Swatch Pills below preview
+        # Compact 4x2 Quick Theme Swatch Pills below preview
         grid_swatches = QGridLayout()
         grid_swatches.setContentsMargins(0, 0, 0, 0)
         grid_swatches.setHorizontalSpacing(scale(6))
         grid_swatches.setVerticalSpacing(scale(6))
         swatch_px = max(11, scale(11))
-        for s_idx, (t_key, t_colors) in enumerate(list(THEMES.items())[:5]):
+        preset_swatch_items = [(k, v) for k, v in THEMES.items() if k != CUSTOM_THEME_KEY][:8]
+        for s_idx, (t_key, t_colors) in enumerate(preset_swatch_items):
             swatch_label = tr_ui(f"themes.{t_key}", t_key).split(" ")[0]
             btn_sw = QPushButton(f" {swatch_label}")
             btn_sw.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -155,8 +350,8 @@ class AppearancePageMixin:
                 }}
             """)
             btn_sw.clicked.connect(lambda _, tk=t_key: self.change_board_theme(tk))
-            grid_swatches.addWidget(btn_sw, s_idx // 3, s_idx % 3)
-        grid_swatches.setColumnStretch(3, 1)
+            grid_swatches.addWidget(btn_sw, s_idx // 4, s_idx % 4)
+        grid_swatches.setColumnStretch(4, 1)
         v_prev_pane.addLayout(grid_swatches)
 
         # Right Controls Pane
@@ -170,10 +365,249 @@ class AppearancePageMixin:
             tr_ui("settings.board_design_sub", "Farbschema der hellen und dunklen Felder auf dem Trainings- und Analysebrett."),
             self.combo_theme,
         ))
+
+        # Collapsible Custom Board Colors sub-panel
+        self.w_custom_board_colors = QFrame()
+        self.w_custom_board_colors.setObjectName("CustomBoardColorsPanel")
+        self.w_custom_board_colors.setStyleSheet(f"""
+            QFrame#CustomBoardColorsPanel {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(8)}px;
+                margin: {scale(4)}px 0 {scale(6)}px 0;
+            }}
+        """)
+        v_cb = QVBoxLayout(self.w_custom_board_colors)
+        v_cb.setContentsMargins(scale(10), scale(8), scale(10), scale(8))
+        v_cb.setSpacing(scale(6))
+
+        h_cb_pickers = QHBoxLayout()
+        h_cb_pickers.setContentsMargins(0, 0, 0, 0)
+        h_cb_pickers.setSpacing(scale(8))
+
+        self.btn_custom_board_light = QPushButton()
+        self.btn_custom_board_light.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_custom_board_light.setFixedHeight(scale(28))
+        self.btn_custom_board_light.clicked.connect(lambda: self._on_custom_board_color_clicked(True))
+        h_cb_pickers.addWidget(self.btn_custom_board_light)
+
+        self.btn_custom_board_dark = QPushButton()
+        self.btn_custom_board_dark.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_custom_board_dark.setFixedHeight(scale(28))
+        self.btn_custom_board_dark.clicked.connect(lambda: self._on_custom_board_color_clicked(False))
+        h_cb_pickers.addWidget(self.btn_custom_board_dark)
+        h_cb_pickers.addStretch()
+        v_cb.addLayout(h_cb_pickers)
+
+        h_cb_presets = QHBoxLayout()
+        h_cb_presets.setContentsMargins(0, 0, 0, 0)
+        h_cb_presets.setSpacing(scale(8))
+
+        self.btn_save_board_preset = QPushButton(tr_ui("settings.save_board_preset", "Als Vorlage speichern…"))
+        self.btn_save_board_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_board_preset.setFixedHeight(scale(26))
+        self.btn_save_board_preset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+        self.btn_save_board_preset.clicked.connect(self._on_save_board_preset_clicked)
+        h_cb_presets.addWidget(self.btn_save_board_preset)
+
+        self.btn_delete_board_preset = QPushButton(tr_ui("settings.delete_board_preset", "Vorlage löschen"))
+        self.btn_delete_board_preset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_delete_board_preset.setFixedHeight(scale(26))
+        self.btn_delete_board_preset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #fef2f2;
+                color: #b91c1c;
+                border: 1px solid #fecaca;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #fee2e2;
+                border-color: #ef4444;
+            }}
+        """)
+        self.btn_delete_board_preset.clicked.connect(self._on_delete_board_preset_clicked)
+        h_cb_presets.addWidget(self.btn_delete_board_preset)
+        h_cb_presets.addStretch()
+        v_cb.addLayout(h_cb_presets)
+
+        v_design_controls.addWidget(self.w_custom_board_colors)
+        self._refresh_custom_board_color_buttons()
+
         v_design_controls.addWidget(self._make_compact_row(
             tr_ui("settings.highlight_color", "Farbe Zug-Hervorhebung:"),
             tr_ui("settings.highlight_color_sub", "Markierungsfarbe für den zuletzt gespielten Zug und ausgewählte Felder."),
             self.combo_highlight,
+        ))
+
+        # Collapsible Custom Highlight Color & Opacity sub-panel
+        self.w_custom_highlight = QFrame()
+        self.w_custom_highlight.setObjectName("CustomHighlightPanel")
+        self.w_custom_highlight.setStyleSheet(f"""
+            QFrame#CustomHighlightPanel {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(8)}px;
+                margin: {scale(4)}px 0 {scale(6)}px 0;
+            }}
+        """)
+        h_chl = QHBoxLayout(self.w_custom_highlight)
+        h_chl.setContentsMargins(scale(10), scale(8), scale(10), scale(8))
+        h_chl.setSpacing(scale(10))
+
+        self.btn_custom_highlight_color = QPushButton()
+        self.btn_custom_highlight_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_custom_highlight_color.setFixedHeight(scale(28))
+        self.btn_custom_highlight_color.clicked.connect(self._on_custom_highlight_color_clicked)
+        h_chl.addWidget(self.btn_custom_highlight_color)
+
+        lbl_chl_op_title = QLabel(tr_ui("settings.custom_highlight_opacity", "Deckkraft:"))
+        lbl_chl_op_title.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 600; color: #334155; border: none; background: transparent;")
+        h_chl.addWidget(lbl_chl_op_title)
+
+        self.slider_custom_highlight_opacity = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_custom_highlight_opacity.setRange(15, 90)
+        self.slider_custom_highlight_opacity.setSingleStep(5)
+        self.slider_custom_highlight_opacity.setPageStep(10)
+        self.slider_custom_highlight_opacity.setFixedWidth(scale(110))
+        self.slider_custom_highlight_opacity.setValue(self._custom_hl_opacity)
+        self.slider_custom_highlight_opacity.valueChanged.connect(self._on_custom_highlight_opacity_changed)
+        h_chl.addWidget(self.slider_custom_highlight_opacity)
+
+        self.lbl_custom_highlight_opacity = QLabel(f"{self._custom_hl_opacity}%")
+        self.lbl_custom_highlight_opacity.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_custom_highlight_opacity.setFixedWidth(scale(44))
+        self.lbl_custom_highlight_opacity.setStyleSheet(f"""
+            background-color: #ffffff;
+            color: #0f172a;
+            border: 1px solid #cbd5e1;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        h_chl.addWidget(self.lbl_custom_highlight_opacity)
+        h_chl.addStretch()
+
+        v_design_controls.addWidget(self.w_custom_highlight)
+        self._refresh_custom_highlight_controls()
+
+        # Piece Set Selector + Import / Delete
+        self.combo_piece_set = NoWheelComboBox()
+        self.combo_piece_set.setMinimumWidth(scale(165))
+        self.combo_piece_set.setIconSize(QSize(scale(20), scale(20)))
+        self._populate_piece_set_combo(select_set=self._piece_set)
+        self.combo_piece_set.currentIndexChanged.connect(self._on_piece_set_changed)
+
+        self.btn_import_piece_set = QPushButton(tr_ui("settings.piece_import_btn", "Importieren…"))
+        self.btn_import_piece_set.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_import_piece_set.setFixedHeight(scale(28))
+        self.btn_import_piece_set.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+        import_menu = QMenu(self.btn_import_piece_set)
+        act_zip = import_menu.addAction(tr_ui("settings.piece_import_zip", "📦 ZIP-Paket importieren…"))
+        act_dir = import_menu.addAction(tr_ui("settings.piece_import_folder", "📁 Ordner importieren…"))
+        act_zip.triggered.connect(self._on_import_piece_set_zip)
+        act_dir.triggered.connect(self._on_import_piece_set_folder)
+        self.btn_import_piece_set.setMenu(import_menu)
+
+        self.btn_delete_piece_set = QPushButton("✕")
+        self.btn_delete_piece_set.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_delete_piece_set.setFixedSize(scale(28), scale(28))
+        self.btn_delete_piece_set.setToolTip(tr_ui("settings.piece_delete_tooltip", "Importierten Figurensatz löschen"))
+        self.btn_delete_piece_set.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #fef2f2;
+                color: #b91c1c;
+                border: 1px solid #fecaca;
+                border-radius: {scale(6)}px;
+                font-size: {scale(12)}px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: #fee2e2;
+                border-color: #ef4444;
+            }}
+        """)
+        self.btn_delete_piece_set.clicked.connect(self._on_delete_piece_set_clicked)
+        self.btn_delete_piece_set.setVisible(is_custom_piece_set(self.combo_piece_set.currentData()))
+
+        w_piece_ctrl = QWidget()
+        h_piece_ctrl = QHBoxLayout(w_piece_ctrl)
+        h_piece_ctrl.setContentsMargins(0, 0, 0, 0)
+        h_piece_ctrl.setSpacing(scale(6))
+        h_piece_ctrl.addWidget(self.combo_piece_set)
+        h_piece_ctrl.addWidget(self.btn_import_piece_set)
+        h_piece_ctrl.addWidget(self.btn_delete_piece_set)
+
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.piece_set", "Figurensatz:"),
+            tr_ui("settings.piece_set_sub", "Wähle einen integrierten Figurenstil oder importiere eigene SVG/PNG-Figuren."),
+            w_piece_ctrl,
+        ))
+
+        # Piece Scale Slider (75% - 100%)
+        self.slider_piece_scale = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_piece_scale.setRange(75, 100)
+        self.slider_piece_scale.setSingleStep(1)
+        self.slider_piece_scale.setPageStep(5)
+        self.slider_piece_scale.setFixedWidth(scale(130))
+        self.slider_piece_scale.setValue(self._piece_scale)
+        self.slider_piece_scale.valueChanged.connect(self._on_piece_scale_changed)
+
+        self.lbl_piece_scale = QLabel(f"{self._piece_scale}%")
+        self.lbl_piece_scale.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_piece_scale.setFixedWidth(scale(48))
+        self.lbl_piece_scale.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+
+        w_pscale = QWidget()
+        h_pscale = QHBoxLayout(w_pscale)
+        h_pscale.setContentsMargins(0, 0, 0, 0)
+        h_pscale.setSpacing(scale(8))
+        h_pscale.addWidget(self.slider_piece_scale)
+        h_pscale.addWidget(self.lbl_piece_scale)
+
+        v_design_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.piece_scale", "Figuren-Größe:"),
+            tr_ui("settings.piece_scale_sub", "Skalierung der Schachfiguren innerhalb jedes Feldes (75 % – 100 %)."),
+            w_pscale,
         ))
 
         self.chk_legal_moves = QCheckBox(tr_ui("settings.show_legal_moves_chk", "Aktiviert"))
@@ -184,58 +618,6 @@ class AppearancePageMixin:
             tr_ui("settings.show_legal_moves", "Legale Züge anzeigen:"),
             tr_ui("settings.show_legal_moves_sub", "Zeigt dezente Punkte und Ringe für mögliche Zielfelder beim Auswählen oder Ziehen einer Figur."),
             self.chk_legal_moves,
-        ))
-
-        self.spin_anim = NoWheelSpinBox()
-        self.spin_anim.setRange(50, 1000)
-        self.spin_anim.setSingleStep(50)
-        self.spin_anim.setSuffix(" ms")
-        self.spin_anim.setMinimumWidth(scale(115))
-        self.spin_anim.setValue(self.get_setting("anim_speed", 300))
-        self.spin_anim.valueChanged.connect(lambda v: self.set_setting("anim_speed", v))
-        v_design_controls.addWidget(self._make_compact_row(
-            tr_ui("settings.anim_speed", "Animations-Tempo:"),
-            tr_ui("settings.anim_speed_sub", "Dauer einer Figurenbewegung in Millisekunden (kleiner = schneller)."),
-            self.spin_anim,
-        ))
-
-        self.combo_notation = NoWheelComboBox()
-        self.combo_notation.setMinimumWidth(scale(165))
-        self.combo_notation.addItem(tr_ui("settings.notation_standard", "Standard (English) – K, Q, R, B, N"), "en")
-        self.combo_notation.addItem(tr_ui("settings.notation_german", "Deutsch – K, D, T, L, S"), "de")
-        curr_not = self.get_setting("notation_language", "en")
-        idx_not = self.combo_notation.findData(curr_not)
-        if idx_not >= 0: self.combo_notation.setCurrentIndex(idx_not)
-        self.combo_notation.currentIndexChanged.connect(self.on_notation_language_changed)
-        v_design_controls.addWidget(self._make_compact_row(
-            tr_ui("settings.notation_lang_label", "Notation-Sprache:"),
-            tr_ui("settings.notation_lang_sub", "Darstellung der Figurenbuchstaben in Variantenbaum und PGN-Ansicht."),
-            self.combo_notation,
-        ))
-
-        self.combo_ui_lang = NoWheelComboBox()
-        self.combo_ui_lang.setMinimumWidth(scale(165))
-        self.combo_ui_lang.addItem("Deutsch (DE)", "de")
-        self.combo_ui_lang.addItem("English (EN)", "en")
-        curr_ui_l = self.get_setting("ui_language", "de")
-        idx_ui_l = self.combo_ui_lang.findData(curr_ui_l)
-        if idx_ui_l >= 0: self.combo_ui_lang.setCurrentIndex(idx_ui_l)
-        self.combo_ui_lang.currentIndexChanged.connect(self.on_ui_language_changed)
-
-        w_lang = QWidget()
-        v_lang = QVBoxLayout(w_lang)
-        v_lang.setContentsMargins(0, 0, 0, 0)
-        v_lang.setSpacing(scale(3))
-        v_lang.addWidget(self.combo_ui_lang, 0, Qt.AlignmentFlag.AlignRight)
-        self.lbl_lang_hint = QLabel(tr_ui("settings.ui_lang_hint", "⚠️ Änderung erfordert einen Neustart des Programms."))
-        self.lbl_lang_hint.setWordWrap(True)
-        self.lbl_lang_hint.setStyleSheet(f"color: #64748b; font-size: {scale(10)}px; border: none; background: transparent;")
-        v_lang.addWidget(self.lbl_lang_hint, 0, Qt.AlignmentFlag.AlignRight)
-
-        v_design_controls.addWidget(self._make_compact_row(
-            tr_ui("settings.ui_lang_label", "Anwendungs-Sprache:"),
-            tr_ui("settings.ui_lang_sub", "Sprache aller Menüs, Dialoge und Hinweise in Opening Fenix."),
-            w_lang,
             is_last=True,
         ))
 
@@ -326,6 +708,11 @@ class AppearancePageMixin:
             creator_arrow_opacity=curr_d_aop,
             creator_arrow_thickness=curr_d_thk,
             creator_arrow_style=curr_d_st,
+            custom_light=self._custom_board_light,
+            custom_dark=self._custom_board_dark,
+            custom_themes=self._custom_board_themes,
+            piece_set=self._piece_set,
+            piece_scale=self._piece_scale,
         )
         v_sol_pane.addWidget(self.solution_arrow_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -547,6 +934,11 @@ class AppearancePageMixin:
             highlight_opacity=curr_d_hop,
             arrow_thickness=curr_d_thk,
             arrow_style=curr_d_st,
+            custom_light=self._custom_board_light,
+            custom_dark=self._custom_board_dark,
+            custom_themes=self._custom_board_themes,
+            piece_set=self._piece_set,
+            piece_scale=self._piece_scale,
         )
         v_draw_pane.addWidget(self.creator_drawings_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
 
@@ -858,90 +1250,6 @@ class AppearancePageMixin:
         v_draw.addWidget(ResponsiveSplitCardBody(draw_preview_banner, w_draw_controls))
         layout.addWidget(g_drawings)
 
-        # 🔊 Sound & Volume Card
-        g_audio = QGroupBox(tr_widget("settings.audio_title", "🔊 Klang & Lautstärke"))
-        v_audio = QVBoxLayout(g_audio)
-        v_audio.setSpacing(0)
-
-        self.volume_slider = NoWheelSlider(Qt.Orientation.Horizontal)
-        self.volume_slider.setRange(0, 100)
-        self.volume_slider.setFixedWidth(scale(200))
-        self.volume_slider.setValue(int(self.get_setting("master_volume", 100)))
-        self.volume_slider.valueChanged.connect(self.on_volume_changed)
-        self.volume_slider.sliderReleased.connect(self.on_volume_slider_released)
-
-        self.lbl_volume = QLabel(f"{self.volume_slider.value()}%")
-        self.lbl_volume.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_volume.setStyleSheet(f"""
-            background-color: #f1f5f9;
-            color: #0f172a;
-            border: 1px solid #e2e8f0;
-            border-radius: {scale(6)}px;
-            padding: {scale(2)}px {scale(8)}px;
-            font-weight: 700;
-            min-width: {scale(44)}px;
-        """)
-        w_vol = QWidget()
-        h_vol = QHBoxLayout(w_vol)
-        h_vol.setContentsMargins(0, 0, 0, 0)
-        h_vol.setSpacing(scale(10))
-        h_vol.addWidget(self.volume_slider)
-        h_vol.addWidget(self.lbl_volume)
-
-        v_audio.addWidget(self._make_hairline_row(
-            tr_ui("settings.volume", "Gesamtlautstärke:"),
-            tr_ui("settings.volume_sub", "Lautstärke für Zuggeräusche, Schlag-Effekte und Trainings-Feedback."),
-            w_vol,
-            is_last=True
-        ))
-        layout.addWidget(g_audio)
-
-        # 🧱 Creator Workspace Tab Visibility Card
-        g_tabs = QGroupBox(tr_widget("repo_settings.tab_config_title", "🧱 Creator Tab-Konfiguration"))
-        v_tabs = QVBoxLayout(g_tabs)
-        v_tabs.setSpacing(scale(8))
-        lbl_tab_info = QLabel(tr_ui("repo_settings.tab_info", "Wähle aus, welche Tabs in der Creator-Ansicht (unten rechts) angezeigt werden sollen:"))
-        lbl_tab_info.setWordWrap(True)
-        lbl_tab_info.setStyleSheet(f"color: #64748b; font-size: {scale(12)}px; margin-bottom: {scale(4)}px;")
-        v_tabs.addWidget(lbl_tab_info)
-
-        active_tabs = self.get_config().get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
-        self.chk_details = QCheckBox(tr_widget("repo_settings.tab_details", "📋 Details (Position-Infos)"))
-        self.chk_analysis = QCheckBox(tr_widget("repo_settings.tab_analysis", "🧠 Analyse (Engine & Lichess)"))
-        self.chk_transpositions = QCheckBox(tr_widget("repo_settings.tab_transpositions", "🔄 Transpositionen"))
-        self.chk_holes = QCheckBox(tr_widget("repo_settings.tab_search_mode", "🕳️ Suchmodus (Lücken)"))
-        self.chk_kontrolle = QCheckBox(tr_widget("repo_settings.tab_control", "✅ Kontrolle (Varianten-Filter)"))
-
-        grid_tabs = QGridLayout()
-        grid_tabs.setSpacing(scale(10))
-        tab_items = [
-            (self.chk_details, "DETAILS"),
-            (self.chk_analysis, "ANALYSIS"),
-            (self.chk_transpositions, "TRANSPOSITIONS"),
-            (self.chk_holes, "HOLES"),
-            (self.chk_kontrolle, "KONTROLLE")
-        ]
-        for idx_t, (chk, key) in enumerate(tab_items):
-            chk.setChecked(key in active_tabs)
-            chk.toggled.connect(self.save_creator_tab_settings)
-            grid_tabs.addWidget(chk, idx_t // 2, idx_t % 2)
-        v_tabs.addLayout(grid_tabs)
-        layout.addWidget(g_tabs)
-
-        # Editor & Rechtschreibung Group
-        g_editor = QGroupBox(tr_widget("repo_settings.group_editor", "✍️ Kommentar-Editor & Rechtschreibung"))
-        v_editor = QVBoxLayout(g_editor)
-        v_editor.setContentsMargins(scale(16), scale(16), scale(16), scale(16))
-        v_editor.setSpacing(scale(8))
-        self.chk_spellcheck = QCheckBox(tr_widget("repo_settings.chk_spellcheck", "Automatische Rechtschreibprüfung in Kommentaren aktivieren"))
-        from opening_fenix.core.spellcheck_service import get_spellcheck_service
-        self.chk_spellcheck.setChecked(get_spellcheck_service().is_enabled())
-        self.chk_spellcheck.toggled.connect(self.on_spellcheck_toggled)
-        v_editor.addWidget(self.chk_spellcheck)
-        layout.addWidget(g_editor)
-
-        self.slider_vol = self.volume_slider
-        self.combo_not = self.combo_notation
         layout.addStretch()
 
     def on_spellcheck_toggled(self, checked):
@@ -950,31 +1258,441 @@ class AppearancePageMixin:
         if self.main_window and hasattr(self.main_window, '_refresh_spell_checkers'):
             self.main_window._refresh_spell_checkers()
 
+    def _populate_theme_combo(self, select_theme=None):
+        if not hasattr(self, 'combo_theme'):
+            return
+        prev_data = select_theme if select_theme is not None else self.combo_theme.currentData()
+        self.combo_theme.blockSignals(True)
+        self.combo_theme.clear()
+        for t_key in THEMES.keys():
+            self.combo_theme.addItem(tr_ui(f"themes.{t_key}", t_key), t_key)
+        custom_themes = getattr(self, '_custom_board_themes', None) or {}
+        for preset_name in sorted(custom_themes.keys(), key=lambda s: s.lower()):
+            self.combo_theme.addItem(f"★ {preset_name}", f"user:{preset_name}")
+        target = prev_data or "Braun (Klassisch)"
+        if isinstance(target, str):
+            target = normalize_text_encoding(target)
+        idx = self.combo_theme.findData(target)
+        if idx < 0:
+            idx = self.combo_theme.findText(target)
+        if idx < 0 and target in THEME_FALLBACKS:
+            idx = self.combo_theme.findData(THEME_FALLBACKS[target])
+        if idx >= 0:
+            self.combo_theme.setCurrentIndex(idx)
+        self.combo_theme.blockSignals(False)
+
+    def _populate_piece_set_combo(self, select_set=None):
+        if not hasattr(self, 'combo_piece_set'):
+            return
+        target = select_set if select_set is not None else (self.combo_piece_set.currentData() or DEFAULT_PIECE_SET)
+        self.combo_piece_set.blockSignals(True)
+        self.combo_piece_set.clear()
+        for entry in list_available_piece_sets():
+            sid = entry["id"]
+            label = tr_ui(entry["label_key"], entry["fallback_label"]) if entry["label_key"] else entry["fallback_label"]
+            icon = make_piece_set_preview_icon(sid, size_px=max(16, scale(18)))
+            self.combo_piece_set.addItem(icon, label, sid)
+        idx = self.combo_piece_set.findData(target)
+        if idx < 0:
+            idx = self.combo_piece_set.findData(DEFAULT_PIECE_SET)
+        if idx >= 0:
+            self.combo_piece_set.setCurrentIndex(idx)
+        self.combo_piece_set.blockSignals(False)
+
+    def _make_swatch_button_style(self, hex_color: str, label_text: str, btn: QPushButton):
+        c = QColor(str(hex_color))
+        if not c.isValid():
+            c = QColor("#F0D9B5")
+        sw_px = max(13, scale(13))
+        pix = QPixmap(sw_px * 2, sw_px * 2)
+        pix.fill(Qt.GlobalColor.transparent)
+        pix.setDevicePixelRatio(2)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(c)
+        p.setPen(QPen(QColor(15, 23, 42, 70), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, sw_px - 1, sw_px - 1), 3.0, 3.0)
+        p.end()
+        btn.setIcon(QIcon(pix))
+        btn.setIconSize(QSize(sw_px, sw_px))
+        btn.setText(f" {label_text}")
+        btn.setToolTip(c.name().upper())
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+
+    def _refresh_custom_board_color_buttons(self):
+        theme_data = self.combo_theme.currentData() if hasattr(self, 'combo_theme') else None
+        is_custom = theme_data == CUSTOM_THEME_KEY
+        is_user_preset = isinstance(theme_data, str) and theme_data.startswith("user:")
+        if hasattr(self, 'w_custom_board_colors') and self.w_custom_board_colors:
+            self.w_custom_board_colors.setVisible(is_custom or is_user_preset)
+        if hasattr(self, 'btn_delete_board_preset') and self.btn_delete_board_preset:
+            self.btn_delete_board_preset.setVisible(is_user_preset)
+        c_light, c_dark = resolve_board_theme_colors(
+            theme_data or CUSTOM_THEME_KEY,
+            custom_light=getattr(self, '_custom_board_light', "#F0D9B5"),
+            custom_dark=getattr(self, '_custom_board_dark', "#B58863"),
+            custom_themes=getattr(self, '_custom_board_themes', {}),
+        )
+        if hasattr(self, 'btn_custom_board_light') and self.btn_custom_board_light:
+            self._make_swatch_button_style(
+                c_light.name().upper(),
+                tr_ui("settings.custom_light_squares", "Helle Felder"),
+                self.btn_custom_board_light,
+            )
+        if hasattr(self, 'btn_custom_board_dark') and self.btn_custom_board_dark:
+            self._make_swatch_button_style(
+                c_dark.name().upper(),
+                tr_ui("settings.custom_dark_squares", "Dunkle Felder"),
+                self.btn_custom_board_dark,
+            )
+
+    def _refresh_custom_highlight_controls(self):
+        hl_data = self.combo_highlight.currentData() if hasattr(self, 'combo_highlight') else None
+        if hasattr(self, 'w_custom_highlight') and self.w_custom_highlight:
+            self.w_custom_highlight.setVisible(hl_data == CUSTOM_HIGHLIGHT_KEY)
+        if hasattr(self, 'btn_custom_highlight_color') and self.btn_custom_highlight_color:
+            col_hex = getattr(self, '_custom_hl_color', "#FFFF00") or "#FFFF00"
+            self._make_swatch_button_style(
+                col_hex,
+                tr_ui("settings.custom_highlight_color_btn", "Farbe"),
+                self.btn_custom_highlight_color,
+            )
+        if hasattr(self, 'slider_custom_highlight_opacity') and self.slider_custom_highlight_opacity:
+            op = getattr(self, '_custom_hl_opacity', 39)
+            self.slider_custom_highlight_opacity.blockSignals(True)
+            self.slider_custom_highlight_opacity.setValue(op)
+            self.slider_custom_highlight_opacity.blockSignals(False)
+            if hasattr(self, 'lbl_custom_highlight_opacity') and self.lbl_custom_highlight_opacity:
+                self.lbl_custom_highlight_opacity.setText(f"{op}%")
+
+    def _apply_board_optics_live(self):
+        theme_name = self.combo_theme.currentData() or self.combo_theme.currentText()
+        hl_name = self.combo_highlight.currentData() or self.combo_highlight.currentText()
+        c_light = getattr(self, '_custom_board_light', None)
+        c_dark = getattr(self, '_custom_board_dark', None)
+        c_themes = getattr(self, '_custom_board_themes', {})
+        c_hl_hex = getattr(self, '_custom_hl_color', None)
+        c_hl_op = getattr(self, '_custom_hl_opacity', 39)
+        p_set = getattr(self, '_piece_set', DEFAULT_PIECE_SET)
+        p_scale = getattr(self, '_piece_scale', 100)
+
+        if hasattr(self, 'board_preview_widget') and self.board_preview_widget:
+            self.board_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                hl_key=hl_name,
+                custom_light=c_light,
+                custom_dark=c_dark,
+                custom_themes=c_themes,
+                custom_hl_hex=c_hl_hex,
+                custom_hl_opacity=c_hl_op,
+                piece_set=p_set,
+                piece_scale=p_scale,
+            )
+        if hasattr(self, 'solution_arrow_preview_widget') and self.solution_arrow_preview_widget:
+            self.solution_arrow_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                custom_light=c_light,
+                custom_dark=c_dark,
+                custom_themes=c_themes,
+                piece_set=p_set,
+                piece_scale=p_scale,
+            )
+        if hasattr(self, 'creator_drawings_preview_widget') and self.creator_drawings_preview_widget:
+            self.creator_drawings_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                custom_light=c_light,
+                custom_dark=c_dark,
+                custom_themes=c_themes,
+                piece_set=p_set,
+                piece_scale=p_scale,
+            )
+
+        if self.main_window and hasattr(self.main_window, 'apply_theme'):
+            self.main_window.apply_theme()
+
+        def _update_board_widget(bw):
+            if hasattr(bw, 'set_theme'):
+                bw.set_theme(theme_name, custom_light=c_light, custom_dark=c_dark, custom_themes=c_themes)
+            if hasattr(bw, 'set_highlight_color'):
+                bw.set_highlight_color(hl_name, custom_hex=c_hl_hex, custom_opacity_pct=c_hl_op)
+            if hasattr(bw, 'set_piece_set'):
+                bw.set_piece_set(p_set, piece_scale=p_scale)
+
+        if self.main_window and hasattr(self.main_window, 'board_widget') and self.main_window.board_widget:
+            _update_board_widget(self.main_window.board_widget)
+
+        app = QApplication.instance()
+        if app:
+            for w in app.topLevelWidgets():
+                try:
+                    if not sip.isdeleted(w) and hasattr(w, 'board_widget') and w.board_widget is not None:
+                        _update_board_widget(w.board_widget)
+                except Exception:
+                    pass
+
+    def _sync_custom_board_and_piece_controls(self):
+        self._custom_board_light = str(self.get_setting("custom_board_light", "#F0D9B5") or "#F0D9B5")
+        self._custom_board_dark = str(self.get_setting("custom_board_dark", "#B58863") or "#B58863")
+        raw_c_themes = self.get_setting("custom_board_themes", {})
+        self._custom_board_themes = dict(raw_c_themes) if isinstance(raw_c_themes, dict) else {}
+        self._custom_hl_color = str(self.get_setting("custom_highlight_color", "#FFFF00") or "#FFFF00")
+        raw_hl_op = self.get_setting("custom_highlight_opacity", 39)
+        self._custom_hl_opacity = 39 if raw_hl_op is None else max(15, min(90, int(raw_hl_op)))
+        self._piece_set = str(self.get_setting("piece_set", DEFAULT_PIECE_SET) or DEFAULT_PIECE_SET)
+        self._piece_scale = clamp_piece_scale(self.get_setting("piece_scale", 100))
+
+        current_theme = self.get_setting("theme", "Braun (Klassisch)")
+        self._populate_theme_combo(select_theme=current_theme)
+        self._refresh_custom_board_color_buttons()
+        self._refresh_custom_highlight_controls()
+        self._populate_piece_set_combo(select_set=self._piece_set)
+        if hasattr(self, 'btn_delete_piece_set') and self.btn_delete_piece_set:
+            self.btn_delete_piece_set.setVisible(is_custom_piece_set(self._piece_set))
+        if hasattr(self, 'slider_piece_scale') and self.slider_piece_scale:
+            self.slider_piece_scale.blockSignals(True)
+            self.slider_piece_scale.setValue(self._piece_scale)
+            self.slider_piece_scale.blockSignals(False)
+            if hasattr(self, 'lbl_piece_scale') and self.lbl_piece_scale:
+                self.lbl_piece_scale.setText(f"{self._piece_scale}%")
+        self._apply_board_optics_live()
+
     def on_theme_changed(self, *args):
         theme_name = self.combo_theme.currentData() or self.combo_theme.currentText()
         self.set_setting("theme", theme_name)
-        if hasattr(self, 'board_preview_widget') and self.board_preview_widget:
-            hl_name = self.combo_highlight.currentData() or self.combo_highlight.currentText()
-            self.board_preview_widget.set_preview_state(theme_name, hl_name)
-        if hasattr(self, 'solution_arrow_preview_widget') and self.solution_arrow_preview_widget:
-            self.solution_arrow_preview_widget.set_preview_state(theme_key=theme_name)
-        if hasattr(self, 'creator_drawings_preview_widget') and self.creator_drawings_preview_widget:
-            self.creator_drawings_preview_widget.set_preview_state(theme_key=theme_name)
-        if self.main_window and hasattr(self.main_window, 'apply_theme'):
-            self.main_window.apply_theme()
-        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_theme'):
-            self.main_window.board_widget.set_theme(theme_name)
+        self._refresh_custom_board_color_buttons()
+        self._apply_board_optics_live()
 
     def on_highlight_color_changed(self, *args):
         color_name = self.combo_highlight.currentData() or self.combo_highlight.currentText()
         self.set_setting("highlight_color", color_name)
-        if hasattr(self, 'board_preview_widget') and self.board_preview_widget:
-            theme_name = self.combo_theme.currentData() or self.combo_theme.currentText()
-            self.board_preview_widget.set_preview_state(theme_name, color_name)
-        if self.main_window and hasattr(self.main_window, 'apply_theme'):
-            self.main_window.apply_theme()
-        if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_highlight_color'):
-            self.main_window.board_widget.set_highlight_color(color_name)
+        self._refresh_custom_highlight_controls()
+        self._apply_board_optics_live()
+
+    def _on_custom_board_color_clicked(self, is_light: bool):
+        theme_data = self.combo_theme.currentData()
+        if isinstance(theme_data, str) and theme_data.startswith("user:"):
+            c_light, c_dark = resolve_board_theme_colors(
+                theme_data,
+                custom_light=self._custom_board_light,
+                custom_dark=self._custom_board_dark,
+                custom_themes=self._custom_board_themes,
+            )
+            self._custom_board_light = c_light.name().upper()
+            self._custom_board_dark = c_dark.name().upper()
+            self.set_setting("custom_board_light", self._custom_board_light)
+            self.set_setting("custom_board_dark", self._custom_board_dark)
+            self.combo_theme.blockSignals(True)
+            idx = self.combo_theme.findData(CUSTOM_THEME_KEY)
+            if idx >= 0:
+                self.combo_theme.setCurrentIndex(idx)
+            self.combo_theme.blockSignals(False)
+            self.set_setting("theme", CUSTOM_THEME_KEY)
+
+        orig_hex = self._custom_board_light if is_light else self._custom_board_dark
+        current = QColor(orig_hex)
+        if not current.isValid():
+            current = QColor("#F0D9B5" if is_light else "#B58863")
+
+        dlg = QColorDialog(current, self)
+        dlg.setWindowTitle(
+            tr_ui("settings.custom_light_squares", "Helle Felder")
+            if is_light
+            else tr_ui("settings.custom_dark_squares", "Dunkle Felder")
+        )
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+
+        def _on_live(col: QColor):
+            if col.isValid():
+                if is_light:
+                    self._custom_board_light = col.name().upper()
+                else:
+                    self._custom_board_dark = col.name().upper()
+                self._refresh_custom_board_color_buttons()
+                self._apply_board_optics_live()
+
+        dlg.currentColorChanged.connect(_on_live)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selectedColor().isValid():
+            chosen = dlg.selectedColor().name().upper()
+            if is_light:
+                self._custom_board_light = chosen
+                self.set_setting("custom_board_light", chosen)
+            else:
+                self._custom_board_dark = chosen
+                self.set_setting("custom_board_dark", chosen)
+        else:
+            if is_light:
+                self._custom_board_light = orig_hex
+            else:
+                self._custom_board_dark = orig_hex
+        self._refresh_custom_board_color_buttons()
+        self._apply_board_optics_live()
+
+    def _on_save_board_preset_clicked(self):
+        name, ok = QInputDialog.getText(
+            self,
+            tr_ui("settings.save_board_preset_title", "Brett-Vorlage speichern"),
+            tr_ui("settings.save_board_preset_prompt", "Name für deine Farbvorlage:"),
+        )
+        if not ok or not name or not name.strip():
+            return
+        preset_name = name.strip()
+        c_light, c_dark = resolve_board_theme_colors(
+            self.combo_theme.currentData() or CUSTOM_THEME_KEY,
+            custom_light=self._custom_board_light,
+            custom_dark=self._custom_board_dark,
+            custom_themes=self._custom_board_themes,
+        )
+        self._custom_board_themes[preset_name] = {
+            "light": c_light.name().upper(),
+            "dark": c_dark.name().upper(),
+        }
+        self.set_setting("custom_board_themes", dict(self._custom_board_themes))
+        user_key = f"user:{preset_name}"
+        self.set_setting("theme", user_key)
+        self._populate_theme_combo(select_theme=user_key)
+        self._refresh_custom_board_color_buttons()
+        self._apply_board_optics_live()
+
+    def _on_delete_board_preset_clicked(self):
+        theme_data = self.combo_theme.currentData()
+        if not isinstance(theme_data, str) or not theme_data.startswith("user:"):
+            return
+        preset_name = theme_data[5:]
+        if preset_name in self._custom_board_themes:
+            self._custom_board_themes.pop(preset_name, None)
+            self.set_setting("custom_board_themes", dict(self._custom_board_themes))
+        self.set_setting("theme", CUSTOM_THEME_KEY)
+        self._populate_theme_combo(select_theme=CUSTOM_THEME_KEY)
+        self._refresh_custom_board_color_buttons()
+        self._apply_board_optics_live()
+
+    def _on_custom_highlight_color_clicked(self):
+        orig_hex = self._custom_hl_color or "#FFFF00"
+        current = QColor(orig_hex)
+        if not current.isValid():
+            current = QColor("#FFFF00")
+        dlg = QColorDialog(current, self)
+        dlg.setWindowTitle(tr_ui("settings.custom_highlight_dlg_title", "Hervorhebungsfarbe auswählen"))
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+
+        def _on_live(col: QColor):
+            if col.isValid():
+                self._custom_hl_color = col.name().upper()
+                self._refresh_custom_highlight_controls()
+                self._apply_board_optics_live()
+
+        dlg.currentColorChanged.connect(_on_live)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selectedColor().isValid():
+            self._custom_hl_color = dlg.selectedColor().name().upper()
+            self.set_setting("custom_highlight_color", self._custom_hl_color)
+        else:
+            self._custom_hl_color = orig_hex
+        self._refresh_custom_highlight_controls()
+        self._apply_board_optics_live()
+
+    def _on_custom_highlight_opacity_changed(self, value: int):
+        val = max(15, min(90, int(value)))
+        self._custom_hl_opacity = val
+        if hasattr(self, 'lbl_custom_highlight_opacity') and self.lbl_custom_highlight_opacity:
+            self.lbl_custom_highlight_opacity.setText(f"{val}%")
+        self.set_setting("custom_highlight_opacity", val)
+        self._apply_board_optics_live()
+
+    def _on_piece_set_changed(self, *args):
+        sid = self.combo_piece_set.currentData() or DEFAULT_PIECE_SET
+        self._piece_set = sid
+        self.set_setting("piece_set", sid)
+        if hasattr(self, 'btn_delete_piece_set') and self.btn_delete_piece_set:
+            self.btn_delete_piece_set.setVisible(is_custom_piece_set(sid))
+        self._apply_board_optics_live()
+
+    def _on_import_piece_set_zip(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            tr_ui("settings.piece_import_zip_title", "Figurensatz-ZIP auswählen"),
+            "",
+            "ZIP (*.zip)",
+        )
+        if path:
+            default_name = os.path.splitext(os.path.basename(path))[0]
+            self._run_piece_set_import(path, default_name)
+
+    def _on_import_piece_set_folder(self):
+        path = QFileDialog.getExistingDirectory(
+            self,
+            tr_ui("settings.piece_import_folder_title", "Figurensatz-Ordner auswählen"),
+        )
+        if path:
+            default_name = os.path.basename(os.path.abspath(path))
+            self._run_piece_set_import(path, default_name)
+
+    def _run_piece_set_import(self, source_path: str, default_name: str):
+        name, ok = QInputDialog.getText(
+            self,
+            tr_ui("settings.piece_import_name_title", "Figurensatz benennen"),
+            tr_ui("settings.piece_import_name_prompt", "Name für den importierten Figurensatz:"),
+            text=default_name,
+        )
+        if not ok or not name or not name.strip():
+            return
+        success, msg, new_id = import_custom_piece_set(source_path, set_name=name.strip())
+        if not success or not new_id:
+            QMessageBox.warning(
+                self,
+                tr_ui("settings.piece_import_error_title", "Import fehlgeschlagen"),
+                msg,
+            )
+            return
+        self._piece_set = new_id
+        self.set_setting("piece_set", new_id)
+        self._populate_piece_set_combo(select_set=new_id)
+        if hasattr(self, 'btn_delete_piece_set') and self.btn_delete_piece_set:
+            self.btn_delete_piece_set.setVisible(True)
+        self._apply_board_optics_live()
+
+    def _on_delete_piece_set_clicked(self):
+        sid = self.combo_piece_set.currentData()
+        if not is_custom_piece_set(sid):
+            return
+        name = sid[len("custom:"):]
+        reply = QMessageBox.question(
+            self,
+            tr_ui("settings.piece_delete_confirm_title", "Figurensatz löschen"),
+            tr_ui("settings.piece_delete_confirm_msg", "Möchtest du den Figurensatz '{name}' wirklich löschen?", name=name),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        delete_custom_piece_set(sid)
+        self._piece_set = DEFAULT_PIECE_SET
+        self.set_setting("piece_set", DEFAULT_PIECE_SET)
+        self._populate_piece_set_combo(select_set=DEFAULT_PIECE_SET)
+        if hasattr(self, 'btn_delete_piece_set') and self.btn_delete_piece_set:
+            self.btn_delete_piece_set.setVisible(False)
+        self._apply_board_optics_live()
+
+    def _on_piece_scale_changed(self, value: int):
+        val = clamp_piece_scale(value)
+        self._piece_scale = val
+        if hasattr(self, 'lbl_piece_scale') and self.lbl_piece_scale:
+            self.lbl_piece_scale.setText(f"{val}%")
+        self.set_setting("piece_scale", val)
+        self._apply_board_optics_live()
 
     def on_legal_moves_toggled(self, checked: bool):
         self.set_setting("show_legal_moves", bool(checked))

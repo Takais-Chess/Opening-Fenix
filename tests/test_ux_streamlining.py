@@ -70,7 +70,9 @@ def test_settings_search_finds_lazy_page_settings(qapp, mock_user_dir):
         queries_to_pages = {
             "Leitner": dlg.page_trainer_behavior,
             "Stockfish": dlg.page_engine,
+            "Audio": dlg.page_general,
             "Arrow": dlg.page_appearance,
+            "Spellcheck": dlg.page_cr_workspace,
             "Backup": dlg.page_cr_backups,
             "Prio": dlg.page_cr_tools,
             "Cloud": dlg.page_storage,

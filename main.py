@@ -1,18 +1,15 @@
 import sys
 import os
 import gc
-import json
 import sqlite3
 import traceback
-from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtCore import Qt, QLocale
 
 # Tune Python garbage collector thresholds to eliminate Gen-2 stop-the-world pauses during chess operations
 gc.set_threshold(50000, 50, 50)
 
-from PyQt6.QtGui import QIcon
-
-from opening_fenix.core.utils import get_base_path, get_user_dir, is_store_version
+from opening_fenix.core.utils import get_base_path, get_user_dir, is_store_version, is_free_training_profile
 from opening_fenix.core import config_service
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.gui.styles import set_consistent_icon, setup_light_palette
@@ -61,13 +58,14 @@ def cleanup_temp_db_files():
                             except Exception as e:
                                 logger.debug(f"Could not remove WAL/SHM file {sidecar}: {e}")
 
-def ensure_default_engine_path():
+def ensure_default_engine_path(config=None):
     """
     Checks if an engine path is set in config.json. If not valid, and if a Stockfish
     executable is found in any bundled 'engines' folder, sets it as default.
     Returns the loaded/updated config dictionary to avoid duplicate config reads at startup.
     """
-    config = config_service.load_config()
+    if config is None:
+        config = config_service.load_config()
     
     current_engine = config.get("engine_path")
     if not current_engine or not os.path.exists(current_engine):
@@ -103,7 +101,6 @@ if __name__ == "__main__":
 
     if sys.platform == 'win32':
         import ctypes
-        import winreg
         if not is_store_version():
             myappid = f'OpeningFenix.Lab.V{APP_VERSION}'
             try:
@@ -113,6 +110,8 @@ if __name__ == "__main__":
 
     single_instance = None
     is_primary_instance = False
+    cloud_session_acquired = False
+    startup_failed = False
     try:
         logger.info(f"Opening Fenix starting (v{APP_VERSION})...")
 
@@ -226,6 +225,7 @@ if __name__ == "__main__":
                     sys.exit(0)
 
             CloudSyncService.acquire_session_lock()
+            cloud_session_acquired = True
             try:
                 sync_res = run_sync_with_progress(
                     direction="both",
@@ -257,7 +257,7 @@ if __name__ == "__main__":
             from opening_fenix.core.migration import migrate_legacy_profiles
             migrate_legacy_profiles()
             
-        config = ensure_default_engine_path() or {}
+        config = ensure_default_engine_path(None if cloud_session_acquired else _pre_cfg) or {}
         auto_login_profile = config.get("auto_login_profile")
         ui_lang = "de"
 
@@ -273,12 +273,13 @@ if __name__ == "__main__":
             config_service.save_config(config)
             logger.info(f"First start: Detected system locale '{sys_locale}', saved '{ui_lang}' to config.json.")
 
-        # Re-apply TranslationManager in case CloudSync pulled a synced language preference
-        translator.load_language(ui_lang)
+        # Re-apply TranslationManager only if CloudSync pulled a different language preference
+        if ui_lang != _pre_lang:
+            translator.load_language(ui_lang)
 
         initial_profile = None
         if auto_login_profile:
-            if auto_login_profile == "Freies Training":
+            if is_free_training_profile(auto_login_profile):
                 initial_profile = auto_login_profile
             else:
                 profile_path = os.path.join(get_user_dir(), "profiles", f"{auto_login_profile}.db")
@@ -303,6 +304,7 @@ if __name__ == "__main__":
         manager.start_application(initial_profile)
                 
     except Exception as e:
+        startup_failed = True
         error_msg = traceback.format_exc()
         logger.critical(f"Critical error during startup: {error_msg}")
         # Show error in a message box if possible
@@ -323,7 +325,7 @@ if __name__ == "__main__":
             cleanup_temp_db_files()
             try:
                 from opening_fenix.core.services.cloud_sync_service import CloudSyncService
-                if CloudSyncService.is_enabled():
+                if cloud_session_acquired and CloudSyncService.is_enabled():
                     if 'app' in locals() and QApplication.instance() is not None:
                         from opening_fenix.core.translation import tr_ui
                         from opening_fenix.gui.widgets.cloud_sync_widgets import run_sync_with_progress
@@ -380,4 +382,6 @@ if __name__ == "__main__":
                     subprocess.Popen(args)
             except Exception as e:
                 logger.error(f"Failed to relaunch application or launch installer on exit: {e}")
-            sys.exit()
+
+    if startup_failed:
+        sys.exit(1)

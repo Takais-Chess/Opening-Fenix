@@ -79,9 +79,9 @@ def test_sidebar_navigation_and_sections(dlg):
     # Switch to Global
     dlg.on_context_pill_clicked("global")
     assert dlg.sec_global.isExpanded()
-    assert dlg.pages.currentWidget() == dlg.page_appearance
+    assert dlg.pages.currentWidget() == dlg.page_general
 
-    # Switch to Help
+    # Switch to Help (remains between Global and Trainer)
     dlg.on_context_pill_clicked("help")
     assert dlg.sec_help.isExpanded()
     assert dlg.pages.currentWidget() == dlg.page_faq
@@ -91,6 +91,12 @@ def test_sidebar_navigation_and_sections(dlg):
     assert dlg.sec_creator.isExpanded()
     assert dlg.pages.currentWidget() == dlg.page_cr_identity
     assert not dlg.creator_header_bar.isHidden()
+
+    # Creator Workspace & Editor is global across courses -> course selector bar hidden
+    dlg.sidebar_tree.setCurrentItem(dlg.item_creator_workspace)
+    dlg.on_tree_item_clicked(dlg.item_creator_workspace, 0)
+    assert dlg.pages.currentWidget() == dlg.page_cr_workspace
+    assert dlg.creator_header_bar.isHidden()
 
     # Switch to Trainer
     dlg.on_context_pill_clicked("trainer")

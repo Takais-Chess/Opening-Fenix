@@ -122,3 +122,38 @@ def test_set_active_repertoire_does_not_create_ghost_db(mock_user_dir):
     # It must not create the file or folder
     assert not os.path.exists(ghost_db)
     assert rm.active_repertoire_name is None
+
+
+def test_delete_repertoire_db_recovers_from_transient_lock_without_blocking_sleep(mock_user_dir):
+    """delete_repertoire_db should retry via wait_without_blocking_ui without calling time.sleep."""
+    import shutil
+    from unittest.mock import patch
+    from PyQt6.QtCore import QCoreApplication
+    from opening_fenix.core.db.meta_utils import wait_without_blocking_ui
+
+    repo_name = "TransientDeleteRepo"
+    repo_dir = utils.get_repertoire_dir(repo_name, is_test=False)
+    utils.initialize_repertoire_assets(repo_dir)
+
+    real_rmtree = shutil.rmtree
+    attempts = {"count": 0}
+
+    def flaky_rmtree(path, *args, **kwargs):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise PermissionError("Simulated transient lock")
+        return real_rmtree(path, *args, **kwargs)
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    assert app is not None
+
+    with patch("shutil.rmtree", side_effect=flaky_rmtree), \
+         patch("time.sleep") as mock_sleep:
+        # Exercise wait_without_blocking_ui directly on Qt main thread too
+        wait_without_blocking_ui(0.01)
+        success, msg = delete_repertoire_db(repo_name)
+
+    assert success is True, msg
+    assert attempts["count"] == 2
+    assert not mock_sleep.called
+    assert not os.path.exists(repo_dir)

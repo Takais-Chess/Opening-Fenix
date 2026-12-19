@@ -377,7 +377,8 @@ class CreatorPagesMixin:
                     self.tbl_cr_levels.setItem(idx, 2, it_elo)
 
                     act_w = QWidget()
-                    act_w.setStyleSheet("background: transparent;")
+                    act_w.setObjectName("LevelActionsWidget")
+                    act_w.setStyleSheet("QWidget#LevelActionsWidget { background: transparent; }")
                     act_l = QHBoxLayout(act_w)
                     act_l.setContentsMargins(scale(4), scale(2), scale(4), scale(2))
                     act_l.setSpacing(scale(4))

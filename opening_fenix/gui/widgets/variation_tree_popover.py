@@ -3,6 +3,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import chess
+from PyQt6 import sip
 from PyQt6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import (
     QColor,
@@ -31,23 +32,28 @@ from PyQt6.QtWidgets import (
 )
 
 from opening_fenix.core.data_tools import get_base_path
+from opening_fenix.core.services.update_service import get_config_dict
 from opening_fenix.core.services.variation_tree_builder import (
     format_level_counts,
     format_prio_pct,
 )
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.core.utils import matches_variation_name
+from opening_fenix.gui.piece_set_manager import (
+    DEFAULT_PIECE_SET,
+    bake_piece_pixmaps,
+    clamp_piece_scale,
+)
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.widgets.board_widget import (
     PIECE_KEY_MAP,
-    THEME_FALLBACKS,
     THEMES,
-    normalize_text_encoding,
+    resolve_board_theme_colors,
 )
 
 _MINI_SVG_RENDERERS: Optional[Dict[str, QSvgRenderer]] = None
-_MINI_PIECE_PIXMAPS: Dict[Tuple[float, int], Dict[str, QPixmap]] = {}
+_MINI_PIECE_PIXMAPS: Dict[Tuple[str, int, float, int], Dict[str, QPixmap]] = {}
 
 _UNICODE_PIECES = {
     "wK": "♔",
@@ -88,28 +94,23 @@ def _get_mini_svg_renderers() -> Dict[str, QSvgRenderer]:
     return _MINI_SVG_RENDERERS
 
 
-def _get_mini_piece_pixmaps(dpr: float, sq_size: float) -> Dict[str, QPixmap]:
+def _get_mini_piece_pixmaps(
+    dpr: float,
+    sq_size: float,
+    piece_set: str = DEFAULT_PIECE_SET,
+    piece_scale: int = 100,
+) -> Dict[str, QPixmap]:
     sq_px = max(1, int(round(sq_size)))
-    cache_key = (round(float(dpr), 2), sq_px)
+    eff_set = piece_set or DEFAULT_PIECE_SET
+    eff_scale = clamp_piece_scale(piece_scale)
+    cache_key = (eff_set, eff_scale, round(float(dpr), 2), sq_px)
     cached = _MINI_PIECE_PIXMAPS.get(cache_key)
     if cached is not None:
         return cached
 
-    renderers = _get_mini_svg_renderers()
-    pixmaps: Dict[str, QPixmap] = {}
-    phys_px = max(1, int(round(sq_px * dpr)))
-    for key, renderer in renderers.items():
-        pm = QPixmap(phys_px, phys_px)
-        pm.setDevicePixelRatio(dpr)
-        pm.fill(Qt.GlobalColor.transparent)
-        p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        renderer.render(p, QRectF(0.0, 0.0, float(sq_px), float(sq_px)))
-        p.end()
-        pixmaps[key] = pm
+    pixmaps = bake_piece_pixmaps(eff_set, float(sq_px), float(dpr), piece_scale=eff_scale)
 
-    if len(_MINI_PIECE_PIXMAPS) > 12:
+    if len(_MINI_PIECE_PIXMAPS) > 16:
         _MINI_PIECE_PIXMAPS.clear()
     _MINI_PIECE_PIXMAPS[cache_key] = pixmaps
     return pixmaps
@@ -224,24 +225,52 @@ class MiniChessBoardWidget(QWidget):
         s = int(size_px if size_px is not None else scale(200))
         self.setFixedSize(s, s)
         self._light_color, self._dark_color = THEMES["Braun (Klassisch)"]
+        self._piece_set = DEFAULT_PIECE_SET
+        self._piece_scale = 100
         self._flipped = False
         self._fen = chess.STARTING_FEN
         self._board = chess.Board()
 
-    def set_theme(self, theme_name: Optional[str]) -> None:
-        resolved = theme_name
-        if isinstance(resolved, str):
-            resolved = normalize_text_encoding(resolved)
-        if resolved in THEMES:
-            light, dark = THEMES[resolved]
-        elif resolved in THEME_FALLBACKS:
-            light, dark = THEMES[THEME_FALLBACKS[resolved]]
-        else:
-            light, dark = THEMES["Braun (Klassisch)"]
+    def set_theme(
+        self,
+        theme_name: Optional[str],
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: Optional[str] = None,
+        piece_scale: Optional[int] = None,
+    ) -> None:
+        cfg = None
+        if custom_light is None or custom_dark is None or custom_themes is None or piece_set is None or piece_scale is None:
+            try:
+                cfg = get_config_dict()
+            except Exception:
+                cfg = {}
+        eff_light = custom_light if custom_light is not None else (cfg or {}).get("custom_board_light")
+        eff_dark = custom_dark if custom_dark is not None else (cfg or {}).get("custom_board_dark")
+        eff_themes = custom_themes if custom_themes is not None else (cfg or {}).get("custom_board_themes")
+        eff_set = piece_set if piece_set is not None else ((cfg or {}).get("piece_set") or DEFAULT_PIECE_SET)
+        eff_scale = clamp_piece_scale(
+            piece_scale if piece_scale is not None else ((cfg or {}).get("piece_scale") if (cfg or {}).get("piece_scale") is not None else 100)
+        )
 
-        if light != self._light_color or dark != self._dark_color:
+        light, dark = resolve_board_theme_colors(
+            theme_name,
+            custom_light=eff_light,
+            custom_dark=eff_dark,
+            custom_themes=eff_themes,
+        )
+
+        if (
+            light != self._light_color
+            or dark != self._dark_color
+            or eff_set != self._piece_set
+            or eff_scale != self._piece_scale
+        ):
             self._light_color = light
             self._dark_color = dark
+            self._piece_set = eff_set
+            self._piece_scale = eff_scale
             self.update()
 
     def set_flipped(self, flipped: bool) -> None:
@@ -294,7 +323,7 @@ class MiniChessBoardWidget(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         dpr = self.devicePixelRatioF() or 1.0
-        pixmaps = _get_mini_piece_pixmaps(dpr, sq)
+        pixmaps = _get_mini_piece_pixmaps(dpr, sq, piece_set=self._piece_set, piece_scale=self._piece_scale)
         fallback_font = QFont("Segoe UI Symbol", max(8, int(sq * 0.65)))
 
         for sq_idx, piece in self._board.piece_map().items():
@@ -480,7 +509,6 @@ class _RootRowButton(QWidget):
             self.update()
 
     def enterEvent(self, event) -> None:
-        self.hovered.emit()
         super().enterEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
@@ -495,50 +523,54 @@ class _RootRowButton(QWidget):
         super().mouseReleaseEvent(event)
 
     def paintEvent(self, event) -> None:
+        if sip.isdeleted(self):
+            return
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        pill_rect = QRectF(self.rect()).adjusted(
-            float(scale(4)), float(scale(1)), -float(scale(4)), -float(scale(1))
-        )
-        radius = float(scale(7))
+        try:
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            pill_rect = QRectF(self.rect()).adjusted(
+                float(scale(4)), float(scale(1)), -float(scale(4)), -float(scale(1))
+            )
+            radius = float(scale(7))
 
-        if self._is_active:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(COLORS["burnt_orange"]))
-            painter.drawRoundedRect(pill_rect, radius, radius)
+            if self._is_active:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(COLORS["burnt_orange"]))
+                painter.drawRoundedRect(pill_rect, radius, radius)
 
-        icon_s = float(scale(14))
-        left_x = pill_rect.left() + float(scale(9))
-        icon_rect = QRectF(left_x, pill_rect.center().y() - icon_s / 2.0, icon_s, icon_s)
-        icon_color = QColor("#ffffff") if self._is_active else QColor(COLORS["light_text"])
-        _draw_pawn_icon(painter, icon_rect, icon_color)
+            icon_s = float(scale(14))
+            left_x = pill_rect.left() + float(scale(9))
+            icon_rect = QRectF(left_x, pill_rect.center().y() - icon_s / 2.0, icon_s, icon_s)
+            icon_color = QColor("#ffffff") if self._is_active else QColor(COLORS["light_text"])
+            _draw_pawn_icon(painter, icon_rect, icon_color)
 
-        font = QFont(self.font())
-        font.setWeight(QFont.Weight.DemiBold if self._is_active else QFont.Weight.Medium)
-        painter.setFont(font)
-        painter.setPen(
-            QColor("#ffffff") if self._is_active else QColor(COLORS["brown_text"])
-        )
+            font = QFont(self.font())
+            font.setWeight(QFont.Weight.DemiBold if self._is_active else QFont.Weight.Medium)
+            painter.setFont(font)
+            painter.setPen(
+                QColor("#ffffff") if self._is_active else QColor(COLORS["brown_text"])
+            )
 
-        text_left = left_x + icon_s + float(scale(7))
-        text_rect = QRectF(
-            text_left,
-            pill_rect.top(),
-            max(4.0, pill_rect.right() - float(scale(8)) - text_left),
-            pill_rect.height(),
-        )
-        fm = QFontMetrics(font)
-        elided = fm.elidedText(self._text, Qt.TextElideMode.ElideRight, int(text_rect.width()))
-        if elided != self._text and self.toolTip() != self._text:
-            self.setToolTip(self._text)
-        elif elided == self._text and self.toolTip():
-            self.setToolTip("")
-        painter.drawText(
-            text_rect,
-            int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
-            elided,
-        )
-        painter.end()
+            text_left = left_x + icon_s + float(scale(7))
+            text_rect = QRectF(
+                text_left,
+                pill_rect.top(),
+                max(4.0, pill_rect.right() - float(scale(8)) - text_left),
+                pill_rect.height(),
+            )
+            fm = QFontMetrics(font)
+            elided = fm.elidedText(self._text, Qt.TextElideMode.ElideRight, int(text_rect.width()))
+            if elided != self._text and self.toolTip() != self._text:
+                self.setToolTip(self._text)
+            elif elided == self._text and self.toolTip():
+                self.setToolTip("")
+            painter.drawText(
+                text_rect,
+                int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft),
+                elided,
+            )
+        finally:
+            painter.end()
 
 
 def _make_v_divider(parent: QWidget) -> QFrame:
@@ -738,8 +770,24 @@ class VariationTreePopover(QFrame):
             col.row_clicked.connect(lambda r, c=col.col_index: self._on_col_row_clicked(c, r))
             col.entered.connect(lambda c=col.col_index: self._on_col_entered(c))
 
-    def set_board_appearance(self, theme_name: Optional[str], flipped: bool) -> None:
-        self.mini_board.set_theme(theme_name)
+    def set_board_appearance(
+        self,
+        theme_name: Optional[str],
+        flipped: bool,
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: Optional[str] = None,
+        piece_scale: Optional[int] = None,
+    ) -> None:
+        self.mini_board.set_theme(
+            theme_name,
+            custom_light=custom_light,
+            custom_dark=custom_dark,
+            custom_themes=custom_themes,
+            piece_set=piece_set,
+            piece_scale=piece_scale,
+        )
         self.mini_board.set_flipped(flipped)
 
     def set_data(

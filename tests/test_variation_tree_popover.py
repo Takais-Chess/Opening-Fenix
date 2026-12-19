@@ -412,6 +412,7 @@ def test_popover_fixed_geometry_adaptive_columns_and_interactions(qtbot):
     pop.set_data({"max_depth": 2, "levels": [1], "root": {"fen": chess.STARTING_FEN, "priority": 1.0, "level_counts": [2]}, "nodes": [{"name": "V1", "raw_name": "V1", "filter_name": "V1", "level": 1, "fen": chess.STARTING_FEN, "priority": 0.5, "level_counts": [2], "children": [{"name": "V2", "raw_name": "V2", "filter_name": "V2", "level": 2, "fen": chess.STARTING_FEN, "priority": 0.2, "level_counts": [1], "children": []}]}]})
     assert pop._col1_container.isVisible()
     assert not pop._col2_container.isVisible()
+    pop.hide()
 
 
 def test_creator_window_uses_variantenbaum_button_and_popover(creator_window, qapp, monkeypatch):

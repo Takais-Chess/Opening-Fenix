@@ -11,9 +11,10 @@ _COL_LEARNED = QColor("#2e7d32")
 
 class PieChartWidget(QWidget):
 
-    def __init__(self, parent=None, show_text=True):
+    def __init__(self, parent=None, show_text=True, show_due_dot=False):
         super().__init__(parent)
         self.show_text = show_text
+        self.show_due_dot = show_due_dot
         self.setMinimumSize(scale(30), scale(30))
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -38,7 +39,17 @@ class PieChartWidget(QWidget):
         new_c = self.data.get("new", 0)
         due_c = self.data.get("due", 0)
         learned_c = self.data.get("learned", 0)
-        cache_key = (w, h, round(dpr, 4), new_c, due_c, learned_c, self.show_text, self.font().key())
+        cache_key = (
+            w,
+            h,
+            round(dpr, 4),
+            new_c,
+            due_c,
+            learned_c,
+            self.show_text,
+            self.show_due_dot,
+            self.font().key(),
+        )
 
         if self._cached_key != cache_key or self._cached_pixmap is None:
             pm = QPixmap(max(1, round(w * dpr)), max(1, round(h * dpr)))
@@ -85,6 +96,19 @@ class PieChartWidget(QWidget):
                     pen.setCapStyle(Qt.PenCapStyle.FlatCap)
                     p.setPen(pen)
                     p.drawArc(arc_rect, int(start_angle), int(learned_angle * 16))
+
+                if self.show_due_dot and due_c > 0:
+                    dot_diameter = side * 0.28
+                    dot_offset = (side - dot_diameter) / 2
+                    dot_rect = QRectF(
+                        x_offset + dot_offset,
+                        y_offset + dot_offset,
+                        dot_diameter,
+                        dot_diameter,
+                    )
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(_COL_DUE)
+                    p.drawEllipse(dot_rect)
 
                 if self.show_text:
                     due_str = str(due_c)

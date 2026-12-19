@@ -79,6 +79,7 @@ class WindowManager:
                 
                 # Check why main window closed
                 if self.main_window and getattr(self.main_window, 'switch_requested', False):
+                    old_profile = self.current_profile
                     self.current_profile = None
                     # Clear auto-login on profile switch
                     try:
@@ -97,10 +98,21 @@ class WindowManager:
                     
                     # Force event processing to ensure deletion of C++ objects (and DB sessions)
                     # on Windows before the next loop starts the same DB connection.
-                    for _ in range(5):
+                    import gc
+                    import os
+                    from PyQt6.QtCore import QCoreApplication, QEvent
+                    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+                    for _ in range(3):
                         QApplication.processEvents()
-                    import time
-                    time.sleep(0.1) # Small buffer for Windows file locks
+                    gc.collect()
+                    if old_profile:
+                        try:
+                            from opening_fenix.core.db.database import DatabaseManager
+                            from opening_fenix.core.utils import get_user_dir
+                            prof_db = os.path.join(get_user_dir(), "profiles", f"{old_profile}.db")
+                            DatabaseManager.close_all_for_path(prof_db)
+                        except Exception as e:
+                            logger.debug(f"Could not dispose profile DB pool for '{old_profile}': {e}")
                     continue
                 else:
                     # User closed the app

@@ -224,9 +224,20 @@ class CreatorWindow(
         QTimer.singleShot(250, self._warmup_creator_services)
 
         st = self.get_setting("theme")
-        if st: self.board_widget.set_theme(st)
+        c_light = self.get_setting("custom_board_light")
+        c_dark = self.get_setting("custom_board_dark")
+        c_themes = self.get_setting("custom_board_themes")
+        if st:
+            self.board_widget.set_theme(st, custom_light=c_light, custom_dark=c_dark, custom_themes=c_themes)
         shl = self.get_setting("highlight_color")
-        if shl: self.board_widget.set_highlight_color(shl)
+        c_hl_hex = self.get_setting("custom_highlight_color")
+        c_hl_op = self.get_setting("custom_highlight_opacity")
+        if shl:
+            self.board_widget.set_highlight_color(shl, custom_hex=c_hl_hex, custom_opacity_pct=c_hl_op)
+        p_set = self.get_setting("piece_set") or "merida"
+        p_scale = self.get_setting("piece_scale", 100)
+        if hasattr(self.board_widget, "set_piece_set"):
+            self.board_widget.set_piece_set(p_set, piece_scale=p_scale)
         slm = self.get_setting("show_legal_moves")
         self.board_widget.set_show_legal_moves(True if slm is None else bool(slm))
         d_pal = self.get_setting("drawing_palette") or "modern"

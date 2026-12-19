@@ -236,6 +236,63 @@ class TestRepoSettingsGeneralPage:
                 btn_del.click()
                 mock_dlg_cls.assert_called_once_with(levels, default_del_order=2, parent=settings_dialog)
 
+    def test_level_action_buttons_tooltip_stays_light_on_reuse(self, settings_dialog, creator_backend, qapp):
+        """Aktions-Container in Level-Tabelle ist sauber gescoped und _GlobalTooltipFixFilter
+        hält Tooltips auch bei QTipLabel::reuseTip() (StyleChange ohne Show) im Light-Mode."""
+        from PyQt6.QtCore import QPoint
+        from PyQt6.QtWidgets import QPushButton, QToolTip, QWidget, QHBoxLayout
+        from opening_fenix.gui.styles import setup_light_palette, get_tooltip_style
+
+        setup_light_palette(qapp)
+
+        with patch.object(
+            creator_backend,
+            "get_repertoire_levels",
+            return_value=[{"id": 1, "name": "Level 1", "order": 1, "target_elo": 1800}],
+        ):
+            settings_dialog.refresh_creator_info()
+            act_w = settings_dialog.tbl_cr_levels.cellWidget(0, 3)
+            assert act_w is not None
+            assert act_w.objectName() == "LevelActionsWidget"
+            assert "QWidget#LevelActionsWidget" in act_w.styleSheet()
+
+        # Also verify _GlobalTooltipFixFilter directly against an unscoped transparent parent
+        # when transitioning between adjacent buttons (triggering QTipLabel::reuseTip()).
+        unscoped = QWidget(settings_dialog)
+        unscoped.setStyleSheet("background: transparent;")
+        hl = QHBoxLayout(unscoped)
+        btn_a = QPushButton("A", unscoped)
+        btn_a.setToolTip("Level umbenennen")
+        btn_b = QPushButton("B", unscoped)
+        btn_b.setToolTip("Ziel-Elo ändern")
+        hl.addWidget(btn_a)
+        hl.addWidget(btn_b)
+        unscoped.show()
+        qapp.processEvents()
+
+        try:
+            QToolTip.showText(btn_a.mapToGlobal(QPoint(5, 5)), btn_a.toolTip(), btn_a)
+            qapp.processEvents()
+            QToolTip.showText(btn_b.mapToGlobal(QPoint(5, 5)), btn_b.toolTip(), btn_b)
+            qapp.processEvents()
+
+            tip = next(
+                (
+                    w
+                    for w in qapp.topLevelWidgets()
+                    if w.objectName() == "qtooltip_label" or w.metaObject().className() == "QTipLabel"
+                ),
+                None,
+            )
+            assert tip is not None
+            assert tip.styleSheet() == get_tooltip_style()
+            img = tip.grab().toImage()
+            assert img.pixelColor(img.width() - 4, img.height() - 4).name() == "#ffffff"
+        finally:
+            QToolTip.hideText()
+            unscoped.close()
+            qapp.processEvents()
+
     def test_level_groupbox_size_policy(self, settings_dialog):
         """g_levels besitzt Maximum Vertical SizePolicy um übermäßige Höhe zu verhindern."""
         from PyQt6.QtWidgets import QSizePolicy
