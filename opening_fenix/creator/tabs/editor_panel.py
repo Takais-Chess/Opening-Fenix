@@ -459,6 +459,12 @@ class EditorPanelMixin:
                 layout.setStretch(2, 0)
             
         self.active_comment_lang = lang_code.lower()
+        if (
+            getattr(self, "backend", None)
+            and getattr(self.backend, "active_repo_name", None)
+            and hasattr(self.backend, "set_meta")
+        ):
+            self.backend.set_meta("creator_last_comment_lang", self.active_comment_lang)
         
         self.block_signals_details(True)
         from opening_fenix.core.utils import clean_chessbase_annotations
@@ -879,6 +885,10 @@ class EditorPanelMixin:
                 tr_ui("creator.db_label", "Datenbank: {elo}", elo=get_elo_display(internal_cat))
             )
 
+        # Keep primary analysis DB selector synced with repertoire Elo
+        if hasattr(self, 'primary_db_card'):
+            self.primary_db_card.set_category(internal_cat, block_signals=True)
+
         # Clear cache in backend so old Elo cached stats are flushed
         if hasattr(self, 'backend') and self.backend:
             self.backend.clear_cache()
@@ -893,6 +903,49 @@ class EditorPanelMixin:
         if hasattr(self, 'board_widget') and self.board_widget and hasattr(self.board_widget, 'board') and self.board_widget.board:
             fen = self.board_widget.board.fen()
             self.trigger_background_enrichment(fen)
+
+    def _load_saved_comment_lang_or_autoselect(self):
+        """Loads the last used comment language for this repertoire, or auto-detects from comments."""
+        if not self.backend or not self.backend.active_repo_name:
+            return
+
+        saved_lang = self.backend.get_meta("creator_last_comment_lang", None) if hasattr(self.backend, "get_meta") else None
+        if isinstance(saved_lang, str) and saved_lang.strip():
+            resolved = saved_lang.strip().lower()
+        else:
+            from opening_fenix.core.chess_text import resolve_auto_comment_language
+            from opening_fenix.core.paths import get_repertoire_db_path
+            from opening_fenix.core.services.repertoire_core_service import (
+                _fetch_repertoire_comment_language_data_fast,
+            )
+
+            repo_name = self.backend.active_repo_name
+            is_test = bool(getattr(self.backend, "is_test", False))
+            db_path = get_repertoire_db_path(repo_name, is_test=is_test)
+            available_langs, comment_stats = _fetch_repertoire_comment_language_data_fast(
+                repo_name, db_path=db_path
+            )
+            repo_meta_lang = self.backend.get_meta("comment_language", None) if hasattr(self.backend, "get_meta") else None
+            notation_lang = self.get_notation_lang() if hasattr(self, "get_notation_lang") else "de"
+            resolved = resolve_auto_comment_language(
+                app_lang=notation_lang,
+                available_langs=available_langs,
+                repo_meta_lang=repo_meta_lang,
+                fallback_lang=notation_lang or "de",
+                comment_stats=comment_stats,
+            )
+
+        self.active_comment_lang = resolved
+        if getattr(self, "dual_comment_mode", False):
+            self.dual_comment_mode = False
+            if hasattr(self, "dual_bridge_bar"):
+                self.dual_bridge_bar.setVisible(False)
+            if hasattr(self, "txt_c_dual"):
+                self.txt_c_dual.setVisible(False)
+        if hasattr(self, "btn_lang_comment") and self.btn_lang_comment is not None:
+            self.update_comment_lang_button_style()
+        self._update_variant_inputs_display()
+        self._refresh_spell_checkers()
 
     def _load_saved_elo_or_autoselect(self):
         """Loads the last used ELO category from DB, or auto-selects based on description."""
@@ -991,13 +1044,13 @@ class EditorPanelMixin:
 
         # Determine dynamic font size based on width
         if total_width < scale(200):
-            fs = 8.5
-        elif total_width < scale(240):
             fs = 9.5
-        elif total_width < scale(280):
+        elif total_width < scale(240):
             fs = 10.5
-        else:
+        elif total_width < scale(280):
             fs = 11.5
+        else:
+            fs = 12.5
 
         font = self.table_engine.font()
         if font.pointSizeF() != float(fs):
@@ -1063,8 +1116,7 @@ class EditorPanelMixin:
         self.table_engine.setColumnWidth(1, w_depth)
         header.blockSignals(False)
 
-    def on_common_move_double_click(self, row, column):
-        uci = self.table_common_moves.item(row, 0).data(Qt.ItemDataRole.UserRole)
+    def _play_common_move_uci(self, uci):
         if uci:
             self.save_current_details_now()
             try:
@@ -1082,81 +1134,217 @@ class EditorPanelMixin:
             except Exception:
                 pass
 
-    def resize_common_moves_columns(self):
-        if not hasattr(self, 'table_common_moves'):
-            return
-        total_width = self.table_common_moves.viewport().width()
-        if total_width <= 0:
-            return
-            
-        # Determine dynamic font size based on width
-        if total_width < scale(220):
-            fs = 8
-        elif total_width < scale(260):
-            fs = 8.5
-        elif total_width < scale(300):
-            fs = 9
-        elif total_width < scale(340):
-            fs = 10
-        elif total_width < scale(380):
-            fs = 11
-        else:
-            fs = 12
-            
-        # Apply font size to the table
-        font = self.table_common_moves.font()
-        font.setPointSizeF(float(fs))
-        self.table_common_moves.setFont(font)
-            
-        # Apply font size to horizontal header
-        header = self.table_common_moves.horizontalHeader()
-        header_font = header.font()
-        header_font.setPointSizeF(float(fs))
-        header.setFont(header_font)
-            
-        # Dynamic labels to save space when narrow
-        if total_width < scale(280):
-            labels = [
-                tr_ui("creator.common_col_move_short", "Zug"),
-                tr_ui("creator.common_col_games_short", "Part."),
-                tr_ui("creator.common_col_white_short", "W %"),
-                tr_ui("creator.common_col_black_short", "S %"),
-                tr_ui("creator.common_col_draw_short", "R %")
-            ]
-        else:
-            labels = [
-                tr_ui("creator.common_col_move", "Zug"),
-                tr_ui("creator.common_col_games", "Partien"),
-                tr_ui("creator.common_col_white", "Weiß %"),
-                tr_ui("creator.common_col_black", "Schwarz %"),
-                tr_ui("creator.common_col_draw", "Remis %")
-            ]
-            
-        current_labels = [self.table_common_moves.horizontalHeaderItem(i).text() for i in range(5) if self.table_common_moves.horizontalHeaderItem(i)]
-        if current_labels != labels:
-            self.table_common_moves.setHorizontalHeaderLabels(labels)
+    def on_common_move_double_click(self, row, column):
+        item = self.table_common_moves.item(row, 0)
+        if item:
+            self._play_common_move_uci(item.data(Qt.ItemDataRole.UserRole))
 
-        # Smart percentage suffix: omit % when narrow to prevent ellipsis truncation (e.g. 42% -> 42)
-        suffix = "%" if total_width >= scale(230) else ""
-        for r in range(self.table_common_moves.rowCount()):
-            for c in (2, 3, 4):
-                it = self.table_common_moves.item(r, c)
-                if it and it.text():
-                    raw = it.text().rstrip('%')
-                    if raw.isdigit():
-                        new_txt = f"{raw}{suffix}"
-                        if it.text() != new_txt:
-                            it.setText(new_txt)
-            
-        # Proportions: Move and Played columns fit content exactly.
-        # White %, Black %, Draw % columns share remaining space equally, avoiding text dots.
-        header.blockSignals(True)
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
-        header.blockSignals(False)
+    def resize_common_moves_columns(self):
+        if hasattr(self, 'primary_db_card'):
+            self.primary_db_card.resize_columns()
+        if hasattr(self, 'secondary_db_card') and not self.secondary_db_card.isHidden():
+            self.secondary_db_card.resize_columns()
+
+    def _on_primary_db_changed(self, internal_cat: str):
+        self._refresh_analysis_databases()
+
+    def _on_secondary_db_changed(self, internal_cat: str):
+        if hasattr(self, 'config') and self.config is not None:
+            self.config["analysis_second_db_elo"] = str(internal_cat)
+            if hasattr(self, 'save_config'):
+                self.save_config()
+        self._refresh_analysis_databases()
+
+    def _toggle_second_db(self):
+        if not hasattr(self, 'secondary_db_card'):
+            return
+        new_visible = self.secondary_db_card.isHidden()
+        self.secondary_db_card.setVisible(new_visible)
+        if hasattr(self, 'primary_db_card'):
+            self.primary_db_card.set_second_db_open(new_visible)
+        if hasattr(self, 'config') and self.config is not None:
+            self.config["analysis_second_db_enabled"] = new_visible
+            self.config["analysis_second_db_elo"] = self.secondary_db_card.current_category()
+            if hasattr(self, 'save_config'):
+                self.save_config()
+        if new_visible:
+            if hasattr(self, 'db_splitter'):
+                total_h = max(self.db_splitter.height(), scale(240))
+                self.db_splitter.setSizes([total_h // 2, total_h // 2])
+            self._refresh_analysis_databases()
+            self.secondary_db_card.resize_columns()
+
+    def _hide_second_db(self):
+        if not hasattr(self, 'secondary_db_card'):
+            return
+        self.secondary_db_card.setVisible(False)
+        if hasattr(self, 'primary_db_card'):
+            self.primary_db_card.set_second_db_open(False)
+        if hasattr(self, 'config') and self.config is not None:
+            self.config["analysis_second_db_enabled"] = False
+            if hasattr(self, 'save_config'):
+                self.save_config()
+
+    def _on_db_token_setup_requested(self):
+        """Open LichessTokenDialog directly from an empty DB card and retry loading on save."""
+        from opening_fenix.gui.dialogs.lichess_token_dialog import LichessTokenDialog
+        from opening_fenix.core.services.lichess_service import is_valid_token_string
+
+        current_token = (self.config or {}).get("lichess_token", "") if hasattr(self, "config") else ""
+        dlg = LichessTokenDialog(self, current_token=current_token)
+        if dlg.exec():
+            new_token = dlg.get_token()
+            if hasattr(self, "config") and self.config is not None:
+                self.config["lichess_token"] = new_token
+                if hasattr(self, "save_config"):
+                    self.save_config()
+            if is_valid_token_string(new_token):
+                if hasattr(self, "_lichess_live_fetched"):
+                    self._lichess_live_fetched.clear()
+                for card in self._visible_db_cards():
+                    if card.table.rowCount() == 0:
+                        self._on_manual_db_fetch(card.current_category())
+
+    def _on_manual_db_fetch(self, elo_category: str):
+        if not getattr(self, 'backend', None) or not self.backend.active_repo_name:
+            return
+        fen = ""
+        if getattr(self, 'board_widget', None) and getattr(self.board_widget, 'board', None):
+            fen = self.board_widget.board.fen()
+        clean_fen = " ".join(fen.strip().split()[:4]) if fen else ""
+        if not clean_fen:
+            return
+        key = (clean_fen, elo_category)
+        if hasattr(self, '_lichess_live_fetched'):
+            self._lichess_live_fetched.discard(key)
+        if hasattr(self, '_lichess_live_pending'):
+            self._lichess_live_pending.add(key)
+        for card in self._visible_db_cards():
+            if card.current_category() == elo_category:
+                card.set_loading(True)
+        self._dispatch_live_db_fetches()
+
+    def _visible_db_cards(self):
+        cards = []
+        if hasattr(self, 'primary_db_card'):
+            cards.append(self.primary_db_card)
+        if hasattr(self, 'secondary_db_card') and not self.secondary_db_card.isHidden():
+            cards.append(self.secondary_db_card)
+        return cards
+
+    def _schedule_live_db_fetch(self, fen: str, elo_category: str):
+        import os
+        if os.environ.get("OPENING_FENIX_NO_LIVE_LICHESS"):
+            return
+        if not getattr(self, 'backend', None) or not self.backend.active_repo_name:
+            return
+        if not self.isVisible():
+            return
+        clean_fen = " ".join(fen.strip().split()[:4]) if fen else ""
+        if not clean_fen:
+            return
+        key = (clean_fen, elo_category)
+        fetched = getattr(self, '_lichess_live_fetched', None)
+        pending = getattr(self, '_lichess_live_pending', None)
+        timer = getattr(self, '_lichess_live_timer', None)
+        if fetched is None or pending is None or timer is None:
+            return
+        if key in fetched or key in pending:
+            return
+        pending.add(key)
+        timer.start()
+
+    def _dispatch_live_db_fetches(self):
+        if not getattr(self, 'backend', None) or not self.backend.active_repo_name:
+            return
+        pending = getattr(self, '_lichess_live_pending', None)
+        if not pending:
+            return
+        batch = list(pending)
+        pending.clear()
+        repo_name = self.backend.active_repo_name
+        threads = getattr(self, '_lichess_live_threads', None)
+        if threads is None:
+            return
+
+        token = (self.config or {}).get("lichess_token") if hasattr(self, "config") else None
+
+        for clean_fen, elo_cat in batch:
+            t = _cw_mod().LichessPositionFetchThread(repo_name, clean_fen, elo_cat, token=token)
+
+            def _on_done(success, msg, c_fen, cat, thread=t):
+                if hasattr(self, '_lichess_live_threads') and thread in self._lichess_live_threads:
+                    self._lichess_live_threads.remove(thread)
+                if hasattr(self, '_lichess_live_fetched'):
+                    self._lichess_live_fetched.add((c_fen, cat))
+                if success and msg == "fetched":
+                    if hasattr(self, 'backend') and self.backend:
+                        self.backend.clear_cache(graph_changed=False)
+                # Guard against stale/deleted widgets
+                try:
+                    cur_fen = ""
+                    if getattr(self, 'board_widget', None) and getattr(self.board_widget, 'board', None):
+                        cur_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
+                    if not success:
+                        if cur_fen == c_fen:
+                            for card in self._visible_db_cards():
+                                if card.current_category() == cat:
+                                    card.set_error_state(msg)
+                    elif hasattr(self, 'primary_db_card') and self.primary_db_card:
+                        self._refresh_analysis_databases(allow_live_fetch=False)
+                except RuntimeError:
+                    pass
+
+            t.finished_signal.connect(_on_done)
+            if hasattr(t, "finished") and hasattr(t, "deleteLater"):
+                t.finished.connect(t.deleteLater)
+            threads.append(t)
+            t.start(QThread.Priority.LowPriority)
+
+    def _refresh_analysis_databases(self, fen=None, candidates=None, allow_live_fetch: bool = True):
+        if not hasattr(self, 'primary_db_card') or not getattr(self, 'backend', None):
+            return
+        if fen is None:
+            if getattr(self, 'board_widget', None) and getattr(self.board_widget, 'board', None):
+                fen = self.board_widget.board.fen()
+            else:
+                fen = ""
+        if candidates is None:
+            candidates = self.backend.get_candidate_moves(fen) if fen else []
+        repertoire_ucis = {c.get('uci') for c in (candidates or []) if c.get('uci')}
+        lang = self.get_notation_lang() if hasattr(self, 'get_notation_lang') else "de"
+        clean_fen = " ".join(fen.strip().split()[:4]) if fen else ""
+
+        cards = self._visible_db_cards()
+        categories_to_ensure = []
+        fetched_set = getattr(self, '_lichess_live_fetched', set())
+
+        for card in cards:
+            cat = card.current_category()
+            if cat not in categories_to_ensure:
+                categories_to_ensure.append(cat)
+            common_moves = self.backend.get_lichess_common_moves(fen, cat) if fen else []
+            total_games = sum(m.get('total', 0) for m in common_moves)
+            is_fetching = (
+                allow_live_fetch
+                and not common_moves
+                and bool(clean_fen)
+                and (clean_fen, cat) not in fetched_set
+                and self.isVisible()
+                and bool(self.backend.active_repo_name)
+            )
+            card.set_loading(is_fetching)
+            card.populate(common_moves, total_games, repertoire_ucis, lang)
+            if is_fetching:
+                self._schedule_live_db_fetch(fen, cat)
+
+        # Also auto-fetch the repertoire's defined Elo if neither open DB covers it
+        if allow_live_fetch and clean_fen and self.isVisible() and bool(self.backend.active_repo_name):
+            rep_elo = self.combo_lichess_cat.currentText() if hasattr(self, 'combo_lichess_cat') else ""
+            if rep_elo and rep_elo not in categories_to_ensure and (clean_fen, rep_elo) not in fetched_set:
+                rep_moves = self.backend.get_lichess_common_moves(fen, rep_elo)
+                if not rep_moves:
+                    self._schedule_live_db_fetch(fen, rep_elo)
 
     def on_board_move(self, move):
         if not self.backend.active_repo_name: return
@@ -1311,7 +1499,7 @@ class EditorPanelMixin:
                 action.setFont(font)
                 action.setData("current")
                 menu.setDefaultAction(action)
-                action.triggered.connect(lambda checked=False: self.go_back())
+                action.triggered.connect(lambda checked=False: self.go_back(select_return_move=True))
             else:
                 label = tr_ui("creator.back_menu_move_from", "Zug aus: {move}", move=disp_san)
                 action = menu.addAction(label)
@@ -1353,15 +1541,16 @@ class EditorPanelMixin:
         self.play_sound("capture" if 'x' in move_san else "move")
         self.set_board_to_fen(parent_fen)
 
-    def go_back(self):
+    def go_back(self, select_return_move=False):
         self.save_current_details_now()
         if len(self.board_widget.board.move_stack) > 0:
             last_move = self.board_widget.board.peek()
             undone_uci = last_move.uci()
             is_cap = self.board_widget.board.is_capture(last_move)
             self.board_widget.board.pop()
-            self._pending_back_select_uci = undone_uci
-            self._pending_back_select_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
+            if select_return_move:
+                self._pending_back_select_uci = undone_uci
+                self._pending_back_select_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
             self.board_widget.update()
             self.play_sound("capture" if is_cap else "move")
             self.update_ui_from_fen()
@@ -1734,48 +1923,8 @@ class EditorPanelMixin:
         finally:
             self.tree_widget.setUpdatesEnabled(True)
         
-        # Update Common Moves Table
-        self.table_common_moves.setUpdatesEnabled(False)
-        try:
-            display_moves = common_moves[:10]
-            self.table_common_moves.setRowCount(len(display_moves))
-            for r, mv in enumerate(display_moves):
-                lang = self.get_notation_lang()
-                item_san = QTableWidgetItem(localize_san(mv['san'], lang))
-                item_san.setData(Qt.ItemDataRole.UserRole, mv['uci']) # Store UCI for double click
-                item_san.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_common_moves.setItem(r, 0, item_san)
-                
-                # Format number of games (e.g. 841k or 1.2M) to save space
-                games_count = mv['total']
-                if games_count >= 1_000_000:
-                    games_str = f"{games_count / 1_000_000:.1f}M"
-                elif games_count >= 1000:
-                    games_str = f"{games_count / 1000:.1f}k" if games_count < 100_000 else f"{games_count / 1000:.0f}k"
-                else:
-                    games_str = str(games_count)
-                item_games = QTableWidgetItem(games_str)
-                item_games.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_common_moves.setItem(r, 1, item_games)
-                
-                total_w = self.table_common_moves.viewport().width()
-                suffix = "%" if (total_w <= 0 or total_w >= scale(230)) else ""
-                
-                item_white = QTableWidgetItem(f"{round(mv['white_pct'])}{suffix}")
-                item_white.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_common_moves.setItem(r, 2, item_white)
-                
-                item_black = QTableWidgetItem(f"{round(mv['black_pct'])}{suffix}")
-                item_black.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_common_moves.setItem(r, 3, item_black)
-                
-                item_draw = QTableWidgetItem(f"{round(mv['draw_pct'])}{suffix}")
-                item_draw.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_common_moves.setItem(r, 4, item_draw)
-
-            self.resize_common_moves_columns()
-        finally:
-            self.table_common_moves.setUpdatesEnabled(True)
+        # Update Analysis Database Card(s)
+        self._refresh_analysis_databases(f, cs)
 
         self.update_board_arrows(candidates=cs)
         
@@ -2303,11 +2452,23 @@ class EditorPanelMixin:
         # POLISH: Added "..." to indicate it's thinking
     def _on_engine_toggle_toggled(self, checked):
         if checked:
-            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_stop", "⏹ Analyse stoppen"))
-            self.btn_engine_toggle.setStyleSheet(f"background-color: {COLORS['error_red']}; color: white; border-radius: 18px;")
+            txt = tr_ui("creator.btn_engine_stop", "⏹ Analyse stoppen")
+            self.btn_engine_toggle.setText(txt)
+            self.btn_engine_toggle.setToolTip(txt)
+            if hasattr(self, 'lbl_engine_meta_sub') and self.lbl_engine_meta_sub:
+                self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_running", "Analysiert..."))
         else:
-            self.btn_engine_toggle.setText(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
-            self.btn_engine_toggle.setStyleSheet(f"background-color: {COLORS['success_green']}; color: white; border-radius: 18px;")
+            txt = tr_ui("creator.btn_engine_start", "▶ Analyse starten")
+            self.btn_engine_toggle.setText(txt)
+            self.btn_engine_toggle.setToolTip(txt)
+            if hasattr(self, 'lbl_engine_big_score') and self.lbl_engine_big_score:
+                self.lbl_engine_big_score.hide()
+                self.lbl_engine_big_score.setText("")
+            if hasattr(self, 'lbl_engine_meta_sub') and self.lbl_engine_meta_sub:
+                self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_idle", "Lokale Engine"))
+            if hasattr(self, 'engine_eval_bar') and self.engine_eval_bar:
+                self.engine_eval_bar.reset()
+        self.btn_engine_toggle.update()
         self.toggle_engine(checked)
 
     def _on_engine_setting_changed(self):
@@ -2380,6 +2541,10 @@ class EditorPanelMixin:
         if not d:
             return
         if isinstance(d[0], str):
+            if hasattr(self, 'engine_eval_bar') and self.engine_eval_bar:
+                self.engine_eval_bar.reset()
+            if hasattr(self, 'lbl_engine_big_score') and self.lbl_engine_big_score:
+                self.lbl_engine_big_score.hide()
             self.table_engine.setUpdatesEnabled(False)
             try:
                 self.table_engine.setRowCount(1)
@@ -2431,6 +2596,20 @@ class EditorPanelMixin:
                 it2.setData(Qt.ItemDataRole.UserRole, l.get('first_uci') or None)
         finally:
             self.table_engine.setUpdatesEnabled(True)
+        if hasattr(self, 'engine_eval_bar') and self.engine_eval_bar and isinstance(d[0], dict):
+            top_score = str(d[0].get('score', ''))
+            top_depth = str(d[0].get('depth', ''))
+            self.engine_eval_bar.set_evaluation(top_score, top_depth)
+            if hasattr(self, 'lbl_engine_big_score') and self.lbl_engine_big_score:
+                if top_score:
+                    self.lbl_engine_big_score.setText(top_score)
+                    self.lbl_engine_big_score.show()
+                else:
+                    self.lbl_engine_big_score.hide()
+            if hasattr(self, 'lbl_engine_meta_sub') and self.lbl_engine_meta_sub and top_depth:
+                self.lbl_engine_meta_sub.setText(
+                    tr_ui("creator.engine_depth_badge", "Tiefe {depth}", depth=top_depth)
+                )
 
     def on_db_update(self, f, d, e):
         if getattr(self, '_pending_db_eval', None) is not None and self._pending_db_eval[0] != f:

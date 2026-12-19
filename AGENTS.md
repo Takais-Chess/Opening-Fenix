@@ -36,6 +36,7 @@ Concise guide for AI coding agents working in Opening Fenix.
 - **Cloud Sync:** When configured, live SQLite DBs run in `<default_user_dir>/local_workspace/` so cloud clients never corrupt open WAL files.
 - **MSIX / Store builds:** `is_store_version()` switches update checks and writable paths (`LocalCache\Roaming\Opening Fenix`).
 - **Logging:** `opening_fenix/core/logger.py` uses a 2 MB `RotatingFileHandler` at `INFO` level. Set `OPENING_FENIX_DEBUG=1` for `DEBUG` logs.
+- **Qt Popup Styling Rule (Windows):** Never call unscoped `setStyleSheet("background-color: transparent;")` on container widgets (`QWidget`, `QStackedWidget`, `QFrame`). Qt cascades unscoped rules into child `QComboBox` popups (`QComboBoxPrivateContainer`) and tooltips, turning top-level popups solid black on Windows. Always scope by `#ObjectName { background-color: transparent; }` or use `setAutoFillBackground(False)`. (`_GlobalTooltipFixFilter` in `gui/styles.py` also enforces light-mode styling on `QTipLabel` and `QComboBoxPrivateContainer` as an app-wide safety net.)
 
 ## 7. Key Module Map
 | Domain | Primary Files |

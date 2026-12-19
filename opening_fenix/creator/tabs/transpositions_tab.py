@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
     QComboBox, QHeaderView, QMenu, QTableWidget, QTableWidgetItem, QApplication, QStackedWidget, QAbstractItemView, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QTimer, QPoint, QSize, QThread
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QFont
 
 from opening_fenix.core.models import Move, RepertoireMove, LichessData
 from opening_fenix.core.utils import get_repertoire_db_path, format_move_notation, resolve_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
@@ -27,7 +27,7 @@ from opening_fenix.core.translation import tr_ui
 
 from opening_fenix.creator.widgets import (
     ElidedStatusLabel, AutoShrinkPillButton,
-    _ClickableAuditFrame,
+    _ClickableAuditFrame, CandidateMoveItemDelegate,
 )
 
 
@@ -62,26 +62,7 @@ class TranspositionsTabMixin:
         h_toolbar = QHBoxLayout()
         h_toolbar.setSpacing(scale(6))
 
-        # Left: Visible Guide pill + Live Status Pill
-        self.btn_transpos_info = QPushButton(tr_ui("creator.transpos_btn_guide_short", "Hilfe"))
-        self.btn_transpos_info.setIcon(get_audit_icon("info", 13, "#5d4037"))
-        self.btn_transpos_info.setIconSize(QSize(scale(13), scale(13)))
-        self.btn_transpos_info.setMinimumHeight(scale(28))
-        self.btn_transpos_info.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_transpos_info.setToolTip(tr_ui("creator.transpositions_info_btn_tooltip", "Hilfe zu Überleitungen & Funktionen anzeigen"))
-        self.btn_transpos_info.setStyleSheet(self._hole_ghost_btn_style(radius=14) + f"\nQPushButton {{ padding: 0 {scale(10)}px; font-size: {scale(12)}px; }}")
-        self.btn_transpos_info.clicked.connect(self.show_transpositions_info_dialog)
-        h_toolbar.addWidget(self.btn_transpos_info)
-
-        self.lbl_transpos_status = ElidedStatusLabel("")
-        self.lbl_transpos_status.setStyleSheet(f"color: {COLORS['light_text']}; font-size: {scale(12)}px; background: transparent; border: none;")
-        self.lbl_transpos_status.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        self.lbl_transpos_status.setMaximumWidth(scale(220))
-        h_toolbar.addWidget(self.lbl_transpos_status)
-        h_toolbar.addStretch(1)
-        self.lbl_global_transpos_status = self.lbl_transpos_status
-
-        # Right: Local action (Deep Search) | Hairline divider | Repertoire actions (Scan + Saved) | Engine Depth Popover
+        # Left: Local action (Deep Search) | Hairline divider | Repertoire actions (Scan + Saved)
         self.btn_deep_transpos = AutoShrinkPillButton(tr_ui("creator.transpos_btn_deep_clean", "Tiefensuche"))
         self.btn_deep_transpos.setIcon(get_audit_icon("search", 13, "#5d4037"))
         self.btn_deep_transpos.setIconSize(QSize(scale(13), scale(13)))
@@ -98,10 +79,10 @@ class TranspositionsTabMixin:
         h_toolbar.addWidget(sep_scope)
 
         self.btn_global_transpos_scan = AutoShrinkPillButton(tr_ui("creator.transpos_btn_scan_clean", "2-Zug-Scan"))
-        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#9a3412"))
+        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#5d4037"))
         self.btn_global_transpos_scan.setIconSize(QSize(scale(13), scale(13)))
         self.btn_global_transpos_scan.setMinimumHeight(scale(28))
-        self.btn_global_transpos_scan.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_primary_btn_style(dirty=False, radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
+        self.btn_global_transpos_scan.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_ghost_btn_style(radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
         self.btn_global_transpos_scan.setToolTip(tr_ui("creator.transpos_btn_scan_tooltip", "Scannt das gesamte Repertoire nach möglichen Überleitungen und Zugumstellungen."))
         self.btn_global_transpos_scan.clicked.connect(self.run_global_transpos_scan)
         h_toolbar.addWidget(self.btn_global_transpos_scan)
@@ -121,6 +102,28 @@ class TranspositionsTabMixin:
 
         # Backwards compatibility alias for tests and legacy callers
         self.btn_recheck_unadded = self.btn_show_unadded
+
+        # Middle: Live Status Pill (hidden when empty)
+        self.lbl_transpos_status = ElidedStatusLabel("")
+        self.lbl_transpos_status.setStyleSheet(f"color: {COLORS['light_text']}; font-size: {scale(12)}px; background: transparent; border: none;")
+        self.lbl_transpos_status.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self.lbl_transpos_status.setMaximumWidth(scale(380))
+        self.lbl_transpos_status.setVisible(False)
+        h_toolbar.addWidget(self.lbl_transpos_status)
+        h_toolbar.addStretch(1)
+        self.lbl_global_transpos_status = self.lbl_transpos_status
+
+        # Right: Compact ? Help button + Engine Depth Popover Gear
+        self.btn_transpos_info = QPushButton("?")
+        self.btn_transpos_info.setFixedSize(scale(28), scale(28))
+        self.btn_transpos_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_transpos_info.setToolTip(tr_ui("creator.transpositions_info_btn_tooltip", "Hilfe zu Überleitungen & Funktionen anzeigen"))
+        self.btn_transpos_info.setStyleSheet(
+            self._hole_ghost_btn_style(radius=14)
+            + f"\nQPushButton {{ padding: 0px; font-size: {scale(13)}px; font-weight: 700; color: {COLORS['light_text']}; }}"
+        )
+        self.btn_transpos_info.clicked.connect(self.show_transpositions_info_dialog)
+        h_toolbar.addWidget(self.btn_transpos_info)
 
         self.btn_transpos_settings = QPushButton()
         self.btn_transpos_settings.setIcon(get_settings_gear_icon(14))
@@ -142,6 +145,8 @@ class TranspositionsTabMixin:
 
         # ── Unified 5-Column Table ──────────────────────────────────────
         self.table_transpositions = QTableWidget(0, 5)
+        self.table_transpositions.setObjectName("TranspositionsTable")
+        self.table_transpositions.setItemDelegate(CandidateMoveItemDelegate(self.table_transpositions))
         self.table_transpositions.setWordWrap(True)
         self.table_transpositions.setHorizontalHeaderLabels([
             tr_ui("creator.transpositions_header_move", "Zug / Zugfolge"),
@@ -155,30 +160,33 @@ class TranspositionsTabMixin:
         self.table_transpositions.verticalHeader().setVisible(False)
         self.table_transpositions.verticalHeader().setDefaultSectionSize(scale(38))
         self.table_transpositions.verticalHeader().setMinimumSectionSize(scale(36))
-        self.table_transpositions.setAlternatingRowColors(True)
+        self.table_transpositions.setAlternatingRowColors(False)
         self.table_transpositions.itemDoubleClicked.connect(self.on_transposition_double_clicked)
         self.table_transpositions.itemClicked.connect(self.on_transposition_clicked)
         self.table_transpositions.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table_transpositions.customContextMenuRequested.connect(self.on_transposition_context_menu)
         self.table_transpositions.setStyleSheet(f"""
-            QTableWidget {{
+            QTableWidget#TranspositionsTable {{
                 background-color: transparent;
                 border: none;
                 outline: none;
-                selection-background-color: rgba(211, 84, 0, 0.15);
-                selection-color: {COLORS['brown_text']};
+                selection-background-color: transparent;
+                selection-color: {COLORS['selection_soft_text']};
             }}
-            QTableWidget::item {{
+            QTableWidget#TranspositionsTable::item {{
                 border-bottom: 1px solid rgba(0, 0, 0, 0.05);
                 padding: {scale(4)}px;
                 border-radius: 0px;
             }}
-            QTableWidget::item:hover {{
+            QTableWidget#TranspositionsTable::item:hover:!selected {{
                 background-color: rgba(211, 84, 0, 0.08);
             }}
-            QTableWidget::item:selected {{
-                background-color: rgba(211, 84, 0, 0.15);
-                color: {COLORS['brown_text']};
+            QTableWidget#TranspositionsTable::item:selected,
+            QTableWidget#TranspositionsTable::item:selected:!active,
+            QTableWidget#TranspositionsTable::item:selected:hover {{
+                background-color: transparent;
+                color: {COLORS['selection_soft_text']};
+                border-bottom: 1px solid transparent;
                 border-radius: 0px;
             }}
             {get_tooltip_style()}
@@ -299,7 +307,7 @@ class TranspositionsTabMixin:
         cs_hdr = QHBoxLayout()
         cs_hdr.setSpacing(scale(6))
         cs_ico = QLabel()
-        cs_ico.setPixmap(get_audit_icon("globe", 15, "#9a3412").pixmap(scale(15), scale(15)))
+        cs_ico.setPixmap(get_audit_icon("globe", 15, "#5d4037").pixmap(scale(15), scale(15)))
         cs_ico.setStyleSheet("background: transparent;")
         cs_hdr.addWidget(cs_ico, 0, Qt.AlignmentFlag.AlignTop)
         cs_title = QLabel(tr_ui("creator.transpos_card_scan_title", "Repertoire nach 2-Zug-Überleitungen scannen"))
@@ -321,7 +329,7 @@ class TranspositionsTabMixin:
         self.btn_empty_scan_all = QPushButton(tr_ui("creator.transpos_card_scan_cta", "Scannen →"))
         self.btn_empty_scan_all.setFixedHeight(scale(28))
         self.btn_empty_scan_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_empty_scan_all.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=12) + f"\nQPushButton {{ padding: 0 {scale(12)}px; font-size: {scale(11)}px; }}")
+        self.btn_empty_scan_all.setStyleSheet(self._hole_ghost_btn_style(radius=12) + f"\nQPushButton {{ padding: 0 {scale(12)}px; font-size: {scale(11)}px; }}")
         self.btn_empty_scan_all.clicked.connect(self.run_global_transpos_scan)
         cs_foot.addWidget(self.btn_empty_scan_all)
         cs_l.addLayout(cs_foot)
@@ -579,26 +587,46 @@ class TranspositionsTabMixin:
                 {get_tooltip_style()}
             """)
         else:
-            btn.setIcon(get_audit_icon("history", 14, "#9a3412"))
+            btn.setIcon(get_audit_icon("history", 14, COLORS['selection_soft_text']))
             btn.setStyleSheet(f"""
                 QPushButton {{
                     padding: 0 {scale(10)}px;
                     font-size: {scale(12)}px;
                     font-weight: 700;
-                    background-color: rgba(243, 156, 18, 0.16);
-                    color: #9a3412;
-                    border: 1px solid #f39c12;
+                    background-color: {COLORS['selection_soft_bg']};
+                    color: {COLORS['selection_soft_text']};
+                    border: 1.5px solid {COLORS['burnt_orange']};
                     border-radius: {scale(15)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: rgba(243, 156, 18, 0.24);
-                    border-color: #f39c12;
+                    background-color: {COLORS['selection_soft_hover_bg']};
+                    border-color: {COLORS['burnt_orange']};
                 }}
                 {get_tooltip_style()}
             """)
 
     def _update_recheck_unadded_btn_style(self, checked):
         self._update_show_unadded_btn_style(checked)
+
+    def _apply_quality_item_style(self, item: QTableWidgetItem, quality: str, label: str):
+        """Applies high-contrast, readable foreground colors and weight to quality cells."""
+        q = (quality or "").lower()
+        lbl = label or ""
+        if lbl.strip() == "—":
+            item.setForeground(QColor(COLORS['light_text']))
+            return
+        if q == "ausgezeichnet" or "🟢" in lbl:
+            item.setForeground(QColor("#166534"))
+        elif q in ("solide", "möglich") or "🟡" in lbl:
+            item.setForeground(QColor("#92400e"))
+        elif q == "fehler" or "🔴" in lbl:
+            item.setForeground(QColor("#b91c1c"))
+        else:
+            item.setForeground(QColor(COLORS['light_text']))
+        if q != "loading":
+            f = item.font()
+            f.setWeight(QFont.Weight.DemiBold)
+            item.setFont(f)
 
     def _on_show_unadded_toggled(self, checked):
         self._update_show_unadded_btn_style(checked)
@@ -616,13 +644,9 @@ class TranspositionsTabMixin:
                 self._global_transpos_results = list(cached_items)
                 self._render_transpositions_table(rebuild_global=True)
                 if hasattr(self, "lbl_global_transpos_status"):
-                    self.lbl_global_transpos_status.setText(
-                        tr_ui("creator.transpos_status_loaded_unadded", f"✓ {len(cached_items)} nicht übernommene Überleitung(en) angezeigt.", count=len(cached_items))
-                    )
-                    self.lbl_global_transpos_status.setStyleSheet(
-                        f"background-color: rgba(46, 125, 50, 0.12); color: #2e7d32; "
-                        f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(46, 125, 50, 0.25);"
-                    )
+                    self.lbl_global_transpos_status.setText("")
+                    self.lbl_global_transpos_status.setStyleSheet("background: transparent; border: none;")
+                    self.lbl_global_transpos_status.setVisible(False)
             else:
                 self._global_transpos_results = []
                 self._render_transpositions_table(rebuild_global=True)
@@ -634,12 +658,14 @@ class TranspositionsTabMixin:
                         f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
                         f"font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
                     )
+                    self.lbl_global_transpos_status.setVisible(True)
         else:
             self._global_transpos_results = []
             self._render_transpositions_table(rebuild_global=True)
             if hasattr(self, "lbl_global_transpos_status"):
                 self.lbl_global_transpos_status.setText("")
                 self.lbl_global_transpos_status.setStyleSheet("background: transparent; border: none;")
+                self.lbl_global_transpos_status.setVisible(False)
 
     def _on_recheck_unadded_toggled(self, checked):
         self._on_show_unadded_toggled(checked)
@@ -857,12 +883,7 @@ class TranspositionsTabMixin:
                             p_qual_label = tr_ui("creator.tag_quality_excellent", "🟢 Ausgezeichnet") if p_qual == "ausgezeichnet" else tr_ui("creator.tag_quality_sound", "🟡 Solide")
                         qual_item = QTableWidgetItem(p_qual_label)
                         qual_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                        if p_qual == "ausgezeichnet" or (p_qual_label and "🟢" in p_qual_label):
-                            qual_item.setForeground(QColor(COLORS['success_green']))
-                        elif p_qual == "solide" or (p_qual_label and "🟡" in p_qual_label):
-                            qual_item.setForeground(QColor("#f1c40f"))
-                        else:
-                            qual_item.setForeground(QColor(COLORS['light_text']))
+                        self._apply_quality_item_style(qual_item, p_qual, p_qual_label)
                         self.table_transpositions.setItem(insert_r, 3, qual_item)
 
                         lvl_cell = self._create_transposition_level_cell(row_data)
@@ -1060,23 +1081,18 @@ class TranspositionsTabMixin:
         q = p.get("quality")
         if q == "ausgezeichnet":
             quality_label = tr_ui("creator.tag_quality_excellent", "🟢 Ausgezeichnet")
-            q_col = COLORS['success_green']
         elif q == "solide" or q == "möglich":
             quality_label = p.get("quality_label", tr_ui("creator.tag_quality_sound", "🟡 Solide"))
-            q_col = "#f1c40f"
         elif q == "fehler":
             quality_label = tr_ui("creator.transpositions_quality_errors", "🔴 mit Fehlern")
-            q_col = "#e74c3c"
         elif q == "loading":
             quality_label = tr_ui("creator.transpositions_quality_loading", "⏳ Laden...")
-            q_col = "rgba(255,255,255,0.4)"
         else:
             quality_label = p.get("quality_label", tr_ui("creator.transpositions_quality_possible", "🟡 Möglich"))
-            q_col = "#f1c40f"
 
         qual_item = QTableWidgetItem(quality_label)
         qual_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-        qual_item.setForeground(QColor(q_col))
+        self._apply_quality_item_style(qual_item, q, quality_label)
         self.table_transpositions.setItem(r, 3, qual_item)
 
         # Col 4: Level Buttons
@@ -1184,13 +1200,14 @@ class TranspositionsTabMixin:
                 self.table_transpositions.setRowHeight(sep_r, scale(32))
                 sep_text = tr_ui(
                     "creator.transpositions_global_separator",
-                    f"🌐 Gesamtes Repertoire ({len(global_items)} Überleitungen gefunden)",
+                    f"Gesamtes Repertoire ({len(global_items)} Überleitungen gefunden)",
                     count=len(global_items)
                 )
                 sep_item = QTableWidgetItem(sep_text)
+                sep_item.setIcon(get_audit_icon("globe", 14, "#5d4037"))
                 sep_item.setData(Qt.ItemDataRole.UserRole, "__separator__")
                 sep_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                sep_item.setForeground(QColor(COLORS['dark_accent']))
+                sep_item.setForeground(QColor(COLORS['brown_text']))
                 f = sep_item.font()
                 f.setBold(True)
                 f.setPixelSize(scale(13))
@@ -1253,13 +1270,12 @@ class TranspositionsTabMixin:
         # Col 3: Qualität
         if d == 1:
             item_qual = QTableWidgetItem("—")
-            item_qual.setForeground(QColor(COLORS['light_text']))
+            self._apply_quality_item_style(item_qual, "", "—")
         else:
             if not q_label:
                 q_label = tr_ui("creator.tag_quality_excellent", "🟢 Ausgezeichnet") if q == "ausgezeichnet" else tr_ui("creator.tag_quality_sound", "🟡 Solide")
             item_qual = QTableWidgetItem(q_label)
-            is_exc = (q == 'ausgezeichnet') or (q_label and '🟢' in q_label)
-            item_qual.setForeground(QColor(COLORS['success_green'] if is_exc else "#f1c40f"))
+            self._apply_quality_item_style(item_qual, q, q_label)
         item_qual.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table_transpositions.setItem(r, 3, item_qual)
 
@@ -1303,7 +1319,7 @@ class TranspositionsTabMixin:
             total_global_count = len(getattr(self, "_global_transpos_results", []))
             sep_text = tr_ui(
                 "creator.transpositions_global_separator",
-                f"🌐 Gesamtes Repertoire ({total_global_count} Überleitungen gefunden)",
+                f"Gesamtes Repertoire ({total_global_count} Überleitungen gefunden)",
                 count=total_global_count
             )
 
@@ -1312,9 +1328,10 @@ class TranspositionsTabMixin:
                 self.table_transpositions.insertRow(sep_r)
                 self.table_transpositions.setRowHeight(sep_r, scale(32))
                 sep_item = QTableWidgetItem(sep_text)
+                sep_item.setIcon(get_audit_icon("globe", 14, "#5d4037"))
                 sep_item.setData(Qt.ItemDataRole.UserRole, "__separator__")
                 sep_item.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-                sep_item.setForeground(QColor(COLORS['dark_accent']))
+                sep_item.setForeground(QColor(COLORS['brown_text']))
                 f = sep_item.font()
                 f.setBold(True)
                 f.setPixelSize(scale(13))
@@ -1390,11 +1407,13 @@ class TranspositionsTabMixin:
             if empty_btn is not None:
                 empty_btn.setEnabled(False)
             self.lbl_transpos_status.setText(tr_ui("creator.transpositions_indexing_status", "FEN-Index wird aufgebaut…"))
+            self.lbl_transpos_status.setVisible(True)
             return
 
         if self.lbl_transpos_status.text() == tr_ui("creator.transpositions_indexing_status", "FEN-Index wird aufgebaut…"):
             self.lbl_transpos_status.setText("")
             self.lbl_transpos_status.setStyleSheet(f"color: {COLORS['light_text']}; font-size: {scale(12)}px; background: transparent; border: none;")
+            self.lbl_transpos_status.setVisible(False)
 
         if self._bfs_running:
             depth = self._bfs_next_depth  # depth currently being searched
@@ -1437,6 +1456,7 @@ class TranspositionsTabMixin:
                 f"background-color: rgba(0, 0, 0, 0.05); color: {COLORS['light_text']}; "
                 f"font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.08);"
             )
+            self.lbl_transpos_status.setVisible(True)
             return
 
         fen = self.board_widget.board.fen()
@@ -1469,6 +1489,7 @@ class TranspositionsTabMixin:
         self._bfs_running = True
         self._update_deep_button_state()
         self.lbl_transpos_status.setText(tr_ui("creator.transpositions_status_searching_to", "Suche bis Tiefe {target_depth}…", target_depth=target_depth))
+        self.lbl_transpos_status.setVisible(True)
 
         t = BfsTranspositionThread(
             self._bfs_start_fen,
@@ -1486,6 +1507,7 @@ class TranspositionsTabMixin:
     def _on_bfs_progress(self, depth):
         """Show progress as the BFS thread moves from one depth to another."""
         self.lbl_transpos_status.setText(tr_ui("creator.transpositions_status_searching", "Suche Tiefe {depth}…", depth=depth))
+        self.lbl_transpos_status.setVisible(True)
 
     def _on_bfs_depth_complete(self, depth, raw_paths):
         """Called by BfsTranspositionThread ONLY when target_depth is finished."""
@@ -1495,6 +1517,7 @@ class TranspositionsTabMixin:
         if n == 0:
             # We finished the FULL search up to target_depth and found nothing
             self.lbl_transpos_status.setText(tr_ui("creator.transpositions_no_transpos_found", "Keine Transpositionen bis Tiefe {depth} gefunden.", depth=depth))
+            self.lbl_transpos_status.setVisible(True)
             # ONLY move to the next depth if everything was empty
             self._bfs_next_depth = depth + 1
             self._update_deep_button_state()
@@ -1508,6 +1531,7 @@ class TranspositionsTabMixin:
         self.lbl_transpos_status.setText(
             tr_ui("creator.transpositions_depth_complete", "Tiefe {depth} fertig — {count} Pfad/Pfade gefunden. Qualität wird bewertet…", depth=depth, count=n)
         )
+        self.lbl_transpos_status.setVisible(True)
         self._update_deep_button_state()
 
         ep = self.config.get("engine_path", "")
@@ -2051,7 +2075,7 @@ class TranspositionsTabMixin:
                 else:
                     sep_text = tr_ui(
                         "creator.transpositions_global_separator",
-                        f"🌐 Gesamtes Repertoire ({g_count} Überleitungen gefunden)",
+                        f"Gesamtes Repertoire ({g_count} Überleitungen gefunden)",
                         count=g_count
                     )
                     it_sep = self.table_transpositions.item(sep_row, 0)
@@ -2082,6 +2106,7 @@ class TranspositionsTabMixin:
             self.lbl_transpos_status.setText(
                 tr_ui("creator.transpositions_added_success", "✓ {move} zu Level {level} hinzugefügt.", move=move_label, level=f"{level_order} ({lvl_name})")
             )
+            self.lbl_transpos_status.setVisible(True)
 
     def add_all_1move_transpositions(self):
         """Adds all 1-move transpositions across the repertoire to their recommended levels."""
@@ -2145,6 +2170,7 @@ class TranspositionsTabMixin:
         if not items_to_add:
             if hasattr(self, "lbl_transpos_status"):
                 self.lbl_transpos_status.setText(tr_ui("creator.transpos_status_none_found", "Keine neuen 1-Zug-Überleitungen gefunden."))
+                self.lbl_transpos_status.setVisible(True)
             QMessageBox.information(
                 self,
                 tr_ui("creator.transpos_dlg_add_all_title", "1-Zug-Überleitungen übernehmen"),
@@ -2249,6 +2275,7 @@ class TranspositionsTabMixin:
         )
         if hasattr(self, "lbl_transpos_status"):
             self.lbl_transpos_status.setText(success_msg)
+            self.lbl_transpos_status.setVisible(True)
 
     def _adjust_transposition_table_columns(self):
         """Ensures all columns in the transpositions table have optimal sizing without clipping."""
@@ -2286,8 +2313,8 @@ class TranspositionsTabMixin:
         if max_cell_w > 0:
             needed_buttons_w = max_cell_w + scale(10)
         else:
-            # Compact formula: suggested button (~48px) + standard buttons (~30px each) + spacing + margins
-            needed_buttons_w = scale(48) + (levels_count - 1) * scale(30) + (levels_count - 1) * scale(3) + scale(12)
+            # Compact formula for split level pill: primary (~62px) + dropdown (~22px) + margins
+            needed_buttons_w = scale(92) if levels_count > 1 else scale(66)
 
         hdr_item = self.table_transpositions.horizontalHeaderItem(4)
         hdr_text = hdr_item.text() if hdr_item else "Zu Level"
@@ -2297,11 +2324,12 @@ class TranspositionsTabMixin:
         self.table_transpositions.setColumnWidth(4, int(final_w))
 
     def _create_transposition_level_cell(self, data: dict) -> QWidget:
-        """Creates a compact container widget with action buttons for all available reachable levels."""
+        """Creates a compact split pill button: one-click suggested level plus dropdown for other reachable levels."""
         container = QWidget()
+        container.setStyleSheet("background: transparent;")
         layout = QHBoxLayout(container)
         layout.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
-        layout.setSpacing(scale(3))
+        layout.setSpacing(0)
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         origin_fen = data.get("search_fen") or (self.board_widget.board.fen() if hasattr(self, "board_widget") and self.board_widget else None)
@@ -2312,88 +2340,138 @@ class TranspositionsTabMixin:
             levels = [{"name": "Level 1", "order": 1}]
 
         # Filter out levels lower than min_reach_level (cannot reach position in those levels)
-        available_levels = [lvl for lvl in levels if lvl.get("order", 1) >= min_reach_level]
+        available_levels = sorted(
+            [lvl for lvl in levels if lvl.get("order", 1) >= min_reach_level],
+            key=lambda x: x.get("order", 1),
+        )
         if not available_levels:
-            available_levels = levels
+            available_levels = sorted(levels, key=lambda x: x.get("order", 1))
 
         suggested_order, suggested_reason = self.suggest_transposition_level(data, min_reach_level=min_reach_level)
+        suggested_lvl = next(
+            (lvl for lvl in available_levels if lvl.get("order", 1) == suggested_order),
+            available_levels[0],
+        )
+        primary_order = suggested_lvl.get("order", 1)
+        primary_name = suggested_lvl.get("name", f"Level {primary_order}")
 
-        for lvl in sorted(available_levels, key=lambda x: x.get("order", 1)):
-            order = lvl.get("order", 1)
-            name = lvl.get("name", f"Level {order}")
-            btn = QPushButton()
-            btn.setFixedHeight(scale(22))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        has_menu = len(available_levels) > 1
+        btn_h = scale(24)
+        rad = max(6, scale(12))
 
-            if order == suggested_order:
-                btn.setText(f"★ + L{order}")
-                btn.setToolTip(
-                    tr_ui(
-                        "creator.transpositions_tooltip_suggested",
-                        "Empfohlen: Level {order} ({name}) — {reason}",
-                        order=order,
-                        name=name,
-                        reason=suggested_reason,
-                    )
-                )
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background-color: rgba(245, 158, 11, 0.18);
-                        color: #92400e;
-                        font-weight: 700;
-                        font-size: {scale(10)}px;
-                        border-radius: {max(6, scale(11) - 2)}px;
-                        padding: 0 {scale(6)}px;
-                        border: 1px solid rgba(217, 119, 6, 0.42);
-                    }}
-                    QPushButton:hover {{
-                        background-color: rgba(245, 158, 11, 0.28);
-                        border-color: rgba(217, 119, 6, 0.65);
-                    }}
-                    QPushButton:pressed {{
-                        background-color: rgba(217, 119, 6, 0.34);
-                    }}
-                    {get_tooltip_style()}
-                    """
-                )
-            else:
-                btn.setText(f"+ L{order}")
-                btn.setToolTip(
-                    tr_ui(
-                        "creator.transpositions_tooltip_level",
-                        "Diesen Zug zu Level {order} ({name}) hinzufügen",
-                        order=order,
-                        name=name,
-                    )
-                )
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background-color: rgba(0, 0, 0, 0.07);
+        primary_btn = QPushButton(f"★ L{primary_order}")
+        primary_btn.setFixedHeight(btn_h)
+        primary_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        primary_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        primary_btn.setToolTip(
+            tr_ui(
+                "creator.transpositions_tooltip_suggested",
+                "Empfohlen: Level {order} ({name}) — {reason}",
+                order=primary_order,
+                name=primary_name,
+                reason=suggested_reason,
+            )
+        )
+        if has_menu:
+            primary_radius_css = (
+                f"border-top-left-radius: {rad}px; border-bottom-left-radius: {rad}px; "
+                f"border-top-right-radius: 0px; border-bottom-right-radius: 0px;"
+            )
+            primary_border_right = "border-right: 1px solid rgba(217, 119, 6, 0.28);"
+        else:
+            primary_radius_css = f"border-radius: {rad}px;"
+            primary_border_right = ""
+
+        primary_btn.setStyleSheet(
+            f"""
+            QPushButton {{
+                background-color: rgba(245, 158, 11, 0.18);
+                color: #92400e;
+                font-weight: 700;
+                font-size: {scale(11)}px;
+                {primary_radius_css}
+                padding: 0 {scale(10)}px;
+                border: 1px solid rgba(217, 119, 6, 0.42);
+                {primary_border_right}
+            }}
+            QPushButton:hover {{
+                background-color: rgba(245, 158, 11, 0.28);
+                border-color: rgba(217, 119, 6, 0.65);
+            }}
+            QPushButton:pressed {{
+                background-color: rgba(217, 119, 6, 0.34);
+            }}
+            {get_tooltip_style()}
+            """
+        )
+        primary_min_w = primary_btn.fontMetrics().horizontalAdvance(primary_btn.text()) + scale(22)
+        primary_btn.setMinimumWidth(primary_min_w)
+        primary_btn.clicked.connect(lambda checked, d=data, o=primary_order: self.add_transposition_to_level(d, o))
+        layout.addWidget(primary_btn)
+
+        if has_menu:
+            drop_btn = QPushButton("▾")
+            drop_btn.setFixedSize(scale(22), btn_h)
+            drop_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            drop_btn.setToolTip(
+                tr_ui("creator.transpositions_tooltip_other_levels", "Anderes Level wählen")
+            )
+            drop_btn.setStyleSheet(
+                f"""
+                QPushButton {{
+                    background-color: rgba(245, 158, 11, 0.14);
+                    color: #92400e;
+                    font-weight: 700;
+                    font-size: {scale(11)}px;
+                    border-top-left-radius: 0px;
+                    border-bottom-left-radius: 0px;
+                    border-top-right-radius: {rad}px;
+                    border-bottom-right-radius: {rad}px;
+                    padding: 0px;
+                    border: 1px solid rgba(217, 119, 6, 0.42);
+                    border-left: none;
+                }}
+                QPushButton:hover {{
+                    background-color: rgba(245, 158, 11, 0.28);
+                    border-color: rgba(217, 119, 6, 0.65);
+                }}
+                QPushButton:pressed {{
+                    background-color: rgba(217, 119, 6, 0.34);
+                }}
+                {get_tooltip_style()}
+                """
+            )
+
+            def _open_level_menu(_checked=False, anchor=drop_btn, d=data, lvls=available_levels, rec_order=primary_order):
+                menu = QMenu(anchor)
+                menu.setStyleSheet(f"""
+                    QMenu {{
+                        background-color: #ffffff;
+                        border: 1px solid rgba(62, 39, 35, 0.16);
+                        border-radius: {scale(8)}px;
+                        padding: {scale(4)}px;
                         color: {COLORS['brown_text']};
-                        font-weight: bold;
-                        font-size: {scale(10)}px;
-                        border-radius: {max(6, scale(11) - 2)}px;
-                        padding: 0 {scale(4)}px;
-                        border: 1px solid rgba(0, 0, 0, 0.18);
+                        font-size: {scale(12)}px;
                     }}
-                    QPushButton:hover {{
-                        background-color: rgba(0, 0, 0, 0.14);
-                        color: #000000;
-                        border-color: rgba(0, 0, 0, 0.35);
+                    QMenu::item {{
+                        padding: {scale(5)}px {scale(12)}px;
+                        border-radius: {scale(5)}px;
                     }}
-                    QPushButton:pressed {{
-                        background-color: rgba(0, 0, 0, 0.22);
+                    QMenu::item:selected {{
+                        background-color: {COLORS['selection_soft_bg']};
+                        color: {COLORS['selection_soft_text']};
                     }}
-                    """
-                )
+                """)
+                for lvl in lvls:
+                    order = lvl.get("order", 1)
+                    name = lvl.get("name", f"Level {order}")
+                    prefix = "★ " if order == rec_order else "   "
+                    action = menu.addAction(f"{prefix}L{order} — {name}")
+                    action.triggered.connect(lambda _c=False, dd=d, oo=order: self.add_transposition_to_level(dd, oo))
+                menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + scale(2))))
 
-            btn_min_w = btn.fontMetrics().horizontalAdvance(btn.text()) + scale(18)
-            btn.setMinimumWidth(btn_min_w)
-            btn.clicked.connect(lambda checked, d=data, o=order: self.add_transposition_to_level(d, o))
-            layout.addWidget(btn)
+            drop_btn.clicked.connect(_open_level_menu)
+            layout.addWidget(drop_btn)
 
         return container
 
@@ -2582,14 +2660,15 @@ class TranspositionsTabMixin:
             self.global_transpos_thread.wait(500)
             self.global_transpos_thread = None
             self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
-            self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 14, "#9a3412"))
-            self.btn_global_transpos_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
+            self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#5d4037"))
+            self.btn_global_transpos_scan.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_ghost_btn_style(radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
             self.btn_global_transpos_scan.setEnabled(True)
             self.lbl_global_transpos_status.setText(tr_ui("creator.transpositions_status_stopped", "Scan gestoppt."))
             self.lbl_global_transpos_status.setStyleSheet(
                 f"background-color: rgba(0, 0, 0, 0.05); color: {COLORS['light_text']}; "
                 f"font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.08);"
             )
+            self.lbl_global_transpos_status.setVisible(True)
             return
 
         depth_val = 25
@@ -2609,6 +2688,7 @@ class TranspositionsTabMixin:
             f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
             f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
         )
+        self.lbl_global_transpos_status.setVisible(True)
         if hasattr(self, "_global_transpos_batch_timer"):
             self._global_transpos_batch_timer.stop()
         self._pending_global_transpos = []
@@ -2661,6 +2741,7 @@ class TranspositionsTabMixin:
             f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
             f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
         )
+        self.lbl_global_transpos_status.setVisible(True)
 
     def _add_global_transpos_row(self, h):
         if not hasattr(self, "_global_transpos_results"):
@@ -2687,6 +2768,7 @@ class TranspositionsTabMixin:
             f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
             f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
         )
+        self.lbl_global_transpos_status.setVisible(True)
 
         if hasattr(self, "_global_transpos_batch_timer"):
             if not self._global_transpos_batch_timer.isActive():
@@ -2701,8 +2783,8 @@ class TranspositionsTabMixin:
             self._flush_pending_global_transpositions()
 
         self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
-        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 14, "#9a3412"))
-        self.btn_global_transpos_scan.setStyleSheet(self._hole_primary_btn_style(dirty=False, radius=15))
+        self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#5d4037"))
+        self.btn_global_transpos_scan.setStyleSheet(re.sub(r"font-size:\s*\d+px;", "", self._hole_ghost_btn_style(radius=14)) + f"\nQPushButton {{ padding: 0 {scale(10)}px; }}")
         self.btn_global_transpos_scan.setEnabled(True)
 
         final_list = list(holes or [])
@@ -2714,13 +2796,20 @@ class TranspositionsTabMixin:
             self._render_transpositions_table()
 
         count = len(self._global_transpos_results)
-        self.lbl_global_transpos_status.setText(
-            tr_ui("creator.transpositions_found_count", f"✓ {count} Überleitung(en) gefunden.", count=count)
-        )
-        self.lbl_global_transpos_status.setStyleSheet(
-            f"background-color: rgba(46, 125, 50, 0.12); color: #2e7d32; "
-            f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(46, 125, 50, 0.25);"
-        )
+        if count > 0:
+            # Section header already displays the exact count; hide redundant green status pill
+            self.lbl_global_transpos_status.setText("")
+            self.lbl_global_transpos_status.setStyleSheet("background: transparent; border: none;")
+            self.lbl_global_transpos_status.setVisible(False)
+        else:
+            self.lbl_global_transpos_status.setText(
+                tr_ui("creator.transpositions_found_count", f"✓ {count} Überleitung(en) gefunden.", count=count)
+            )
+            self.lbl_global_transpos_status.setStyleSheet(
+                f"background-color: rgba(0, 0, 0, 0.05); color: {COLORS['light_text']}; "
+                f"font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.12);"
+            )
+            self.lbl_global_transpos_status.setVisible(True)
 
         self._adjust_transposition_table_columns()
         self._save_cached_transpositions(self._global_transpos_results, merge=True)

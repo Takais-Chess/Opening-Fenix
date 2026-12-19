@@ -1,6 +1,7 @@
 import os
 import sys
 import time
+import datetime
 import json
 import chess
 import chess.engine
@@ -1073,4 +1074,142 @@ def reset_all_repertoires_engine_analysis(clear_global_cache: bool = True) -> Tu
                     pass
 
     return total, results
+
+
+# Status codes returned by fetch_single_position_lichess() on failure
+LICHESS_FETCH_NO_TOKEN = "no_token"
+LICHESS_FETCH_UNAUTHORIZED = "unauthorized"
+LICHESS_FETCH_RATE_LIMITED = "rate_limited"
+LICHESS_FETCH_NETWORK = "network"
+
+
+def fetch_single_position_lichess(
+    repo_name: str,
+    fen: str,
+    elo_category: str,
+    token: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """
+    Lightweight, lock-free single-position Lichess Explorer fetch.
+    Checks the local LichessData cache first; if missing or empty, queries the
+    Lichess Explorer API (masters or rated rapid/classical) and upserts the result.
+
+    The Lichess Explorer requires an API token. On failure the message is one of
+    the LICHESS_FETCH_* status codes so the UI can show a helpful hint.
+    On success the message is "cached" or "fetched".
+    """
+    clean_fen = " ".join(fen.strip().split()[:4]) if fen else ""
+    if not repo_name or not clean_fen or not elo_category:
+        return False, "Invalid parameters."
+
+    db_path = get_repertoire_db_path(repo_name)
+    if not os.path.exists(db_path):
+        return False, "Repertoire DB not found."
+
+    db = DatabaseManager(db_path)
+    session = db.get_session()
+    try:
+        # Phase 1: Quick cache check before releasing session
+        existing = session.query(LichessData).filter_by(fen=clean_fen, elo_range=elo_category).first()
+        if existing and existing.moves_json and existing.moves_json.strip() not in ("", "{}"):
+            return True, "cached"
+    except Exception as e:
+        logger.debug(f"fetch_single_position_lichess cache check failed: {e}")
+    finally:
+        session.close()
+        session = None
+
+    # Resolve token (explicit > environment > config.json). The explorer rejects anonymous requests.
+    from opening_fenix.core.services.lichess_service import clean_lichess_token
+    lichess_token = clean_lichess_token(token) if token is not None else ""
+    if not lichess_token:
+        lichess_token = clean_lichess_token(os.environ.get("LICHESS_TOKEN"))
+    if not lichess_token:
+        try:
+            from opening_fenix.core import config_service
+            conf = config_service.load_config(user_dir=get_user_dir())
+            lichess_token = clean_lichess_token(conf.get("lichess_token"))
+        except Exception:
+            lichess_token = ""
+    if not lichess_token:
+        db.close()
+        return False, LICHESS_FETCH_NO_TOKEN
+
+    # Phase 2: Lock-free network I/O
+    import urllib.error
+    try:
+        if elo_category == "masters":
+            url = f"https://explorer.lichess.org/masters?variant=standard&fen={urllib.parse.quote(clean_fen)}"
+        else:
+            ratings = ELO_MAPPING.get(elo_category, ["1800", "2000"])
+            url = (
+                f"https://explorer.lichess.org/lichess?variant=standard"
+                f"&fen={urllib.parse.quote(clean_fen)}"
+                f"&ratings={','.join(ratings)}&speeds=rapid,classical"
+            )
+
+        headers = {
+            "User-Agent": "OpeningFenix/1.0",
+            "Authorization": f"Bearer {lichess_token}",
+        }
+
+        req = urllib.request.Request(url, headers=headers)
+        from opening_fenix.core.utils import safe_urlopen
+        with safe_urlopen(req, timeout=10) as response:
+            data = json.loads(response.read().decode("utf-8"))
+            moves_data = data.get("moves", [])
+            if moves_data:
+                moves_dict = {
+                    move["uci"]: {
+                        "white": move.get("white", 0),
+                        "draws": move.get("draws", 0),
+                        "black": move.get("black", 0),
+                        "total": move.get("white", 0) + move.get("draws", 0) + move.get("black", 0),
+                    }
+                    for move in moves_data
+                    if "uci" in move
+                }
+                moves_json_str = json.dumps(moves_dict)
+            else:
+                moves_json_str = "{}"
+    except urllib.error.HTTPError as e:
+        logger.info(f"fetch_single_position_lichess HTTP {e.code} for {clean_fen} ({elo_category})")
+        db.close()
+        if e.code in (401, 403):
+            return False, LICHESS_FETCH_UNAUTHORIZED
+        if e.code == 429:
+            return False, LICHESS_FETCH_RATE_LIMITED
+        return False, LICHESS_FETCH_NETWORK
+    except Exception as e:
+        logger.info(f"fetch_single_position_lichess network fetch failed for {clean_fen} ({elo_category}): {e}")
+        db.close()
+        return False, LICHESS_FETCH_NETWORK
+
+    # Phase 3: Upsert result
+    session = db.get_session()
+    try:
+        existing = session.query(LichessData).filter_by(fen=clean_fen, elo_range=elo_category).first()
+        now = datetime.datetime.now()
+        if existing:
+            existing.moves_json = moves_json_str
+            existing.fetched_at = now
+        else:
+            session.add(
+                LichessData(
+                    fen=clean_fen,
+                    elo_range=elo_category,
+                    moves_json=moves_json_str,
+                    fetched_at=now,
+                )
+            )
+        commit_with_retry(session)
+        return True, "fetched"
+    except Exception as e:
+        session.rollback()
+        logger.debug(f"fetch_single_position_lichess DB upsert failed for {clean_fen} ({elo_category}): {e}")
+        return False, str(e)
+    finally:
+        session.close()
+        db.close()
+
 

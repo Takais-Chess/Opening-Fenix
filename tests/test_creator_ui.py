@@ -149,18 +149,200 @@ def test_common_moves_proportional_resizing(creator_window, qapp):
     """Test that table_common_moves columns resize using correct resize modes when the table size changes."""
     table = creator_window.table_common_moves
     assert table.horizontalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
-    
+    assert table.columnCount() == 3
+
     table.resize(400, 300)
     qapp.processEvents()
-    
+
     creator_window.resize_common_moves_columns()
-    
+
     header = table.horizontalHeader()
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.ResizeToContents
     assert header.sectionResizeMode(1) == QHeaderView.ResizeMode.ResizeToContents
     assert header.sectionResizeMode(2) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(3) == QHeaderView.ResizeMode.Stretch
-    assert header.sectionResizeMode(4) == QHeaderView.ResizeMode.Stretch
+
+
+def test_analysis_db_card_population_and_legacy_wdl(creator_window, qapp):
+    """Test DatabaseMovesCard populates repertoire dot, popularity %, and W/D/L data including legacy fallback."""
+    from opening_fenix.creator.tabs.analysis_database_panel import (
+        ROLE_IN_REPERTOIRE,
+        ROLE_POPULARITY,
+        ROLE_WDL_DATA,
+    )
+
+    card = creator_window.primary_db_card
+    sample_moves = [
+        {"uci": "e2e4", "san": "e4", "total": 1000, "white_pct": 52.0, "draw_pct": 20.0, "black_pct": 28.0},
+        {"uci": "d2d4", "san": "d4", "total": 500, "white_pct": 0.0, "draw_pct": 4.0, "black_pct": 0.0},
+    ]
+    card.populate(sample_moves, total_games=1500, repertoire_ucis={"e2e4"}, lang="en")
+    assert card.table.rowCount() == 2
+
+    # Row 0: in repertoire, has W/D/L bar
+    assert card.table.item(0, 0).data(ROLE_IN_REPERTOIRE) is True
+    assert card.table.item(0, 1).data(ROLE_POPULARITY) == (67, "1.0k")
+    assert card.table.item(0, 2).data(ROLE_WDL_DATA) == (52.0, 20.0, 28.0, True)
+
+    # Row 1: not in repertoire, legacy 0%/0%/4% fallback -> has_wdl=False
+    assert card.table.item(1, 0).data(ROLE_IN_REPERTOIRE) is False
+    assert card.table.item(1, 1).data(ROLE_POPULARITY) == (33, "500")
+    assert card.table.item(1, 2).data(ROLE_WDL_DATA) == (0.0, 4.0, 0.0, False)
+
+
+def test_analysis_second_db_toggle_persistence_and_double_click(creator_window, qapp, monkeypatch):
+    """Test toggling secondary DB shows/hides card, persists config, populates independently, and plays moves."""
+    # Ensure clean starting state
+    creator_window._hide_second_db()
+    assert creator_window.secondary_db_card.isVisible() is False
+    assert creator_window.config.get("analysis_second_db_enabled") is False
+
+    # Stub backend common moves per category
+    data_by_cat = {
+        "mid": [{"uci": "e2e4", "san": "e4", "total": 800, "white_pct": 50.0, "draw_pct": 10.0, "black_pct": 40.0}],
+        "masters": [{"uci": "d2d4", "san": "d4", "total": 400, "white_pct": 35.0, "draw_pct": 45.0, "black_pct": 20.0}],
+    }
+    monkeypatch.setattr(
+        creator_window.backend,
+        "get_lichess_common_moves",
+        lambda fen, cat: data_by_cat.get(cat, []),
+    )
+
+    creator_window.primary_db_card.set_category("mid", block_signals=True)
+    creator_window.secondary_db_card.set_category("masters", block_signals=True)
+
+    # Toggle second DB open
+    creator_window._toggle_second_db()
+    qapp.processEvents()
+    assert creator_window.secondary_db_card.isHidden() is False
+    assert creator_window.primary_db_card.btn_toggle_second_db.isHidden() is True
+    assert creator_window.config.get("analysis_second_db_enabled") is True
+    assert creator_window.config.get("analysis_second_db_elo") == "masters"
+
+    # Both cards populated independently
+    assert creator_window.primary_db_card.table.rowCount() == 1
+    assert creator_window.primary_db_card.table.item(0, 0).data(Qt.ItemDataRole.UserRole) == "e2e4"
+    assert creator_window.secondary_db_card.table.rowCount() == 1
+    assert creator_window.secondary_db_card.table.item(0, 0).data(Qt.ItemDataRole.UserRole) == "d2d4"
+
+    # Double-clicking a move in secondary DB plays it on the board and adds it to the repertoire
+    added = []
+    monkeypatch.setattr(creator_window.backend, "add_move", lambda fen, uci, san: added.append((uci, san)))
+    creator_window.secondary_db_card.move_double_clicked.emit("d2d4")
+    assert creator_window.board_widget.board.peek().uci() == "d2d4"
+    assert added == [("d2d4", "d4")]
+
+    # Close button hides second DB, shows "+ 2. DB" again, and updates config
+    creator_window._hide_second_db()
+    assert creator_window.secondary_db_card.isHidden() is True
+    assert creator_window.primary_db_card.btn_toggle_second_db.isHidden() is False
+    assert creator_window.config.get("analysis_second_db_enabled") is False
+
+
+def test_move_delegate_size_hint_prevents_clipping(creator_window, qapp):
+    """Ensure MoveIndicatorDelegate.sizeHint() reserves enough width for 3-5 char moves like 'Nf3' or 'O-O-O'."""
+    from PyQt6.QtGui import QFontMetrics, QFont
+    from PyQt6.QtWidgets import QStyleOptionViewItem
+    from opening_fenix.gui.scaling import scale
+
+    card = creator_window.primary_db_card
+    sample_moves = [
+        {"uci": "g1f3", "san": "Nf3", "total": 500, "white_pct": 45.0, "draw_pct": 30.0, "black_pct": 25.0},
+        {"uci": "e1g1", "san": "O-O-O", "total": 200, "white_pct": 40.0, "draw_pct": 30.0, "black_pct": 30.0},
+    ]
+    card.populate(sample_moves, total_games=700, repertoire_ucis={"g1f3"}, lang="en")
+    option = QStyleOptionViewItem()
+    option.font = card.table.font()
+    bold_font = QFont(option.font)
+    bold_font.setBold(True)
+    fm = QFontMetrics(bold_font)
+
+    for row, san in enumerate(("Nf3", "O-O-O")):
+        idx = card.table.model().index(row, 0)
+        hint = card.move_delegate.sizeHint(option, idx)
+        assert hint.width() >= fm.horizontalAdvance(san) + scale(14)
+        assert hint.height() >= scale(30)
+
+
+def test_analysis_multi_db_auto_fetch_includes_defined_elo(creator_window, qapp, monkeypatch):
+    """When two DBs are open and window is visible, auto-fetch covers DB 1, DB 2, and the repertoire's defined Elo."""
+    scheduled = []
+    monkeypatch.setattr(creator_window, "isVisible", lambda: True)
+    monkeypatch.setattr(creator_window.backend, "get_lichess_common_moves", lambda fen, cat: [])
+    monkeypatch.setattr(creator_window, "_schedule_live_db_fetch", lambda fen, cat: scheduled.append(cat))
+
+    creator_window.combo_lichess_cat.blockSignals(True)
+    creator_window.combo_lichess_cat.setCurrentText("mid")
+    creator_window.combo_lichess_cat.blockSignals(False)
+
+    creator_window.primary_db_card.set_category("high", block_signals=True)
+    creator_window.secondary_db_card.set_category("masters", block_signals=True)
+    creator_window.secondary_db_card.setVisible(True)
+    creator_window._lichess_live_fetched.clear()
+
+    creator_window._refresh_analysis_databases(
+        fen="rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+        candidates=[],
+        allow_live_fetch=True,
+    )
+    assert scheduled == ["high", "masters", "mid"]
+
+
+def test_db_card_shows_token_setup_on_missing_token_error(creator_window, qapp):
+    """When a Lichess fetch fails due to missing/invalid API token, the DB card informs the user and offers setup."""
+    card = creator_window.primary_db_card
+    card.populate([], total_games=0, repertoire_ucis=set(), lang="de")
+    card.set_error_state("no_token")
+    assert card.btn_setup_token.isHidden() is False
+    assert card.btn_load_data.isHidden() is True
+    assert "token" in card.lbl_empty_state.text().lower()
+
+    card.set_error_state("network")
+    assert card.btn_setup_token.isHidden() is True
+    assert card.btn_load_data.isHidden() is False
+
+
+def test_engine_panel_lichess_style_settings_toggle_and_big_score(creator_window, qapp):
+    """Gear button toggles between engine lines and settings; live output updates big score & depth label."""
+    assert creator_window.engine_body_stack.currentIndex() == 0
+    creator_window.btn_engine_settings.setChecked(True)
+    assert creator_window.engine_body_stack.currentIndex() == 1
+    creator_window.btn_engine_settings.setChecked(False)
+    assert creator_window.engine_body_stack.currentIndex() == 0
+
+    creator_window.update_engine_output([
+        {"score": "+0.42", "depth": 22, "pv": "e4 e5 Nf3", "first_uci": "e2e4"}
+    ])
+    assert creator_window.lbl_engine_big_score.text() == "+0.42"
+    assert creator_window.lbl_engine_big_score.isHidden() is False
+    assert "22" in creator_window.lbl_engine_meta_sub.text()
+
+
+def test_global_filter_prevents_black_combobox_popups(qapp):
+    """Regression test: _GlobalTooltipFixFilter must apply opaque light-mode styling to QComboBox popups
+    even when an ancestor widget has an unscoped transparent stylesheet."""
+    from PyQt6.QtWidgets import QWidget, QVBoxLayout, QComboBox
+    from opening_fenix.gui.styles import setup_light_palette, COLORS
+
+    setup_light_palette(qapp)
+
+    host = QWidget()
+    host.setStyleSheet("background-color: transparent;")
+    lay = QVBoxLayout(host)
+    combo = QComboBox()
+    combo.addItems(["1", "2", "3"])
+    lay.addWidget(combo)
+    host.show()
+    qapp.processEvents()
+
+    try:
+        combo.showPopup()
+        qapp.processEvents()
+        popup = combo.view().window()
+        assert popup.metaObject().className() == "QComboBoxPrivateContainer"
+        assert COLORS["beige"].lower() in popup.styleSheet().lower()
+    finally:
+        combo.hidePopup()
+        host.close()
 
 
 def test_multilingual_comment_save_and_switch(creator_window, qapp):
@@ -190,6 +372,33 @@ def test_multilingual_comment_save_and_switch(creator_window, qapp):
     # Switch back to English
     creator_window.switch_comment_lang("en")
     assert creator_window.txt_c.toPlainText() == "English commentary text"
+
+
+def test_comment_lang_autodetects_and_persists_per_repertoire(creator_window, qapp):
+    """Details tab comment language auto-detects from comments and remembers last manual pick per repo."""
+    # Start with English-only comment saved on the current repo and no explicit creator_last_comment_lang
+    creator_window.switch_comment_lang("en")
+    creator_window.txt_c.setPlainText("English only comment")
+    creator_window.save_current_details_now()
+
+    # Clear creator_last_comment_lang to simulate first open of an existing English-commented repo
+    creator_window.backend.set_meta("creator_last_comment_lang", "")
+    creator_window.active_comment_lang = "de"
+    creator_window._load_saved_comment_lang_or_autoselect()
+    assert creator_window.active_comment_lang == "en"
+    # Auto-detection must not overwrite creator_last_comment_lang or trainer comment_language
+    assert creator_window.backend.get_meta("creator_last_comment_lang", "") == ""
+    assert creator_window.backend.get_meta("comment_language", None) is None
+
+    # Manually choosing a language persists it for this repertoire
+    creator_window.switch_comment_lang("es")
+    assert creator_window.backend.get_meta("creator_last_comment_lang", None) == "es"
+    assert creator_window.backend.get_meta("comment_language", None) is None
+
+    # Reloading comment language jumps straight back to last used language
+    creator_window.active_comment_lang = "de"
+    creator_window._load_saved_comment_lang_or_autoselect()
+    assert creator_window.active_comment_lang == "es"
 
 
 def test_delete_comment_and_switch_lang(creator_window, qapp):
@@ -513,9 +722,14 @@ def test_unreachable_level_buttons_filtered(creator_window, qapp):
     clean_root = " ".join(root_fen.split()[:4])
     clean_p3 = " ".join(p3_fen.split()[:4])
 
-    r_pos = Position(fen=clean_root)
-    p3_pos = Position(fen=clean_p3)
-    session.add_all([r_pos, p3_pos])
+    r_pos = session.query(Position).filter_by(fen=clean_root).first()
+    if r_pos is None:
+        r_pos = Position(fen=clean_root)
+        session.add(r_pos)
+    p3_pos = session.query(Position).filter_by(fen=clean_p3).first()
+    if p3_pos is None:
+        p3_pos = Position(fen=clean_p3)
+        session.add(p3_pos)
     session.flush()
 
     m_a3 = Move(from_position_id=r_pos.id, to_position_id=p3_pos.id, uci="a2a3", san="a3")
@@ -1217,10 +1431,11 @@ def test_transposition_header_responsive_layout(creator_window, qapp):
     # Verify show unadded button height matches scan all button
     assert creator_window.btn_show_unadded.minimumHeight() == creator_window.btn_global_transpos_scan.minimumHeight()
     
-    # Test active and inactive styles for show unadded button
+    # Test active and inactive styles for show unadded button (unified Kandidatenzüge selection palette)
     creator_window.btn_show_unadded.setChecked(True)
     qapp.processEvents()
-    assert "#f39c12" in creator_window.btn_show_unadded.styleSheet()
+    assert "#d35400" in creator_window.btn_show_unadded.styleSheet()
+    assert "#fde8d3" in creator_window.btn_show_unadded.styleSheet()
 
     creator_window.btn_show_unadded.setChecked(False)
     qapp.processEvents()
@@ -1409,10 +1624,10 @@ def test_global_transposition_streaming_batching(creator_window, qapp):
     assert sep_item.data(Qt.ItemDataRole.UserRole) == "__separator__"
     assert "2 Überleitungen gefunden" in sep_item.text()
 
-    # Finish scan
+    # Finish scan — redundant green status pill is hidden when section header shows the count
     creator_window._on_global_transpos_scan_finished([item1, item2], "transpositions")
-    status_text = creator_window.lbl_global_transpos_status.text()
-    assert "2" in status_text and "gefunden" in status_text
+    assert creator_window.lbl_global_transpos_status.text() == ""
+    assert creator_window.lbl_global_transpos_status.isHidden() is True
 
 
 def test_backend_min_reachable_level_caching(creator_window):
@@ -1550,9 +1765,12 @@ def test_transposition_styling_and_pct_formatting(creator_window):
     assert fmt(-1.0) == "—"
     assert fmt(None) == "—"
 
-    # 2. Table selection stylesheet
+    # 2. Table selection stylesheet delegates background painting to CandidateMoveItemDelegate
+    from opening_fenix.creator.widgets import CandidateMoveItemDelegate
+    assert isinstance(creator_window.table_transpositions.itemDelegate(), CandidateMoveItemDelegate)
     style = creator_window.table_transpositions.styleSheet()
-    assert "rgba(211, 84, 0, 0.15)" in style
+    assert "selection-background-color: transparent" in style
+    assert "#9a3412" in style
     assert "border-radius: 0px" in style
 
     # 3. Status box does not have expanding stretch and has compact styling

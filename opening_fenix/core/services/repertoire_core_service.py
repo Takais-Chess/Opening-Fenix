@@ -316,11 +316,15 @@ def _save_local_comment_lang_cache(
     )
 
 
-def _fetch_repertoire_comment_language_data_fast(repo_name: str) -> Tuple[List[str], Dict[str, Any]]:
+def _fetch_repertoire_comment_language_data_fast(
+    repo_name: str,
+    db_path: Optional[str] = None,
+) -> Tuple[List[str], Dict[str, Any]]:
     if not repo_name:
         return [], _empty_comment_lang_stats()
 
-    db_path = get_repertoire_db_path(repo_name)
+    if not db_path:
+        db_path = get_repertoire_db_path(repo_name)
     if not os.path.exists(db_path):
         return [], _empty_comment_lang_stats()
 

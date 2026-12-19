@@ -1,7 +1,7 @@
 from PyQt6.QtCore import QThread, pyqtSignal
 from typing import Optional
 import time
-from opening_fenix.core.services.analysis_service import run_db_analysis, enrich_position
+from opening_fenix.core.services.analysis_service import run_db_analysis, enrich_position, fetch_single_position_lichess
 from opening_fenix.core.services.priority_service import detect_islands
 from opening_fenix.core.services.lichess_service import run_lichess_import_and_calculate_scores
 from opening_fenix.core.services.import_service import import_pgn_to_db, import_pgn_drawings_only
@@ -118,6 +118,35 @@ class BackgroundEnrichmentThread(QThread):
             self.depth
         )
         self.finished_signal.emit(success, msg)
+
+
+class LichessPositionFetchThread(QThread):
+    """
+    Lightweight background thread to fetch Lichess Explorer data for a single
+    position and Elo category (e.g., when switching DB dropdown or opening DB 2).
+    """
+    finished_signal = pyqtSignal(bool, str, str, str)
+
+    def __init__(self, repo_name, fen, elo_category, token=None):
+        super().__init__()
+        self.repo_name = repo_name
+        self.fen = fen
+        self.elo_category = elo_category
+        self.token = token
+
+    def run(self):
+        clean_fen = " ".join(self.fen.strip().split()[:4]) if self.fen else ""
+        try:
+            success, msg = fetch_single_position_lichess(
+                self.repo_name,
+                self.fen,
+                self.elo_category,
+                token=self.token,
+            )
+        except Exception as e:  # never let the worker die silently
+            logger.warning(f"LichessPositionFetchThread failed: {e}")
+            success, msg = False, "network"
+        self.finished_signal.emit(success, msg, clean_fen, self.elo_category)
 
 class PGNImportThread(QThread):
     progress_signal = pyqtSignal(int)

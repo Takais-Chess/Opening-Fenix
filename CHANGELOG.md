@@ -2,6 +2,18 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.12] - 2026-12-19
+
+### Added & Improved
+- **Redesigned Creator Analysis Tab**: Upgraded the Engine panel to a Lichess-inspired layout with a warm terracotta sliding toggle switch, prominent live evaluation, larger `Stockfish` / `Tiefe` labels, a matching thin horizontal `EngineEvalBar`, unbadged bold variation scores, and a dedicated gear (`⚙`) settings page for Depth, Lines, Cores, and Memory (`analysis_database_panel.py`, `creator_window.py`, `editor_panel.py`).
+- **Dual Opening Database View & Lichess-Style Bars**: Added a second optional opening database stacked inside one unified card with a hairline + grip-dots draggable divider (`SectionDividerSplitter`), inline database selectors with compact labels (`db_combo_*`), move popularity %, Lichess-style pill-shaped W/D/L outcome bars, and automatic multi-DB fetching (covering DB 1, DB 2, and the repertoire's defined Elo).
+- **Lichess API-Token Error Handling**: `fetch_single_position_lichess()` now detects and reports structured status codes (`no_token`, `unauthorized`, `rate_limited`, `network`), showing clear feedback and a direct **`API-Token einrichten`** button when no valid Lichess API token is configured.
+- **Transpositions Tab Polish**: Refined layout, spacing, and visual consistency across display profiles.
+
+### Fixed
+- **Blacked-Out QComboBox Popups on Windows**: Extended `_GlobalTooltipFixFilter` in `gui/styles.py` with `get_combobox_popup_style()` to enforce opaque light-mode styling on `QComboBoxPrivateContainer`, scoped container transparent stylesheets by `#ObjectName`, documented the rule in `AGENTS.md`, and added a regression test.
+- **Database Column & Label Clipping**: Added `MoveIndicatorDelegate.sizeHint()` so moves like `Nf3` and `O-O-O` never clip, added dropdown chevrons and rounded close buttons, and shortened DB selector labels to prevent truncation on `2.8k_oled` viewports.
+
 ## [1.4.11] - 2026-12-19
 
 ### Added & Improved

@@ -39,7 +39,7 @@ from opening_fenix.core.models import DatabaseManager, Position, Move, Repertoir
 from opening_fenix.core.db.database import commit_with_retry, DatabaseCorruptedException
 from opening_fenix.core.data_tools import get_base_path, get_user_dir, get_repertoire_analysis_status, calculate_local_priority_scores
 from opening_fenix.core.utils import get_repertoire_db_path, get_repertoire_dir, initialize_repertoire_assets, localize_san, get_elo_display, get_elo_internal, parse_comment, get_multilingual_comment_dict, combine_comments, format_multilingual_comment, get_repertoire_comment_stats, format_move_notation, natural_sort_key, clean_chessbase_annotations, clean_comment_parentheses, extract_eval_symbol, strip_eval_symbol, has_meaningful_comment, get_lang_display_label, EVAL_SYMBOLS, translate_chess_comment, volume_percent_to_gain, get_default_engine_hash, resolve_engine_hash, migrate_legacy_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
-from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
+from opening_fenix.core.threads import AnalysisThread, LichessImportThread, IslandDetectionThread, BackgroundEnrichmentThread, LichessPositionFetchThread, PGNImportThread, MaintenanceThread, HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, InstantMultiPVThread, PathQualityEvalThread
 
 from opening_fenix.core.services.maintenance_service import list_all_repertoires
 from opening_fenix.core.engine import EngineThread
@@ -61,6 +61,14 @@ from opening_fenix.core.translation import tr_ui
 
 from opening_fenix.core.paths import get_repertoire_cover_path  # noqa: F401
 from opening_fenix.core.services.creator.creator_backend import CreatorBackend, LocalizedExporter  # noqa: F401
+from opening_fenix.creator.tabs.analysis_database_panel import (
+    DatabaseMovesCard,
+    EngineEvalBar,
+    EnginePvDelegate,
+    EngineScoreTextDelegate,
+    EngineToggleSwitch,
+    SectionDividerSplitter,
+)
 from opening_fenix.creator.widgets import (  # noqa: F401
     SortableTreeWidgetItem, CandidateMoveItemDelegate, get_rounded_pixmap,
     ActiveRepoButton, ElidedStatusLabel, AutoShrinkPillButton,
@@ -944,20 +952,83 @@ class CreatorWindow(
 
         self.analysis_splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # Left Column: Engine (GlassPill)
+        # Left Column: Lichess-inspired Engine Panel (Opening Fenix warm palette)
         engine_container = QFrame()
         engine_container.setObjectName("EngineAnalysisPill")
         engine_container.setMinimumWidth(scale(250))
         self.repolish(engine_container)
         evl = QVBoxLayout(engine_container)
-        evl.setContentsMargins(scale(4), scale(12), scale(4), scale(12))
-        evl.setSpacing(scale(8))
-        
-        # Engine Settings (Dropdowns)
-        h_eng_settings = QHBoxLayout()
-        h_eng_settings.setSpacing(scale(4))
-        h_eng_settings.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        
+        evl.setContentsMargins(scale(8), scale(8), scale(8), scale(8))
+        evl.setSpacing(scale(6))
+
+        # Top Header Bar: [Switch] [Big Score] [Stockfish / Tiefe] ... [Gear ⚙]
+        engine_header = QFrame()
+        engine_header.setStyleSheet(
+            f"QFrame {{ background-color: transparent; border: none; border-bottom: 1px solid rgba(62, 39, 35, 0.10); }}"
+        )
+        h_eng_header = QHBoxLayout(engine_header)
+        h_eng_header.setContentsMargins(scale(2), scale(2), scale(2), scale(8))
+        h_eng_header.setSpacing(scale(10))
+
+        self.btn_engine_toggle = EngineToggleSwitch(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
+        self.btn_engine_toggle.setToolTip(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
+        self.btn_engine_toggle.toggled.connect(self._on_engine_toggle_toggled)
+        h_eng_header.addWidget(self.btn_engine_toggle, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        self.lbl_engine_big_score = QLabel("")
+        self.lbl_engine_big_score.setStyleSheet(
+            f"font-size: {scale(20)}px; font-weight: 800; color: {COLORS['brown_text']}; background: transparent; border: none;"
+        )
+        self.lbl_engine_big_score.hide()
+        h_eng_header.addWidget(self.lbl_engine_big_score, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        meta_col = QVBoxLayout()
+        meta_col.setContentsMargins(0, 0, 0, 0)
+        meta_col.setSpacing(scale(1))
+        self.lbl_engine_meta_title = QLabel(tr_ui("creator.engine_title_local", "Stockfish"))
+        self.lbl_engine_meta_title.setStyleSheet(
+            f"font-size: {scale(13)}px; font-weight: 700; color: {COLORS['brown_text']}; background: transparent; border: none;"
+        )
+        self.lbl_engine_meta_sub = QLabel(tr_ui("creator.engine_status_idle", "Lokale Engine"))
+        self.lbl_engine_meta_sub.setStyleSheet(
+            f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent; border: none;"
+        )
+        meta_col.addWidget(self.lbl_engine_meta_title)
+        meta_col.addWidget(self.lbl_engine_meta_sub)
+        h_eng_header.addLayout(meta_col, 1)
+
+        self.btn_engine_settings = QPushButton()
+        self.btn_engine_settings.setCheckable(True)
+        self.btn_engine_settings.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_engine_settings.setFixedSize(scale(34), scale(34))
+        self.btn_engine_settings.setIcon(get_settings_gear_icon(size=24, color=COLORS["light_text"]))
+        self.btn_engine_settings.setIconSize(QSize(scale(22), scale(22)))
+        self.btn_engine_settings.setToolTip(tr_ui("creator.engine_settings_tooltip", "Engine-Einstellungen"))
+        self.btn_engine_settings.setStyleSheet(f"""
+            QPushButton {{
+                background-color: transparent;
+                border: 1px solid transparent;
+                border-radius: {scale(8)}px;
+                padding: 0px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(62, 39, 35, 0.06);
+                border-color: rgba(62, 39, 35, 0.14);
+            }}
+            QPushButton:checked {{
+                background-color: {COLORS['selection_soft_bg']};
+                border: 1px solid {COLORS['burnt_orange']};
+            }}
+            {get_tooltip_style()}
+        """)
+        h_eng_header.addWidget(self.btn_engine_settings, 0, Qt.AlignmentFlag.AlignVCenter)
+        evl.addWidget(engine_header)
+
+        # Thin Lichess-style eval bar right beneath the header
+        self.engine_eval_bar = EngineEvalBar()
+        evl.addWidget(self.engine_eval_bar)
+
+        # Engine Settings (Dropdowns — housed in clean Lichess-style Settings page toggled by ⚙)
         self.combo_depth = QComboBox()
         self.combo_depth.setEditable(True)
         self.combo_depth.lineEdit().setReadOnly(True)
@@ -972,10 +1043,10 @@ class CreatorWindow(
         self.combo_depth.view().setMinimumWidth(scale(75))
         self.combo_depth.setProperty("class", "SmallCombo")
         self.repolish(self.combo_depth)
-        self._fit_small_combo(self.combo_depth)
+        self._fit_small_combo(self.combo_depth, min_width=scale(74))
         self.combo_depth.lineEdit().setCursor(Qt.CursorShape.PointingHandCursor)
         self.combo_depth.lineEdit().installEventFilter(self)
-        
+
         self.combo_threads = QComboBox()
         self.combo_threads.setEditable(True)
         self.combo_threads.lineEdit().setReadOnly(True)
@@ -991,10 +1062,9 @@ class CreatorWindow(
         self.combo_threads.view().setMinimumWidth(scale(75))
         self.combo_threads.setProperty("class", "SmallCombo")
         self.repolish(self.combo_threads)
-        self._fit_small_combo(self.combo_threads)
+        self._fit_small_combo(self.combo_threads, min_width=scale(74))
         self.combo_threads.lineEdit().installEventFilter(self)
 
-        # HASH COMBO
         self.combo_hash = QComboBox()
         self.combo_hash.setEditable(True)
         self.combo_hash.lineEdit().setReadOnly(True)
@@ -1009,12 +1079,12 @@ class CreatorWindow(
             self.combo_hash.setCurrentText(default_hash)
         else:
             self.combo_hash.setCurrentText("256")
-        self.combo_hash.view().setMinimumWidth(scale(75))
+        self.combo_hash.view().setMinimumWidth(scale(85))
         self.combo_hash.setProperty("class", "SmallCombo")
         self.repolish(self.combo_hash)
-        self._fit_small_combo(self.combo_hash, min_width=scale(65))
+        self._fit_small_combo(self.combo_hash, min_width=scale(74))
         self.combo_hash.lineEdit().installEventFilter(self)
-        
+
         self.combo_lines = QComboBox()
         self.combo_lines.setEditable(True)
         self.combo_lines.lineEdit().setReadOnly(True)
@@ -1029,40 +1099,19 @@ class CreatorWindow(
         self.combo_lines.view().setMinimumWidth(scale(75))
         self.combo_lines.setProperty("class", "SmallCombo")
         self.repolish(self.combo_lines)
-        self._fit_small_combo(self.combo_lines)
+        self._fit_small_combo(self.combo_lines, min_width=scale(74))
         self.combo_lines.lineEdit().installEventFilter(self)
-        
+
         self.combo_depth.currentTextChanged.connect(self._on_engine_setting_changed)
         self.combo_threads.currentTextChanged.connect(self._on_engine_setting_changed)
         self.combo_lines.currentTextChanged.connect(self._on_engine_setting_changed)
         self.combo_hash.currentTextChanged.connect(self._on_engine_setting_changed)
-        
-        lbl_depth = QLabel(tr_ui("creator.engine_depth_label", "Tiefe:"))
-        lbl_depth.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['brown_text']};")
-        lbl_depth.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        lbl_threads = QLabel(tr_ui("creator.engine_cores_label", "Kerne:"))
-        lbl_threads.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['brown_text']}; margin-left: {scale(3)}px;")
-        lbl_threads.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        lbl_lines = QLabel(tr_ui("creator.engine_lines_label", "Züge:"))
-        lbl_lines.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['brown_text']}; margin-left: {scale(3)}px;")
-        lbl_lines.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
-        
-        h_eng_settings.addWidget(lbl_depth)
-        h_eng_settings.addWidget(self.combo_depth)
-        h_eng_settings.addWidget(lbl_threads)
-        h_eng_settings.addWidget(self.combo_threads)
-        h_eng_settings.addWidget(lbl_lines)
-        h_eng_settings.addWidget(self.combo_lines)
-        evl.addLayout(h_eng_settings)
-        
-        self.btn_engine_toggle = QPushButton(tr_ui("creator.btn_engine_start", "▶ Analyse starten"))
-        self.btn_engine_toggle.setCheckable(True)
-        self.btn_engine_toggle.setMinimumHeight(scale(35))
-        self.btn_engine_toggle.setProperty("class", "GlassPill")
-        self.repolish(self.btn_engine_toggle)
-        self.btn_engine_toggle.toggled.connect(self._on_engine_toggle_toggled)
-        evl.addWidget(self.btn_engine_toggle)
-        
+
+        # Stacked body: Page 0 = Variation lines, Page 1 = Clean Engine Settings form
+        self.engine_body_stack = QStackedWidget()
+        self.engine_body_stack.setObjectName("EngineBodyStack")
+        self.engine_body_stack.setStyleSheet("#EngineBodyStack { background-color: transparent; }")
+
         self.table_engine = QTableWidget(0, 3)
         self.table_engine.setWordWrap(False)
         self.table_engine.setHorizontalHeaderLabels([
@@ -1079,7 +1128,7 @@ class CreatorWindow(
                     _hi.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.table_engine.verticalHeader().setVisible(False)
         self.table_engine.verticalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
-        self.table_engine.verticalHeader().setDefaultSectionSize(scale(30))
+        self.table_engine.verticalHeader().setDefaultSectionSize(scale(35))
         self.table_engine.setAlternatingRowColors(True)
         self.table_engine.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table_engine.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -1090,8 +1139,12 @@ class CreatorWindow(
         header_e.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         header_e.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         header_e.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table_engine.setColumnWidth(0, scale(84))
+        header_e.setVisible(False)
+        self.table_engine.setColumnWidth(0, scale(74))
         self.table_engine.setColumnWidth(1, scale(54))
+        self.table_engine.setColumnHidden(1, True)
+        self.table_engine.setItemDelegateForColumn(0, EngineScoreTextDelegate(self.table_engine))
+        self.table_engine.setItemDelegateForColumn(2, EnginePvDelegate(self.table_engine))
         self.table_engine.setShowGrid(False)
         self.table_engine.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table_engine.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1132,98 +1185,119 @@ class CreatorWindow(
             {get_tooltip_style()}
         """)
         self.table_engine.installEventFilter(self)
-        evl.addWidget(self.table_engine)
+        self.engine_body_stack.addWidget(self.table_engine)
+
+        # Page 1: Clean Lichess-style Engine Settings Panel (our own settings)
+        settings_page = QWidget()
+        settings_page.setObjectName("EngineSettingsPage")
+        settings_page.setStyleSheet("#EngineSettingsPage { background-color: transparent; }")
+        sp_layout = QVBoxLayout(settings_page)
+        sp_layout.setContentsMargins(scale(8), scale(10), scale(8), scale(10))
+        sp_layout.setSpacing(scale(10))
+
+        def _add_engine_setting_row(label_text: str, widget: QWidget, suffix: str = ""):
+            row_l = QHBoxLayout()
+            row_l.setContentsMargins(0, 0, 0, 0)
+            row_l.setSpacing(scale(8))
+            lbl = QLabel(label_text)
+            lbl.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['brown_text']};")
+            row_l.addWidget(lbl, 1)
+            row_l.addWidget(widget, 0)
+            if suffix:
+                lbl_s = QLabel(suffix)
+                lbl_s.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['light_text']};")
+                row_l.addWidget(lbl_s, 0)
+            sp_layout.addLayout(row_l)
+
+        _add_engine_setting_row(tr_ui("creator.engine_depth_label", "Tiefe:"), self.combo_depth)
+        _add_engine_setting_row(tr_ui("creator.engine_lines_label", "Züge:"), self.combo_lines)
+        _add_engine_setting_row(tr_ui("creator.engine_cores_label", "Kerne:"), self.combo_threads)
+        _add_engine_setting_row(tr_ui("creator.engine_hash_label", "Arbeitsspeicher:"), self.combo_hash, "MB")
+        sp_layout.addStretch(1)
+
+        self.engine_body_stack.addWidget(settings_page)
+        self.engine_body_stack.setCurrentIndex(0)
+        self.btn_engine_settings.toggled.connect(
+            lambda checked: self.engine_body_stack.setCurrentIndex(1 if checked else 0)
+        )
+        evl.addWidget(self.engine_body_stack, 1)
         self.analysis_splitter.addWidget(engine_container)
         
-        # Right Column: Common Moves (GlassPill)
+        # Right Column: Single Unified Opening Databases Card (Primary + optional Secondary)
         common_container = QFrame()
         common_container.setObjectName("CommonMovesPill")
-        common_container.setMinimumWidth(scale(210)) # Ensure sufficient width for 5 columns
         self.repolish(common_container)
         cvl = QVBoxLayout(common_container)
-        cvl.setContentsMargins(scale(4), scale(12), scale(4), scale(12))
-        cvl.setSpacing(scale(8))
-        
-        # Database Label centered at top
+        cvl.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
+        cvl.setSpacing(0)
+
+        self.db_splitter = SectionDividerSplitter(Qt.Orientation.Vertical)
+        self.db_splitter.setChildrenCollapsible(False)
+        self.db_splitter.setHandleWidth(scale(14))
+        self.db_splitter.setStyleSheet("QSplitter { background-color: transparent; }")
+
+        # Keep hidden internal repertoire Elo combo & display label for backwards compatibility
         self.lbl_lichess_cat_display = QLabel(tr_ui("creator.db_label", "Datenbank: {elo}", elo=get_elo_display('high')))
         self.lbl_lichess_cat_display.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_lichess_cat_display.setStyleSheet(f"font-size: {scale(14)}px; font-weight: bold; color: {COLORS['light_text']};")
-        self.lbl_lichess_cat_display.setWordWrap(True)
-        cvl.addWidget(self.lbl_lichess_cat_display)
-        
-        # Keep combo box hidden so existing logic works perfectly without backend changes
+        self.lbl_lichess_cat_display.hide()
+
         self.combo_lichess_cat = QComboBox()
         self.combo_lichess_cat.addItems(["low", "mid", "high", "masters"])
         self.combo_lichess_cat.setCurrentText("high")
         self.combo_lichess_cat.currentTextChanged.connect(self.update_ui_from_fen)
-        self.combo_lichess_cat.currentTextChanged.connect(lambda t: self.lbl_lichess_cat_display.setText(tr_ui("creator.db_label", "Datenbank: {elo}", elo=get_elo_display(t))))
+        self.combo_lichess_cat.currentTextChanged.connect(
+            lambda t: self.lbl_lichess_cat_display.setText(
+                tr_ui("creator.db_label", "Datenbank: {elo}", elo=get_elo_display(t))
+            )
+        )
         self.combo_lichess_cat.hide()
-        
-        self.table_common_moves = QTableWidget(0, 5)
-        self.table_common_moves.setHorizontalHeaderLabels([
-            tr_ui("creator.common_col_move", "Zug"),
-            tr_ui("creator.common_col_games", "Partien"),
-            tr_ui("creator.common_col_white", "Weiß %"),
-            tr_ui("creator.common_col_black", "Schwarz %"),
-            tr_ui("creator.common_col_draw", "Remis %")
-        ])
-        self.table_common_moves.verticalHeader().setVisible(False)
-        self.table_common_moves.setAlternatingRowColors(True)
-        self.table_common_moves.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.table_common_moves.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.table_common_moves.cellDoubleClicked.connect(self.on_common_move_double_click)
-        header_cm = self.table_common_moves.horizontalHeader()
-        header_cm.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
-        header_cm.setMinimumSectionSize(scale(20))
-        self.table_common_moves.setShowGrid(False)
-        self.table_common_moves.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        
-        self.table_common_moves.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self.table_common_moves.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.table_common_moves.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        
-        # Apply premium glassmorphic styling to match the card and eliminate solid white background
-        self.table_common_moves.setStyleSheet(f"""
-            QTableWidget {{
-                background-color: transparent;
-                alternate-background-color: rgba(62, 39, 35, 0.03);
-                border: none;
-            }}
-            QHeaderView::section {{
-                background-color: transparent;
-                color: {COLORS['brown_text']};
-                padding-left: 0px;
-                padding-right: 0px;
-                padding-top: {scale(4)}px;
-                padding-bottom: {scale(4)}px;
-                font-weight: bold;
-                border: none;
-                border-bottom: {scale(2)}px solid {COLORS['glass_border']};
-            }}
-            QTableWidget::item {{
-                padding-left: 0px;
-                padding-right: 0px;
-                padding-top: {scale(4)}px;
-                padding-bottom: {scale(4)}px;
-                border-bottom: 1px solid rgba(62, 39, 35, 0.08);
-            }}
-            QTableWidget::item:hover {{
-                background-color: rgba(211, 84, 0, 0.08);
-            }}
-            QTableWidget::item:selected {{
-                background-color: rgba(211, 84, 0, 0.15);
-                color: {COLORS['brown_text']};
-            }}
-            {get_tooltip_style()}
-        """)
-        
-        self.table_common_moves.installEventFilter(self)
-            
-        cvl.addWidget(self.table_common_moves)
+
+        self.primary_db_card = DatabaseMovesCard(is_primary=True)
+        self.primary_db_card.set_category("high", block_signals=True)
+        self.primary_db_card.category_changed.connect(self._on_primary_db_changed)
+        self.primary_db_card.toggle_second_db_requested.connect(self._toggle_second_db)
+        self.primary_db_card.move_double_clicked.connect(self._play_common_move_uci)
+        self.primary_db_card.fetch_requested.connect(self._on_manual_db_fetch)
+        self.primary_db_card.token_setup_requested.connect(self._on_db_token_setup_requested)
+
+        self.secondary_db_card = DatabaseMovesCard(is_primary=False)
+        saved_second_elo = str(self.config.get("analysis_second_db_elo", "masters"))
+        if saved_second_elo not in ("low", "mid", "high", "masters"):
+            saved_second_elo = "masters"
+        self.secondary_db_card.set_category(saved_second_elo, block_signals=True)
+        self.secondary_db_card.category_changed.connect(self._on_secondary_db_changed)
+        self.secondary_db_card.close_requested.connect(self._hide_second_db)
+        self.secondary_db_card.move_double_clicked.connect(self._play_common_move_uci)
+        self.secondary_db_card.fetch_requested.connect(self._on_manual_db_fetch)
+        self.secondary_db_card.token_setup_requested.connect(self._on_db_token_setup_requested)
+
+        second_db_enabled = bool(self.config.get("analysis_second_db_enabled", False))
+        self.secondary_db_card.setVisible(second_db_enabled)
+        self.primary_db_card.set_second_db_open(second_db_enabled)
+
+        # Keep legacy table_common_moves attribute pointing at the primary DB card's table
+        self.table_common_moves = self.primary_db_card.table
+        self.primary_db_card.table.installEventFilter(self)
+        self.secondary_db_card.table.installEventFilter(self)
+
+        self.db_splitter.addWidget(self.primary_db_card)
+        self.db_splitter.addWidget(self.secondary_db_card)
+        self.db_splitter.setStretchFactor(0, 1)
+        self.db_splitter.setStretchFactor(1, 1)
+        cvl.addWidget(self.db_splitter, 1)
+
+        self._lichess_live_threads = []
+        self._lichess_live_fetched = set()
+        self._lichess_live_pending = set()
+        self._lichess_live_timer = QTimer(self)
+        self._lichess_live_timer.setSingleShot(True)
+        self._lichess_live_timer.setInterval(150)
+        self._lichess_live_timer.timeout.connect(self._dispatch_live_db_fetches)
+
         self.analysis_splitter.addWidget(common_container)
         self.analysis_splitter.setStretchFactor(0, 1)
         self.analysis_splitter.setStretchFactor(1, 1)
-        self.analysis_splitter.setSizes([scale(260), scale(280)])
+        self.analysis_splitter.setSizes([scale(340), scale(340)])
         al.addWidget(self.analysis_splitter)
         
         # Rep. Loch Finder Tab

@@ -289,6 +289,8 @@ def test_creator_arrow_lock_on_non_text_controls_and_text_fields(creator_window,
 
     # 3. Focused read-only QComboBox lineEdit (closed) on Analysis tab: arrows still navigate candidates/board
     win.tabs.setCurrentWidget(win.tab_analysis)
+    if hasattr(win, "btn_engine_settings"):
+        win.btn_engine_settings.setChecked(True)
     qapp.processEvents()
     win.combo_depth.setCurrentIndex(0)
     win.combo_depth.lineEdit().setFocus()
@@ -788,21 +790,21 @@ def test_creator_real_board_forward_back_and_boundary_noops(creator_window, qapp
     _send_arrow_key(win, qapp, Qt.Key.Key_Right)
     assert _move_stack_ucis(win) == ["e2e4", "e7e5", "g1f3"]
 
-    # Step back ply-by-ply and verify the undone move is re-selected in tree_widget
+    # Step back ply-by-ply and verify no candidate move is auto-selected (matches Key_Right)
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
     assert _move_stack_ucis(win) == ["e2e4", "e7e5"]
-    cur = win.tree_widget.currentItem()
-    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "g1f3"
+    assert win.tree_widget.currentItem() is None
+    assert win.tree_widget.selectedItems() == []
 
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
     assert _move_stack_ucis(win) == ["e2e4"]
-    cur = win.tree_widget.currentItem()
-    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "e7e5"
+    assert win.tree_widget.currentItem() is None
+    assert win.tree_widget.selectedItems() == []
 
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
     assert _move_stack_ucis(win) == []
-    cur = win.tree_widget.currentItem()
-    assert cur is not None and cur.data(0, Qt.ItemDataRole.UserRole) == "e2e4"
+    assert win.tree_widget.currentItem() is None
+    assert win.tree_widget.selectedItems() == []
 
     # Another Left at starting position remains a safe no-op
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
@@ -834,20 +836,24 @@ def test_creator_branching_navigation_with_up_down_left_right(creator_window, qa
     _send_arrow_key(win, qapp, Qt.Key.Key_Right)
     assert _move_stack_ucis(win) == [second_uci]
 
-    # Left returns to root with 2nd move re-selected
+    # Left returns to root with no move auto-selected (matches Key_Right)
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
     assert _move_stack_ucis(win) == []
-    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == second_uci
+    assert win.tree_widget.currentItem() is None
+    assert win.tree_widget.selectedItems() == []
 
-    # Up moves selection back to 1st move; Right enters 1st move
+    # Down picks 2nd move, Up moves selection back to 1st move; Right enters 1st move
+    _send_arrow_key(win, qapp, Qt.Key.Key_Down)
+    assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == second_uci
     _send_arrow_key(win, qapp, Qt.Key.Key_Up)
     assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == first_uci
     _send_arrow_key(win, qapp, Qt.Key.Key_Right)
     assert _move_stack_ucis(win) == [first_uci]
 
-    # Left back to root, Down twice to 3rd move, Right enters 3rd move
+    # Left back to root (no selection), Down picks 2nd move, Down again picks 3rd move, Right enters 3rd move
     _send_arrow_key(win, qapp, Qt.Key.Key_Left)
     assert _move_stack_ucis(win) == []
+    assert win.tree_widget.currentItem() is None
     _send_arrow_key(win, qapp, Qt.Key.Key_Down)
     _send_arrow_key(win, qapp, Qt.Key.Key_Down)
     assert win.tree_widget.currentItem().data(0, Qt.ItemDataRole.UserRole) == third_uci

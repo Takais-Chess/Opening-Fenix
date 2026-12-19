@@ -11,10 +11,10 @@ _cached_icon = None
 
 
 class _GlobalTooltipFixFilter(QObject):
-    """Ensures every Qt QTipLabel renders with an explicit light-mode background on Windows,
-    preventing blacked-out tooltips when triggered from widgets with inline setStyleSheet()
-    (including when Qt reuses an open tooltip via QTipLabel::reuseTip(), which resets the
-    stylesheet to '/* */' via StyleChange without emitting Show)."""
+    """Ensures every Qt QTipLabel and QComboBox popup renders with an explicit light-mode
+    background on Windows, preventing blacked-out tooltips and dropdown menus when triggered
+    from widgets whose ancestors have inline setStyleSheet('background-color: transparent;')
+    or OS dark-mode bleed."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -24,12 +24,18 @@ class _GlobalTooltipFixFilter(QObject):
         ev_type = event.type()
         if not self._applying and ev_type in (QEvent.Type.Show, QEvent.Type.StyleChange):
             try:
-                is_tip = (
-                    obj.objectName() == "qtooltip_label"
-                    or obj.metaObject().className() == "QTipLabel"
-                )
+                cls_name = obj.metaObject().className()
+                is_tip = obj.objectName() == "qtooltip_label" or cls_name == "QTipLabel"
                 if is_tip:
                     css = get_tooltip_style()
+                    if obj.styleSheet() != css:
+                        self._applying = True
+                        try:
+                            obj.setStyleSheet(css)
+                        finally:
+                            self._applying = False
+                elif cls_name == "QComboBoxPrivateContainer":
+                    css = get_combobox_popup_style()
                     if obj.styleSheet() != css:
                         self._applying = True
                         try:
@@ -582,6 +588,33 @@ def get_spinbox_button_style(border_color=None, divider_color="#f1f5f9", hover_b
     }}
     """
 
+def get_combobox_popup_style():
+    """Explicit light-mode QComboBox popup styling to prevent blacked-out dropdowns on Windows
+    when an ancestor widget sets 'background-color: transparent;'."""
+    return f"""
+    QFrame, QAbstractItemView, QListView {{
+        background-color: {COLORS['beige']};
+        color: {COLORS['brown_text']};
+        border: 1px solid {COLORS['border']};
+        border-radius: {scale(6)}px;
+        outline: none;
+    }}
+    QAbstractItemView::item, QListView::item {{
+        padding: {scale(5)}px {scale(10)}px;
+        color: {COLORS['brown_text']};
+        background-color: {COLORS['beige']};
+    }}
+    QAbstractItemView::item:hover, QListView::item:hover {{
+        background-color: {COLORS['selection_soft_bg']};
+        color: {COLORS['selection_soft_text']};
+    }}
+    QAbstractItemView::item:selected, QListView::item:selected {{
+        background-color: {COLORS['selection_soft_bg']};
+        color: {COLORS['selection_soft_text']};
+    }}
+    """
+
+
 def get_tooltip_style():
     """Consistent, sharp tooltip styling across the entire application to prevent blacked-out OS dark mode glitches."""
     return f"""
@@ -631,7 +664,13 @@ def get_main_window_style():
         border-radius: {scale(15)}px;
         padding: {scale(5)}px {scale(20)}px;
     }}
-    #EngineAnalysisPill, #CommonMovesPill, #TranspositionPill, #OverhaulMainCard {{
+    #EngineAnalysisPill, #CommonMovesPill {{
+        background-color: {COLORS['glass_bg']};
+        border: 1px solid {COLORS['glass_border']};
+        border-radius: {scale(15)}px;
+        padding: {scale(4)}px {scale(8)}px;
+    }}
+    #TranspositionPill, #OverhaulMainCard {{
         background-color: {COLORS['glass_bg']};
         border: 1px solid {COLORS['glass_border']};
         border-radius: {scale(15)}px;

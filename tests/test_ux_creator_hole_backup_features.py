@@ -183,15 +183,13 @@ def test_creator_back_navigation_marks_return_move(qapp, mock_user_dir, monkeypa
         assert cur.isSelected() is True
         assert win._pending_back_select_uci is None
 
-        # 2. Multi-parent / go_back() fallback (e.g. pressing Left arrow from 1. e4 e5)
+        # 2. go_back() (Left arrow) does not auto-select the return move (matches go_forward() / Right arrow)
         b_e5 = b_e4.copy()
         b_e5.push_san("e5")
         win.set_board_to_fen(b_e5.fen())
         win.go_back()
-        cur2 = win.tree_widget.currentItem()
-        assert cur2 is not None
-        assert cur2.data(0, Qt.ItemDataRole.UserRole) == "e7e5"
-        assert cur2.isSelected() is True
+        assert win.tree_widget.currentItem() is None
+        assert win.tree_widget.selectedItems() == []
     finally:
         win.close()
         DatabaseManager.close_all_for_directory(mock_user_dir)

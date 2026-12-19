@@ -44,7 +44,11 @@ class CandidateMoveItemDelegate(QStyledItemDelegate):
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
             widget = opt.widget
-            header = widget.header() if hasattr(widget, "header") else None
+            header = (
+                widget.header()
+                if hasattr(widget, "header")
+                else (widget.horizontalHeader() if hasattr(widget, "horizontalHeader") else None)
+            )
             if header is not None and header.length() > 0:
                 offset = header.offset()
                 row_left = -offset

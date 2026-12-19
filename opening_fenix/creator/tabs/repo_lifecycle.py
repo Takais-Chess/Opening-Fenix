@@ -728,6 +728,27 @@ class RepoLifecycleMixin:
                 except Exception:
                     pass
             self.enrichment_threads.clear()
+        if hasattr(self, '_lichess_live_timer') and self._lichess_live_timer:
+            self._lichess_live_timer.stop()
+        if hasattr(self, '_lichess_live_pending'):
+            self._lichess_live_pending.clear()
+        if hasattr(self, '_lichess_live_fetched'):
+            self._lichess_live_fetched.clear()
+        if hasattr(self, '_lichess_live_threads'):
+            for t in list(self._lichess_live_threads):
+                try:
+                    t.finished_signal.disconnect()
+                except Exception:
+                    pass
+                try:
+                    if t.isRunning():
+                        t.wait(50)
+                    if t.isRunning():
+                        self._retired_threads.append(t)
+                        t.finished.connect(lambda thr=t: self._retired_threads.remove(thr) if thr in self._retired_threads else None)
+                except Exception:
+                    pass
+            self._lichess_live_threads.clear()
         if hasattr(self, '_fen_index_thread') and self._fen_index_thread and self._fen_index_thread.isRunning():
             t_idx = self._fen_index_thread
             try:
@@ -777,6 +798,7 @@ class RepoLifecycleMixin:
         if getattr(self, "engine_thread", None):
             self.engine_thread.reset_game_state()
         self._load_saved_elo_or_autoselect()
+        self._load_saved_comment_lang_or_autoselect()
         if hasattr(self, 'btn_load_repo') and self.btn_load_repo:
             self.btn_load_repo.update_repo(repo_name)
         self.update_structure_tree()
@@ -1080,6 +1102,9 @@ class RepoLifecycleMixin:
         if etype == QEvent.Type.Resize:
             if obj == getattr(self, 'table_common_moves', None):
                 self.resize_common_moves_columns()
+            sec_card = getattr(self, 'secondary_db_card', None)
+            if sec_card is not None and (obj == sec_card or obj == getattr(sec_card, 'table', None)):
+                sec_card.resize_columns()
             if obj == getattr(self, 'table_engine', None):
                 self.adjust_engine_columns()
 

@@ -266,10 +266,14 @@ def test_analysis_tab_engine_table_improvements(qapp, mock_user_dir, sample_repe
         assert win.table_engine.rowCount() == 1
         assert "Partieende" in win.table_engine.item(0, 2).text()
         
-        # Test column adjustment
+        # Test column adjustment (col 1 Depth is intentionally hidden in modern variation list)
         win.adjust_engine_columns()
         assert win.table_engine.columnWidth(0) > 0
-        assert win.table_engine.columnWidth(1) > 0
+        assert win.table_engine.isColumnHidden(1) is True
+        assert hasattr(win, 'engine_eval_bar')
+        win.update_engine_output(sample_output)
+        assert win.engine_eval_bar._score_str == "+0.30"
+        assert win.engine_eval_bar._depth_str == "20"
         
         # Test combo_lines setting propagation
         win.combo_lines.setCurrentText("1")
