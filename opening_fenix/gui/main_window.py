@@ -1468,7 +1468,7 @@ class MainWindow(QMainWindow):
     def _handle_variation_end_stop(self, last_move):
         """Updates UI when stopping at the end of a variation and warms up the next start challenge."""
         self.current_move_obj = last_move
-        self.update_notation_display(reveal_move=True)
+        self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
         self.set_button_state('start')
         self.current_move_obj = None
         last_id = getattr(last_move, 'id', None)
@@ -1520,7 +1520,7 @@ class MainWindow(QMainWindow):
                     self._reveal_variation_end_drawings(last_move)
                     if limit_reached:
                         self.current_move_obj = last_move
-                        self.update_notation_display(reveal_move=True)
+                        self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
                         self.btn_smart.setText(tr_ui("main_window.btn_limit_reached", "🎯 ZIEL ERREICHT!"))
                         self.btn_smart.setEnabled(False)
                         self.current_move_obj = None
@@ -1558,7 +1558,7 @@ class MainWindow(QMainWindow):
                 self._reveal_variation_end_drawings(last_move)
                 if limit_reached:
                     self.current_move_obj = last_move
-                    self.update_notation_display(reveal_move=True)
+                    self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
                     self.btn_smart.setText(tr_ui("main_window.btn_limit_reached", "🎯 ZIEL ERREICHT!"))
                     self.btn_smart.setEnabled(False)
                     self.current_move_obj = None

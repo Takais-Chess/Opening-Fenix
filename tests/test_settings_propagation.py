@@ -175,7 +175,7 @@ def test_load_next_challenge_reverifies_auto_continue(main_window):
         'source_move_id': 42
     }
     
-    main_window.update_notation_display = lambda reveal_move: setattr(main_window, "_called_update_notation", True)
+    main_window.update_notation_display = lambda reveal_move, highlight_last=True: setattr(main_window, "_called_update_notation", True)
     main_window.set_button_state = lambda state: setattr(main_window, "_called_set_button", state)
     
     main_window.load_next_challenge(last_success=True, last_move=mock_move)
@@ -183,6 +183,27 @@ def test_load_next_challenge_reverifies_auto_continue(main_window):
     assert getattr(main_window, "_called_update_notation", False) is True
     assert getattr(main_window, "_called_set_button", "") == 'start'
     assert main_window.current_move_obj is None
+
+
+def test_variation_end_does_not_highlight_last_move_in_learning_mode(main_window):
+    """When a line finishes in learning mode ('new'), highlight_last must be False."""
+    captured = {}
+    main_window.update_notation_display = lambda reveal_move=False, highlight_last=True: captured.update(
+        reveal_move=reveal_move, highlight_last=highlight_last
+    )
+    main_window.set_button_state = lambda state: None
+    main_window._schedule_repertoire_preload = lambda exclude_move_ids=None: None
+
+    class MockMove:
+        id = 7
+
+    main_window.training_mode = 'new'
+    main_window._handle_variation_end_stop(MockMove())
+    assert captured == {"reveal_move": True, "highlight_last": False}
+
+    main_window.training_mode = 'due'
+    main_window._handle_variation_end_stop(MockMove())
+    assert captured == {"reveal_move": True, "highlight_last": True}
 
 
 def test_preload_next_challenge_excludes_current_move(main_window):

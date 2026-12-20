@@ -897,7 +897,7 @@ class DatabaseMovesCard(QWidget):
                 w_pct = float(mv.get("white_pct", 0.0))
                 d_pct = float(mv.get("draw_pct", 0.0))
                 b_pct = float(mv.get("black_pct", 0.0))
-                has_wdl = (w_pct > 0.0) or (b_pct > 0.0)
+                has_wdl = (w_pct > 0.0) or (b_pct > 0.0) or (d_pct >= 99.0)
 
                 tooltip_lines = [
                     tr_ui(

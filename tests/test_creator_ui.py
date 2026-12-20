@@ -174,9 +174,10 @@ def test_analysis_db_card_population_and_legacy_wdl(creator_window, qapp):
     sample_moves = [
         {"uci": "e2e4", "san": "e4", "total": 1000, "white_pct": 52.0, "draw_pct": 20.0, "black_pct": 28.0},
         {"uci": "d2d4", "san": "d4", "total": 500, "white_pct": 0.0, "draw_pct": 4.0, "black_pct": 0.0},
+        {"uci": "b2c1", "san": "Bxc1", "total": 1, "white_pct": 0.0, "draw_pct": 100.0, "black_pct": 0.0},
     ]
-    card.populate(sample_moves, total_games=1500, repertoire_ucis={"e2e4"}, lang="en")
-    assert card.table.rowCount() == 2
+    card.populate(sample_moves, total_games=1501, repertoire_ucis={"e2e4"}, lang="en")
+    assert card.table.rowCount() == 3
 
     # Row 0: in repertoire, has W/D/L bar
     assert card.table.item(0, 0).data(ROLE_IN_REPERTOIRE) is True
@@ -187,6 +188,9 @@ def test_analysis_db_card_population_and_legacy_wdl(creator_window, qapp):
     assert card.table.item(1, 0).data(ROLE_IN_REPERTOIRE) is False
     assert card.table.item(1, 1).data(ROLE_POPULARITY) == (33, "500")
     assert card.table.item(1, 2).data(ROLE_WDL_DATA) == (0.0, 4.0, 0.0, False)
+
+    # Row 2: 100% draw -> must render normal Draw bar (has_wdl=True), NOT legacy fallback
+    assert card.table.item(2, 2).data(ROLE_WDL_DATA) == (0.0, 100.0, 0.0, True)
 
 
 def test_analysis_second_db_toggle_persistence_and_double_click(creator_window, qapp, monkeypatch):
