@@ -224,9 +224,13 @@ if __name__ == "__main__":
                 else:
                     sys.exit(0)
 
-            CloudSyncService.acquire_session_lock()
+            cloud_session_id = CloudSyncService.acquire_session_lock()
             cloud_session_acquired = True
             try:
+                from opening_fenix.core.services import cloud_sync_safety as safety
+                pending_results = safety.apply_pending_resolutions()
+                if pending_results:
+                    logger.info(f"Startup CloudSync applied {len(pending_results)} pending resolution(s): {pending_results}")
                 sync_res = run_sync_with_progress(
                     direction="both",
                     title=tr_ui("cloud_sync.startup_title", "☁️ Cloud-Synchronisation"),
@@ -286,9 +290,14 @@ if __name__ == "__main__":
                 if os.path.exists(profile_path):
                      initial_profile = auto_login_profile
 
-        # Start periodic CloudSync heartbeat manager
+        # Start periodic CloudSync heartbeat manager & safety UI (sleep/wake, focus-loss, remote-change dialogs)
         from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-        CloudSyncManager.instance().start_heartbeat()
+        from opening_fenix.gui.cloud_sync_safety_ui import install_cloud_sync_safety_ui
+        _csm = CloudSyncManager.instance()
+        if cloud_session_acquired:
+            _csm.set_session_baseline(session_id=cloud_session_id)
+        install_cloud_sync_safety_ui(app)
+        _csm.start_heartbeat()
 
         try:
             import threading
@@ -326,21 +335,8 @@ if __name__ == "__main__":
             try:
                 from opening_fenix.core.services.cloud_sync_service import CloudSyncService
                 if cloud_session_acquired and CloudSyncService.is_enabled():
-                    if 'app' in locals() and QApplication.instance() is not None:
-                        from opening_fenix.core.translation import tr_ui
-                        from opening_fenix.gui.widgets.cloud_sync_widgets import run_sync_with_progress
-                        sync_res = run_sync_with_progress(
-                            direction="push",
-                            title=tr_ui("cloud_sync.shutdown_title", "☁️ Cloud-Synchronisation"),
-                            subtitle=tr_ui("cloud_sync.shutdown_subtitle", "Sichere Änderungen in deinen Cloud-Ordner..."),
-                        )
-                    else:
-                        sync_res = CloudSyncService.sync_now(direction="push")
-                    logger.info(
-                        f"Shutdown CloudSync finished: pushed_repos={len(sync_res.get('pushed_repertoires', []))}, "
-                        f"pushed_profiles={len(sync_res.get('pushed_profiles', []))}"
-                    )
-                    CloudSyncService.release_session_lock()
+                    from opening_fenix.gui.cloud_sync_safety_ui import handle_shutdown_cloud_sync
+                    handle_shutdown_cloud_sync(app if 'app' in locals() else None)
             except Exception as e:
                 logger.error(f"Shutdown CloudSync error: {e}")
 

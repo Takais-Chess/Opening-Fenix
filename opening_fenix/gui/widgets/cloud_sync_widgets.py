@@ -617,3 +617,483 @@ class CloudSyncStatusPill(QPushButton):
         c_dir = CloudSyncService.get_cloud_dir()
         if c_dir and os.path.exists(c_dir):
             QDesktopServices.openUrl(QUrl.fromLocalFile(c_dir))
+
+
+def _format_item_timestamp(iso_str: Optional[str]) -> str:
+    if not iso_str:
+        return "—"
+    rel = format_relative_time(iso_str)
+    if rel and rel != iso_str:
+        return f"{rel} ({str(iso_str)[:16].replace('T', ' ')})"
+    return str(iso_str)
+
+
+class CloudSyncRemoteReloadDialog(QDialog):
+    """
+    Shown when another device pushed newer data to the cloud and this device has NO unsynced
+    local changes. Always asks the user before reloading (never silently replaces open data).
+    """
+
+    def __init__(
+        self,
+        items: List[Dict[str, Any]],
+        context: str = "live",
+        parent=None,
+    ):
+        super().__init__(parent)
+        set_consistent_icon(self)
+        self.items = list(items or [])
+        self.context = context  # "live" (ask to reload & restart) or "shutdown" (ask to pull after close)
+        self.reload_accepted = False
+
+        self.setWindowTitle(tr_ui("cloud_sync.remote_newer_title", "Neuere Cloud-Daten verfügbar"))
+        self.setMinimumWidth(scale(520))
+        self.setMaximumHeight(scale(560))
+        self.setStyleSheet("""
+            QDialog { background-color: #f8fafc; }
+            QLabel { color: #0f172a; background: transparent; }
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(scale(22), scale(20), scale(22), scale(18))
+        root.setSpacing(scale(14))
+
+        hdr = QLabel(tr_ui("cloud_sync.remote_newer_header", "☁️ Neuere Daten in der Cloud gefunden"))
+        hdr.setStyleSheet(f"font-size: {scale(17)}px; font-weight: 700; color: #0f172a;")
+        root.addWidget(hdr)
+
+        intro_key = (
+            "cloud_sync.remote_newer_intro_shutdown"
+            if context == "shutdown"
+            else "cloud_sync.remote_newer_intro_live"
+        )
+        intro_default = (
+            "Ein anderes Gerät hat neuere Daten in die Cloud hochgeladen. "
+            "Auf diesem Gerät gibt es keine ungespeicherten Änderungen — deine Cloud-Daten werden NICHT überschrieben.\n\n"
+            "Möchtest du die neueren Cloud-Daten jetzt herunterladen?"
+            if context == "shutdown"
+            else "Ein anderes Gerät hat neuere Daten in die Cloud hochgeladen. "
+            "Auf diesem Gerät gibt es keine ungespeicherten Änderungen — automatische Uploads wurden pausiert, "
+            "damit nichts überschrieben wird.\n\n"
+            "Möchtest du die neueren Cloud-Daten jetzt laden (Opening Fenix startet dafür kurz neu)?"
+        )
+        intro = QLabel(tr_ui(intro_key, intro_default))
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"font-size: {scale(12)}px; color: #334155;")
+        root.addWidget(intro)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        v = QVBoxLayout(content)
+        v.setContentsMargins(0, 0, scale(4), 0)
+        v.setSpacing(scale(8))
+
+        for it in self.items:
+            card = QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background: #eff6ff; border: 1px solid #93c5fd; border-radius: {scale(8)}px; }}"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(scale(14), scale(10), scale(14), scale(10))
+            cl.setSpacing(scale(4))
+            icon = "👤" if it.get("kind") == "profile" else "📚"
+            title = QLabel(f"{icon} <b>{it.get('name', '')}</b>")
+            title.setStyleSheet(f"font-size: {scale(13)}px; color: #1e3a8a;")
+            cl.addWidget(title)
+            meta = QLabel(
+                tr_ui(
+                    "cloud_sync.remote_newer_meta",
+                    "Cloud: {device}  •  {time}",
+                    device=it.get("cloud_updated_by") or "?",
+                    time=_format_item_timestamp(it.get("cloud_updated_at")),
+                )
+            )
+            meta.setWordWrap(True)
+            meta.setStyleSheet(f"font-size: {scale(11)}px; color: #1e40af;")
+            cl.addWidget(meta)
+            v.addWidget(card)
+
+        v.addStretch()
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        h_foot = QHBoxLayout()
+        h_foot.addStretch()
+
+        btn_later = QPushButton(tr_ui("cloud_sync.btn_later", "Später"))
+        btn_later.setMinimumHeight(scale(36))
+        btn_later.setMinimumWidth(scale(110))
+        btn_later.clicked.connect(self.reject)
+        h_foot.addWidget(btn_later)
+
+        btn_label = (
+            tr_ui("cloud_sync.btn_pull_now", "☁️ Cloud-Daten jetzt laden")
+            if context == "shutdown"
+            else tr_ui("cloud_sync.btn_reload_now", "🔄 Jetzt neu laden")
+        )
+        btn_reload = QPushButton(btn_label)
+        btn_reload.setMinimumHeight(scale(36))
+        btn_reload.setMinimumWidth(scale(180))
+        btn_reload.setStyleSheet(
+            f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
+            f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(16)}px; }}"
+            f"QPushButton:hover {{ background: #e67e22; }}"
+        )
+        btn_reload.clicked.connect(self._on_accept)
+        h_foot.addWidget(btn_reload)
+        root.addLayout(h_foot)
+
+    def _on_accept(self) -> None:
+        self.reload_accepted = True
+        self.accept()
+
+
+class CloudSyncDecisionDialog(QDialog):
+    """
+    3-way interactive conflict resolution dialog shown whenever BOTH this device and the cloud
+    have unsynced changes. For each item the user chooses:
+      1. Smart-Merge Both (profiles only — recommended default)
+      2. Use Cloud Version (backs up local copy first)
+      3. Use This Device (backs up cloud snapshot to _cloud_history first)
+    """
+
+    def __init__(
+        self,
+        items: List[Dict[str, Any]],
+        context: str = "live",
+        parent=None,
+    ):
+        super().__init__(parent)
+        set_consistent_icon(self)
+        self.items = list(items or [])
+        self.context = context  # "live" (queue + restart) or "shutdown" (apply after close)
+        self.choices: Dict[str, str] = {}
+        self.confirmed = False
+
+        self.setWindowTitle(tr_ui("cloud_sync.decision_title", "Cloud-Sync: Version wählen"))
+        self.setMinimumWidth(scale(600))
+        self.setMaximumHeight(scale(680))
+        self.setStyleSheet("""
+            QDialog { background-color: #f8fafc; }
+            QLabel { color: #0f172a; background: transparent; }
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(scale(22), scale(20), scale(22), scale(18))
+        root.setSpacing(scale(14))
+
+        hdr = QLabel(tr_ui("cloud_sync.decision_header", "⚠️ Abweichende Versionen erkannt"))
+        hdr.setStyleSheet(f"font-size: {scale(17)}px; font-weight: 700; color: #0f172a;")
+        root.addWidget(hdr)
+
+        intro = QLabel(
+            tr_ui(
+                "cloud_sync.decision_intro",
+                "Sowohl die Cloud als auch dieses Gerät haben ungespeicherte Änderungen. "
+                "Nichts wird automatisch überschrieben. Wähle für jedes Element, welche Version übernommen werden soll "
+                "(vor dem Überschreiben wird automatisch ein Sicherheits-Backup erstellt):",
+            )
+        )
+        intro.setWordWrap(True)
+        intro.setStyleSheet(f"font-size: {scale(12)}px; color: #334155;")
+        root.addWidget(intro)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        v = QVBoxLayout(content)
+        v.setContentsMargins(0, 0, scale(4), 0)
+        v.setSpacing(scale(12))
+
+        from opening_fenix.core.services.cloud_sync_safety import (
+            RESOLUTION_CLOUD,
+            RESOLUTION_LOCAL,
+            RESOLUTION_MERGE,
+        )
+
+        self._btn_groups: Dict[str, List[Any]] = {}
+
+        for it in self.items:
+            key = it.get("key") or f"{it.get('kind')}:{it.get('name')}"
+            kind = it.get("kind", "profile")
+            is_profile = kind == "profile"
+            default_choice = RESOLUTION_MERGE if is_profile else RESOLUTION_CLOUD
+            self.choices[key] = default_choice
+
+            card = QFrame()
+            card.setStyleSheet(
+                f"QFrame {{ background: #fffbeb; border: 1px solid #fcd34d; border-radius: {scale(8)}px; }}"
+            )
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
+            cl.setSpacing(scale(8))
+
+            icon = "👤" if is_profile else "📚"
+            title = QLabel(f"{icon} <b>{it.get('name', '')}</b>")
+            title.setStyleSheet(f"font-size: {scale(14)}px; color: #92400e;")
+            cl.addWidget(title)
+
+            # Side-by-side comparison box
+            comp_row = QHBoxLayout()
+            comp_row.setSpacing(scale(10))
+
+            cloud_extra = ""
+            local_extra = ""
+            if is_profile:
+                c_st = it.get("cloud_stats") or {}
+                l_st = it.get("local_stats") or {}
+                if c_st.get("reviews") or c_st.get("last_review"):
+                    cloud_extra = "<br>" + tr_ui(
+                        "cloud_sync.decision_profile_stats",
+                        "{reviews} Züge trainiert  •  Zuletzt: {last}",
+                        reviews=c_st.get("reviews", 0),
+                        last=_format_item_timestamp(c_st.get("last_review")),
+                    )
+                if l_st.get("reviews") or l_st.get("last_review"):
+                    local_extra = "<br>" + tr_ui(
+                        "cloud_sync.decision_profile_stats",
+                        "{reviews} Züge trainiert  •  Zuletzt: {last}",
+                        reviews=l_st.get("reviews", 0),
+                        last=_format_item_timestamp(l_st.get("last_review")),
+                    )
+
+            c_box = QLabel(
+                f"☁️ <b>Cloud ({it.get('cloud_updated_by') or '?'})</b><br>"
+                f"{_format_item_timestamp(it.get('cloud_updated_at'))}{cloud_extra}"
+            )
+            c_box.setWordWrap(True)
+            c_box.setStyleSheet(
+                f"background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(6)}px; "
+                f"padding: {scale(8)}px; font-size: {scale(11)}px; color: #0f172a;"
+            )
+            l_box = QLabel(
+                f"💻 <b>{tr_ui('cloud_sync.this_device', 'Dieses Gerät')} ({it.get('local_device') or '?'})</b><br>"
+                f"{_format_item_timestamp(it.get('local_modified_at'))}{local_extra}"
+            )
+            l_box.setWordWrap(True)
+            l_box.setStyleSheet(
+                f"background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(6)}px; "
+                f"padding: {scale(8)}px; font-size: {scale(11)}px; color: #0f172a;"
+            )
+            comp_row.addWidget(c_box, 1)
+            comp_row.addWidget(l_box, 1)
+            cl.addLayout(comp_row)
+
+            # 3-way choice buttons
+            btn_row = QHBoxLayout()
+            btn_row.setSpacing(scale(8))
+            options = []
+            if is_profile:
+                options.append((
+                    RESOLUTION_MERGE,
+                    tr_ui("cloud_sync.choice_merge", "✨ Beide zusammenführen (Empfohlen)"),
+                ))
+            options.append((
+                RESOLUTION_CLOUD,
+                tr_ui("cloud_sync.choice_cloud", "☁️ Cloud übernehmen"),
+            ))
+            options.append((
+                RESOLUTION_LOCAL,
+                tr_ui("cloud_sync.choice_local", "💻 Dieses Gerät behalten"),
+            ))
+
+            group_btns = []
+            for choice_id, label in options:
+                b = QPushButton(label)
+                b.setCheckable(True)
+                b.setMinimumHeight(scale(34))
+                b.setCursor(Qt.CursorShape.PointingHandCursor)
+                b.setChecked(choice_id == default_choice)
+                b.clicked.connect(lambda _=False, k=key, cid=choice_id: self._select_choice(k, cid))
+                group_btns.append((choice_id, b))
+                btn_row.addWidget(b)
+            self._btn_groups[key] = group_btns
+            self._style_group(key)
+            cl.addLayout(btn_row)
+            v.addWidget(card)
+
+        v.addStretch()
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        h_foot = QHBoxLayout()
+        h_foot.addStretch()
+
+        btn_later = QPushButton(tr_ui("cloud_sync.btn_decide_later", "Später entscheiden"))
+        btn_later.setMinimumHeight(scale(36))
+        btn_later.setMinimumWidth(scale(140))
+        btn_later.clicked.connect(self.reject)
+        h_foot.addWidget(btn_later)
+
+        apply_lbl = (
+            tr_ui("cloud_sync.btn_apply_decision", "Auswahl anwenden")
+            if context == "shutdown"
+            else tr_ui("cloud_sync.btn_apply_and_restart", "Auswahl anwenden & neu starten")
+        )
+        btn_apply = QPushButton(apply_lbl)
+        btn_apply.setMinimumHeight(scale(36))
+        btn_apply.setMinimumWidth(scale(210))
+        btn_apply.setStyleSheet(
+            f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
+            f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(16)}px; }}"
+            f"QPushButton:hover {{ background: #e67e22; }}"
+        )
+        btn_apply.clicked.connect(self._on_confirm)
+        h_foot.addWidget(btn_apply)
+        root.addLayout(h_foot)
+
+    def _select_choice(self, key: str, choice_id: str) -> None:
+        self.choices[key] = choice_id
+        self._style_group(key)
+
+    def _style_group(self, key: str) -> None:
+        sel = self.choices.get(key)
+        for cid, btn in self._btn_groups.get(key, []):
+            active = cid == sel
+            btn.setChecked(active)
+            if active:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: #0f766e; color: white; border: 1px solid #0f766e; "
+                    f"border-radius: {scale(6)}px; padding: {scale(4)}px {scale(10)}px; font-weight: 700; }}"
+                )
+            else:
+                btn.setStyleSheet(
+                    f"QPushButton {{ background: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+                    f"border-radius: {scale(6)}px; padding: {scale(4)}px {scale(10)}px; font-weight: 600; }}"
+                    f"QPushButton:hover {{ background: #f1f5f9; }}"
+                )
+
+    def _on_confirm(self) -> None:
+        self.confirmed = True
+        self.accept()
+
+
+class CloudHistoryDialog(QDialog):
+    """Shows archived cross-device cloud snapshots (backups/_cloud_history) and lets the user restore one."""
+
+    def __init__(self, kind: str, name: str, parent=None):
+        super().__init__(parent)
+        set_consistent_icon(self)
+        self.kind = kind
+        self.name = name
+        self.restored = False
+
+        self.setWindowTitle(
+            tr_ui("cloud_sync.history_title", "Cloud-Verlauf: {name}", name=name)
+        )
+        self.setMinimumWidth(scale(520))
+        self.setMaximumHeight(scale(540))
+        self.setStyleSheet("""
+            QDialog { background-color: #f8fafc; }
+            QLabel { color: #0f172a; background: transparent; }
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(scale(22), scale(20), scale(22), scale(18))
+        root.setSpacing(scale(12))
+
+        hdr = QLabel(tr_ui("cloud_sync.history_header", "🕘 Vorherige Cloud-Versionen: {name}", name=name))
+        hdr.setStyleSheet(f"font-size: {scale(16)}px; font-weight: 700; color: #0f172a;")
+        root.addWidget(hdr)
+
+        from opening_fenix.core.services import cloud_sync_safety as safety
+        entries = safety.list_cloud_history(kind, name)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        content = QWidget()
+        v = QVBoxLayout(content)
+        v.setContentsMargins(0, 0, scale(4), 0)
+        v.setSpacing(scale(8))
+
+        if not entries:
+            lbl_empty = QLabel(
+                tr_ui("cloud_sync.history_empty", "Keine vorherigen Cloud-Snapshots vorhanden.")
+            )
+            lbl_empty.setStyleSheet(f"color: #64748b; font-size: {scale(12)}px; padding: {scale(12)}px;")
+            v.addWidget(lbl_empty)
+        else:
+            for e in entries:
+                card = QFrame()
+                card.setStyleSheet(
+                    f"QFrame {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(8)}px; }}"
+                )
+                cl = QHBoxLayout(card)
+                cl.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+                cl.setSpacing(scale(10))
+
+                info_lbl = QLabel(
+                    f"<b>{e.get('updated_by') or '?'}</b>  •  {_format_item_timestamp(e.get('updated_at'))}<br>"
+                    f"<span style='color:#64748b;'>"
+                    + tr_ui(
+                        "cloud_sync.history_archived_meta",
+                        "Gesichert am {time} durch {dev}",
+                        time=_format_item_timestamp(e.get("archived_at")),
+                        dev=e.get("archived_by") or "?",
+                    )
+                    + "</span>"
+                )
+                info_lbl.setWordWrap(True)
+                info_lbl.setStyleSheet(f"font-size: {scale(12)}px; color: #0f172a;")
+                cl.addWidget(info_lbl, 1)
+
+                btn_restore = QPushButton(tr_ui("cloud_sync.history_btn_restore", "↩️ Wiederherstellen"))
+                btn_restore.setMinimumHeight(scale(32))
+                btn_restore.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_restore.clicked.connect(
+                    lambda _=False, hp=e["path"]: self._restore(hp)
+                )
+                cl.addWidget(btn_restore)
+                v.addWidget(card)
+
+        v.addStretch()
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
+        btn_close = QPushButton(tr_ui("common.close", "Schließen"))
+        btn_close.setMinimumHeight(scale(34))
+        btn_close.clicked.connect(self.accept)
+        h_foot = QHBoxLayout()
+        h_foot.addStretch()
+        h_foot.addWidget(btn_close)
+        root.addLayout(h_foot)
+
+    def _restore(self, history_path: str) -> None:
+        from opening_fenix.core.services import cloud_sync_safety as safety
+        reply = QMessageBox.warning(
+            self,
+            tr_ui("cloud_sync.history_confirm_title", "Cloud-Version wiederherstellen"),
+            tr_ui(
+                "cloud_sync.history_confirm_msg",
+                "Möchtest du diese ältere Version von '{name}' als aktuelle Cloud-Version wiederherstellen "
+                "und lokal übernehmen? (Die aktuelle Version wird vorher gesichert.)",
+                name=self.name,
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        ok, reason = safety.restore_cloud_history(self.kind, self.name, history_path)
+        if ok:
+            # Also try pulling locally (or queue for restart if DB is locked)
+            pulled_ok, pull_reason = CloudSyncService.force_pull_item(self.kind, self.name)
+            if not pulled_ok and pull_reason == "file_locked":
+                safety.queue_pending_resolution(self.kind, self.name, safety.RESOLUTION_CLOUD)
+            self.restored = True
+            QMessageBox.information(
+                self,
+                tr_ui("cloud_sync.history_title", "Cloud-Verlauf: {name}", name=self.name),
+                tr_ui(
+                    "cloud_sync.history_restored_msg",
+                    "Cloud-Version erfolgreich wiederhergestellt!"
+                    + ("" if pulled_ok else " (Wird beim nächsten Neustart lokal geladen.)"),
+                ),
+            )
+            self.accept()
+        else:
+            QMessageBox.warning(self, tr_ui("common.error", "Fehler"), str(reason))

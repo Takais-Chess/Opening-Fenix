@@ -298,6 +298,16 @@ class MainWindow(QMainWindow):
             if hasattr(self, 'backup_worker') and self.backup_worker and not self.backup_worker.isRunning():
                 logger.info("MainWindow: Starting background AutoBackupThread...")
                 self.backup_worker.start(QThread.Priority.IdlePriority)
+            from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+            _csm = CloudSyncManager.instance()
+            _csm.register_flush_hook(self._flush_db_commits)
+            _csm.set_animation_guard(
+                lambda: bool(
+                    not sip.isdeleted(self)
+                    and getattr(self, 'board_widget', None)
+                    and (self.board_widget.is_animating or self.animation_moves)
+                )
+            )
         except Exception as e:
             logger.warning(f"MainWindow error starting background workers: {e}")
 
@@ -1173,7 +1183,7 @@ class MainWindow(QMainWindow):
                 flushed = self.training_manager.flush_pending_commits()
                 if flushed or flushed is None:
                     from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-                    CloudSyncManager.instance().schedule_background_push(delay_ms=30000, scopes={"profiles"})
+                    CloudSyncManager.instance().schedule_background_push(delay_ms=8000, scopes={"profiles"}, max_wait_ms=120000)
             except Exception as e:
                 logger.error(f"Error flushing pending DB commits: {e}")
 
@@ -2765,7 +2775,10 @@ class MainWindow(QMainWindow):
             _retain_if_still_running(bg_sync_w)
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-            CloudSyncManager.instance().wait_for_active_sync(500)
+            _csm = CloudSyncManager.instance()
+            _csm.unregister_flush_hook(self._flush_db_commits)
+            _csm.set_animation_guard(None)
+            _csm.wait_for_active_sync(500)
         except Exception:
             pass
         backup_w = getattr(self, 'backup_worker', None)

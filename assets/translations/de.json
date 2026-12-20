@@ -452,7 +452,8 @@
         "language_card_title": "🌐 Sprache & Notation",
         "motion_audio_card_title": "🔊 Animation & Audio",
         "nav_creator_workspace": "🧱 Arbeitsbereich & Editor",
-        "creator_workspace_page_sub": "Konfiguriere sichtbare Tabs und den Kommentar-Editor für die Creator-Ansicht (gilt für alle Kurse)."
+        "creator_workspace_page_sub": "Konfiguriere sichtbare Tabs und den Kommentar-Editor für die Creator-Ansicht (gilt für alle Kurse).",
+        "cloud_btn_history_tip": "Vorherige Cloud-Versionen anzeigen & wiederherstellen"
     },
     "themes": {
         "Dunkel (Modern)": "Dunkel (Modern)",
@@ -2163,7 +2164,34 @@
         "tip_other_device": "Anderes Gerät aktiv: {device}\nKlicken für Optionen & Einstellungen.",
         "tip_warning": "Cloud-Sync Hinweis:\n{details}\nKlicken für Details.",
         "tip_synced": "Sicherer Cloud-Sync aktiv\nLetzte Synchronisation: {rel}{dev}\nOrdner: {path}\nKlicken für Sync & Einstellungen.",
-        "menu_open_settings": "⚙️ Cloud-Sync Einstellungen..."
+        "menu_open_settings": "⚙️ Cloud-Sync Einstellungen...",
+        "remote_newer_title": "Neuere Cloud-Daten verfügbar",
+        "remote_newer_header": "☁️ Neuere Daten in der Cloud gefunden",
+        "remote_newer_intro_live": "Ein anderes Gerät hat neuere Daten in die Cloud hochgeladen. Auf diesem Gerät gibt es keine ungespeicherten Änderungen — automatische Uploads wurden pausiert, damit nichts überschrieben wird.\n\nMöchtest du die neueren Cloud-Daten jetzt laden (Opening Fenix startet dafür kurz neu)?",
+        "remote_newer_intro_shutdown": "Ein anderes Gerät hat neuere Daten in die Cloud hochgeladen. Auf diesem Gerät gibt es keine ungespeicherten Änderungen — deine Cloud-Daten werden NICHT überschrieben.\n\nMöchtest du die neueren Cloud-Daten jetzt herunterladen?",
+        "remote_newer_meta": "Cloud: {device}  •  {time}",
+        "btn_later": "Später",
+        "btn_pull_now": "☁️ Cloud-Daten jetzt laden",
+        "btn_reload_now": "🔄 Jetzt neu laden",
+        "decision_title": "Cloud-Sync: Version wählen",
+        "decision_header": "⚠️ Abweichende Versionen erkannt",
+        "decision_intro": "Sowohl die Cloud als auch dieses Gerät haben ungespeicherte Änderungen. Nichts wird automatisch überschrieben. Wähle für jedes Element, welche Version übernommen werden soll (vor dem Überschreiben wird automatisch ein Sicherheits-Backup erstellt):",
+        "decision_profile_stats": "{reviews} Züge trainiert  •  Zuletzt: {last}",
+        "this_device": "Dieses Gerät",
+        "choice_merge": "✨ Beide zusammenführen (Empfohlen)",
+        "choice_cloud": "☁️ Cloud übernehmen",
+        "choice_local": "💻 Dieses Gerät behalten",
+        "btn_decide_later": "Später entscheiden",
+        "btn_apply_decision": "Auswahl anwenden",
+        "btn_apply_and_restart": "Auswahl anwenden & neu starten",
+        "history_title": "Cloud-Verlauf: {name}",
+        "history_header": "🕘 Vorherige Cloud-Versionen: {name}",
+        "history_empty": "Keine vorherigen Cloud-Snapshots vorhanden.",
+        "history_archived_meta": "Gesichert am {time} durch {dev}",
+        "history_btn_restore": "↩️ Wiederherstellen",
+        "history_confirm_title": "Cloud-Version wiederherstellen",
+        "history_confirm_msg": "Möchtest du diese ältere Version von '{name}' als aktuelle Cloud-Version wiederherstellen und lokal übernehmen? (Die aktuelle Version wird vorher gesichert.)",
+        "history_restored_msg": "Cloud-Version erfolgreich wiederhergestellt!"
     },
     "title_bar": {
         "bug_report_tooltip": "Fehler melden / Diagnose exportieren"

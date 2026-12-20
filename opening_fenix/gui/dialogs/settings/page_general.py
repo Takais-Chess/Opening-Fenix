@@ -789,6 +789,16 @@ class GeneralPagesMixin:
                         btn_pull.clicked.connect(lambda _=False, k=kind, n=name: self._force_sync_item("pull", k, n))
                         act_l.addWidget(btn_pull)
 
+                    from opening_fenix.core.services import cloud_sync_safety as safety
+                    if safety.list_cloud_history(kind, name):
+                        btn_hist = QPushButton("🕘")
+                        btn_hist.setProperty("class", "TableIconBtn")
+                        btn_hist.setCursor(Qt.CursorShape.PointingHandCursor)
+                        btn_hist.setFixedSize(scale(30), scale(28))
+                        btn_hist.setToolTip(tr_ui("settings.cloud_btn_history_tip", "Vorherige Cloud-Versionen anzeigen & wiederherstellen"))
+                        btn_hist.clicked.connect(lambda _=False, k=kind, n=name: self._open_cloud_history(k, n))
+                        act_l.addWidget(btn_hist)
+
                 act_l.addStretch()
                 if not row_h_computed and act_l.count() > 1:
                     row_h = max(row_h, act_w.sizeHint().height() + scale(4))
@@ -799,6 +809,17 @@ class GeneralPagesMixin:
             tbl.resizeColumnToContents(5)
         finally:
             tbl.setUpdatesEnabled(True)
+
+    def _open_cloud_history(self, kind: str, name: str):
+        from opening_fenix.gui.widgets.cloud_sync_widgets import CloudHistoryDialog
+        from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+        dlg = CloudHistoryDialog(kind=kind, name=name, parent=self)
+        dlg.exec()
+        if dlg.restored:
+            self._refresh_cloud_storage_ui()
+            CloudSyncManager.instance().refresh_status()
+            self.populate_active_repo_dropdown()
+            self.refresh_trainer_repertoire_cards()
 
     def _toggle_repertoire_cloud_exclusion(self, repo_name: str, excluded: bool):
         from opening_fenix.core.services.cloud_sync_service import CloudSyncService

@@ -3,6 +3,7 @@ import re
 import gzip
 import json
 import time
+import uuid
 import shutil
 import socket
 import hashlib
@@ -893,8 +894,12 @@ class CloudSyncService:
     # ─── Cloud Provider Conflict Copy Detection ─────────────────────────────
 
     @staticmethod
-    def detect_provider_conflict_files(cloud_dir: Optional[str] = None) -> List[str]:
-        """Scans cloud_sync/ for Google Drive / OneDrive / Dropbox conflict duplicate files."""
+    def detect_provider_conflict_files(cloud_dir: Optional[str] = None, auto_clean_locks: bool = True) -> List[str]:
+        """
+        Scans cloud_sync/ for Google Drive / OneDrive / Dropbox conflict duplicate files.
+        Automatically removes harmless conflict copies of the ephemeral `active_session*.json`
+        lock file (e.g. `active_session (1).json`) so wake races never trigger false alarms.
+        """
         c_dir = cloud_dir or CloudSyncService.get_cloud_dir()
         if not c_dir or not os.path.exists(c_dir):
             return []
@@ -904,10 +909,25 @@ class CloudSyncService:
         found: List[str] = []
         for root, _, files in os.walk(sync_root):
             for fname in sorted(files):
-                if ".tmp." in fname.lower():
+                low = fname.lower()
+                if ".tmp." in low:
                     continue
                 if any(pat.search(fname) for pat in _CONFLICT_FILE_PATTERNS):
-                    rel = os.path.relpath(os.path.join(root, fname), sync_root).replace("\\", "/")
+                    full_p = os.path.join(root, fname)
+                    if (
+                        auto_clean_locks
+                        and root == sync_root
+                        and low.startswith("active_session")
+                        and low.endswith(".json")
+                        and low != ACTIVE_SESSION_FILENAME.lower()
+                    ):
+                        try:
+                            os.remove(full_p)
+                            logger.info(f"CloudSync: Auto-removed harmless lock conflict copy '{fname}'.")
+                            continue
+                        except OSError:
+                            pass
+                    rel = os.path.relpath(full_p, sync_root).replace("\\", "/")
                     found.append(rel)
         return found
 
@@ -918,6 +938,7 @@ class CloudSyncService:
         m_path = CloudSyncService.get_manifest_path(cloud_dir)
         default_manifest = {
             "schema_version": 2,
+            "generation": 0,
             "updated_at": None,
             "updated_by_device": None,
             "repertoires": {},
@@ -940,6 +961,7 @@ class CloudSyncService:
         if not m_path:
             return
         manifest["schema_version"] = max(int(manifest.get("schema_version") or 1), 2)
+        manifest["generation"] = int(manifest.get("generation") or 0) + 1
         manifest["updated_at"] = _now_iso()
         manifest["updated_by_device"] = get_device_name()
         _atomic_write_json(m_path, manifest)
@@ -1035,13 +1057,15 @@ class CloudSyncService:
         return data
 
     @staticmethod
-    def acquire_session_lock(cloud_dir: Optional[str] = None) -> None:
+    def acquire_session_lock(cloud_dir: Optional[str] = None, session_id: Optional[str] = None) -> str:
         lock_path = CloudSyncService.get_active_session_path(cloud_dir)
+        sid = session_id or uuid.uuid4().hex
         if not lock_path:
-            return
+            return sid
         now = _now_iso()
         data = {
             "device_name": get_device_name(),
+            "session_id": sid,
             "pid": os.getpid(),
             "started_at": now,
             "heartbeat_at": now,
@@ -1051,26 +1075,45 @@ class CloudSyncService:
             _atomic_write_json(lock_path, data)
         except Exception as e:
             logger.debug(f"Could not write cloud session lock: {e}")
+        return sid
 
     @staticmethod
-    def update_session_heartbeat(cloud_dir: Optional[str] = None) -> None:
+    def update_session_heartbeat(cloud_dir: Optional[str] = None, session_id: Optional[str] = None) -> bool:
+        """
+        Refreshes active_session.json if this device still owns it (or no lock exists).
+        Returns False (without overwriting!) if another device took over the session lock.
+        """
         lock_path = CloudSyncService.get_active_session_path(cloud_dir)
         if not lock_path:
-            return
+            return False
         try:
             existing = _read_json_safe(lock_path)
-            now = _now_iso()
             my_dev = get_device_name()
+            if existing and existing.get("device_name") and existing.get("device_name") != my_dev:
+                # Check if the other device's lock is still fresh; do not clobber it!
+                other = CloudSyncService.check_other_active_session(cloud_dir)
+                if other is not None:
+                    logger.info(
+                        f"CloudSync: Skipping heartbeat overwrite because '{other.get('device_name')}' holds the lock."
+                    )
+                    return False
+            now = _now_iso()
+            sid = session_id or (
+                existing.get("session_id") if existing.get("device_name") == my_dev else None
+            ) or uuid.uuid4().hex
             data = {
                 "device_name": my_dev,
+                "session_id": sid,
                 "pid": os.getpid(),
                 "started_at": existing.get("started_at", now) if existing.get("device_name") == my_dev else now,
                 "heartbeat_at": now,
                 "heartbeat_interval_sec": HEARTBEAT_INTERVAL_SECONDS,
             }
             _atomic_write_json(lock_path, data)
+            return True
         except Exception as e:
             logger.debug(f"Could not update cloud session heartbeat: {e}")
+            return False
 
     @staticmethod
     def release_session_lock(cloud_dir: Optional[str] = None) -> None:
@@ -2445,6 +2488,8 @@ class CloudSyncService:
                 "conflicts_backed_up": [],
                 "conflicts": [],
                 "pending_downloads": [],
+                "remote_newer_items": [],
+                "diverged_items": [],
                 "provider_conflict_files": [],
                 "synced_extras": [],
                 "errors": [],
@@ -2458,6 +2503,9 @@ class CloudSyncService:
             cloud_sync_root = CloudSyncService.get_cloud_sync_root(cloud_dir)
             if not cloud_sync_root:
                 return summary
+
+            from opening_fenix.core.services import cloud_sync_safety as safety
+            skipped_pull_items: set = set()
 
             def _report(msg: str, cur: int, tot: int):
                 if progress_callback:
@@ -2610,15 +2658,18 @@ class CloudSyncService:
                                         "resolution": "cloud_won_backup_created",
                                     })
                             elif reason == "pending_cloud_download":
+                                skipped_pull_items.add(f"repertoire:{repo_name}")
                                 summary["pending_downloads"].append(f"repertoire:{repo_name}")
                                 summary["errors"].append(
                                     f"Cloud snapshot for repertoire '{repo_name}' is still downloading; skipped for safety."
                                 )
                             elif reason == "file_locked":
+                                skipped_pull_items.add(f"repertoire:{repo_name}")
                                 summary["errors"].append(
                                     f"Repertoire '{repo_name}' is currently open in this session; restart or close it to apply the cloud update."
                                 )
                             else:
+                                skipped_pull_items.add(f"repertoire:{repo_name}")
                                 summary["errors"].append(f"Failed to pull repertoire '{repo_name}' ({reason})")
 
                 # 1d. Pull updated/new profiles (with backup + lossless SQLite merge on conflict!)
@@ -2689,19 +2740,23 @@ class CloudSyncService:
                                     local_state.setdefault("profiles", {})[prof_name] = {
                                         "synced_snapshot_sha256": cloud_sha,
                                         "local_fingerprint": _compute_profile_local_fingerprint(local_profs_dir, prof_name),
+                                        "synced_content_digest": safety.profile_content_digest(l_db_path),
                                         "synced_at": _now_iso(),
                                     }
                                 summary["pulled_profiles"].append(prof_name)
                             elif reason == "pending_cloud_download":
+                                skipped_pull_items.add(f"profile:{prof_name}")
                                 summary["pending_downloads"].append(f"profile:{prof_name}")
                                 summary["errors"].append(
                                     f"Cloud snapshot for profile '{prof_name}' is still downloading; skipped for safety."
                                 )
                             elif reason == "file_locked":
+                                skipped_pull_items.add(f"profile:{prof_name}")
                                 summary["errors"].append(
                                     f"Profile '{prof_name}' is currently open; restart to apply the cloud update."
                                 )
                             else:
+                                skipped_pull_items.add(f"profile:{prof_name}")
                                 summary["errors"].append(f"Failed to pull profile '{prof_name}' ({reason})")
 
             # 2. PUSH phase (Local -> Cloud)
@@ -2779,9 +2834,53 @@ class CloudSyncService:
                         ):
                             continue
 
-                        # Skip pushing if we skipped pulling due to pending cloud download
-                        if f"repertoire:{repo_name}" in summary["pending_downloads"]:
+                        # Skip pushing if pulling this item failed for ANY reason (file_locked, pending_cloud_download, etc.)
+                        if f"repertoire:{repo_name}" in skipped_pull_items:
                             continue
+
+                        # Strict Compare-And-Swap (CAS) guard for push-only syncs:
+                        # never overwrite a cloud repertoire updated by another device since our last sync!
+                        if direction == "push" and m_entry is not None:
+                            cloud_sha = m_entry.get("sha256")
+                            if l_info is None:
+                                if safety.local_matches_cloud_entry("repertoire", repo_name, m_entry, local_dir):
+                                    local_state.setdefault("repertoires", {})[repo_name] = {
+                                        "synced_snapshot_sha256": cloud_sha,
+                                        "synced_db_sha256": m_entry.get("db_sha256"),
+                                        "synced_assets_sha256": m_entry.get("assets_sha256", ""),
+                                        "local_fingerprint": cur_fp,
+                                        "synced_at": _now_iso(),
+                                    }
+                                    continue
+                                summary["diverged_items"].append(
+                                    safety.build_item(
+                                        "repertoire", repo_name, m_entry, True, True,
+                                        local_dir=local_dir, cloud_sync_root=cloud_sync_root,
+                                    )
+                                )
+                                logger.warning(
+                                    f"CloudSync CAS: Blocked push of untracked repertoire '{repo_name}' "
+                                    f"(cloud already has a version from '{m_entry.get('updated_by')}')."
+                                )
+                                continue
+                            if cloud_sha and l_info.get("synced_snapshot_sha256") != cloud_sha:
+                                local_changed = safety.has_meaningful_local_changes(
+                                    "repertoire", repo_name, l_info, local_dir
+                                )
+                                item = safety.build_item(
+                                    "repertoire", repo_name, m_entry, True, local_changed,
+                                    local_dir=local_dir, cloud_sync_root=cloud_sync_root,
+                                )
+                                (summary["diverged_items"] if local_changed else summary["remote_newer_items"]).append(item)
+                                logger.warning(
+                                    f"CloudSync CAS: Blocked push of repertoire '{repo_name}' "
+                                    f"(cloud updated by '{m_entry.get('updated_by')}', local_changed={local_changed})."
+                                )
+                                continue
+
+                        # Archive previous cross-device cloud snapshot before replacing it
+                        if m_entry is not None and m_entry.get("updated_by") and m_entry.get("updated_by") != get_device_name():
+                            safety.archive_cloud_snapshot(cloud_dir, "repertoire", repo_name, m_entry, reason="overwrite")
 
                         _report(f"Checking/pushing repertoire: {repo_name}", step_idx, max(total_steps, step_idx))
                         existing_sha = m_entry.get("sha256") if m_entry else None
@@ -2841,8 +2940,53 @@ class CloudSyncService:
                         ):
                             continue
 
-                        if f"profile:{prof_name}" in summary["pending_downloads"]:
+                        # Skip pushing if pulling this profile failed for ANY reason (file_locked, pending_cloud_download, etc.)
+                        if f"profile:{prof_name}" in skipped_pull_items:
                             continue
+
+                        l_prof_db = os.path.join(local_profs_dir, f"{prof_name}.db")
+                        # Strict Compare-And-Swap (CAS) guard for push-only syncs:
+                        # never overwrite a cloud profile updated by another device since our last sync!
+                        if direction == "push" and m_entry is not None:
+                            cloud_sha = m_entry.get("sha256")
+                            if l_info is None:
+                                if safety.local_matches_cloud_entry("profile", prof_name, m_entry, local_dir):
+                                    local_state.setdefault("profiles", {})[prof_name] = {
+                                        "synced_snapshot_sha256": cloud_sha,
+                                        "local_fingerprint": cur_fp,
+                                        "synced_content_digest": safety.profile_content_digest(l_prof_db),
+                                        "synced_at": _now_iso(),
+                                    }
+                                    continue
+                                summary["diverged_items"].append(
+                                    safety.build_item(
+                                        "profile", prof_name, m_entry, True, True,
+                                        local_dir=local_dir, cloud_sync_root=cloud_sync_root, with_details=True,
+                                    )
+                                )
+                                logger.warning(
+                                    f"CloudSync CAS: Blocked push of untracked profile '{prof_name}' "
+                                    f"(cloud already has a version from '{m_entry.get('updated_by')}')."
+                                )
+                                continue
+                            if cloud_sha and l_info.get("synced_snapshot_sha256") != cloud_sha:
+                                local_changed = safety.has_meaningful_local_changes(
+                                    "profile", prof_name, l_info, local_dir
+                                )
+                                item = safety.build_item(
+                                    "profile", prof_name, m_entry, True, local_changed,
+                                    local_dir=local_dir, cloud_sync_root=cloud_sync_root, with_details=local_changed,
+                                )
+                                (summary["diverged_items"] if local_changed else summary["remote_newer_items"]).append(item)
+                                logger.warning(
+                                    f"CloudSync CAS: Blocked push of profile '{prof_name}' "
+                                    f"(cloud updated by '{m_entry.get('updated_by')}', local_changed={local_changed})."
+                                )
+                                continue
+
+                        # Archive previous cross-device cloud snapshot before replacing it
+                        if m_entry is not None and m_entry.get("updated_by") and m_entry.get("updated_by") != get_device_name():
+                            safety.archive_cloud_snapshot(cloud_dir, "profile", prof_name, m_entry, reason="overwrite")
 
                         _report(f"Checking/pushing profile: {prof_name}", step_idx, max(total_steps, step_idx))
                         existing_sha = m_entry.get("sha256") if m_entry else None
@@ -2857,6 +3001,7 @@ class CloudSyncService:
                             local_state.setdefault("profiles", {})[prof_name] = {
                                 "synced_snapshot_sha256": new_entry["sha256"],
                                 "local_fingerprint": _compute_profile_local_fingerprint(local_profs_dir, prof_name),
+                                "synced_content_digest": safety.profile_content_digest(l_prof_db),
                                 "synced_at": (l_info or {}).get("synced_at") or _now_iso(),
                             }
                             continue
@@ -2866,6 +3011,7 @@ class CloudSyncService:
                         local_state.setdefault("profiles", {})[prof_name] = {
                             "synced_snapshot_sha256": new_entry["sha256"],
                             "local_fingerprint": _compute_profile_local_fingerprint(local_profs_dir, prof_name),
+                            "synced_content_digest": safety.profile_content_digest(l_prof_db),
                             "synced_at": new_entry["updated_at"],
                         }
                         if m_entry is None or m_entry.get("sha256") != new_entry["sha256"]:
@@ -2934,7 +3080,12 @@ class CloudSyncService:
             manifest = CloudSyncService.load_manifest(cloud_dir)
             local_state = CloudSyncService.load_local_state(local_dir, cloud_dir)
 
+            from opening_fenix.core.services import cloud_sync_safety as safety
+
             if kind == "repertoire":
+                prev_entry = (manifest.get("repertoires") or {}).get(name)
+                if prev_entry:
+                    safety.archive_cloud_snapshot(cloud_dir, "repertoire", name, prev_entry, reason="force_push")
                 l_repo_path = os.path.join(local_dir, "repertoires", name)
                 entry = CloudSyncService._package_repertoire_to_cloud(
                     l_repo_path, name, cloud_sync_root, existing_sha=None
@@ -2951,6 +3102,9 @@ class CloudSyncService:
                     "synced_at": entry["updated_at"],
                 }
             elif kind == "profile":
+                prev_entry = (manifest.get("profiles") or {}).get(name)
+                if prev_entry:
+                    safety.archive_cloud_snapshot(cloud_dir, "profile", name, prev_entry, reason="force_push")
                 l_profs_dir = os.path.join(local_dir, "profiles")
                 entry = CloudSyncService._package_profile_to_cloud(
                     l_profs_dir, name, cloud_sync_root, existing_sha=None
@@ -2962,6 +3116,7 @@ class CloudSyncService:
                 local_state.setdefault("profiles", {})[name] = {
                     "synced_snapshot_sha256": entry["sha256"],
                     "local_fingerprint": _compute_profile_local_fingerprint(l_profs_dir, name),
+                    "synced_content_digest": safety.profile_content_digest(os.path.join(l_profs_dir, f"{name}.db")),
                     "synced_at": entry["updated_at"],
                 }
             else:
@@ -3022,6 +3177,9 @@ class CloudSyncService:
                 local_state.setdefault("profiles", {})[name] = {
                     "synced_snapshot_sha256": entry["sha256"],
                     "local_fingerprint": _compute_profile_local_fingerprint(l_profs_dir, name),
+                    "synced_content_digest": __import__(
+                        "opening_fenix.core.services.cloud_sync_safety", fromlist=["profile_content_digest"]
+                    ).profile_content_digest(os.path.join(l_profs_dir, f"{name}.db")),
                     "synced_at": _now_iso(),
                 }
             else:

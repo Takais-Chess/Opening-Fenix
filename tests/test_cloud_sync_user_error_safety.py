@@ -1,0 +1,339 @@
+import json
+import os
+import sqlite3
+from unittest.mock import patch
+
+import pytest
+
+from opening_fenix.core.services import cloud_sync_safety as safety
+from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+from opening_fenix.core.services.cloud_sync_service import CloudSyncService
+from opening_fenix.core.threads import AutoBackupThread
+from opening_fenix.core.utils import get_user_dir, set_custom_data_dir
+
+
+def _switch_device(monkeypatch, default_dir: str, device_name: str):
+    monkeypatch.setattr("opening_fenix.core.utils.get_default_user_dir", lambda: default_dir)
+    monkeypatch.setattr("opening_fenix.core.services.cloud_sync_service.get_default_user_dir", lambda: default_dir)
+    monkeypatch.setattr("opening_fenix.core.services.cloud_sync_service.get_device_name", lambda: device_name)
+    import opening_fenix.core.utils as u
+    u._CUSTOM_DATA_DIR_CACHE["key"] = None
+    u._CUSTOM_DATA_DIR_CACHE["value"] = None
+    u._CUSTOM_DATA_DIR_CACHE["configured_value"] = None
+
+
+def _create_repo_db(db_path: str, comment_text: str = "V1") -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS positions (id TEXT PRIMARY KEY, fen TEXT, comment TEXT, level INT, priority REAL)")
+    conn.execute("INSERT OR REPLACE INTO metadata VALUES ('name', 'TestRepo')")
+    conn.execute(
+        "INSERT OR REPLACE INTO positions (id, fen, comment, level, priority) VALUES (?, ?, ?, 1, 1.0)",
+        ("pos1", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", json.dumps({"en": comment_text})),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _create_profile_db(db_path: str, training_rows=None, settings_rows=None) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS training_data (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            repertoire_name TEXT NOT NULL,
+            fen TEXT NOT NULL,
+            move_uci TEXT NOT NULL,
+            box INTEGER DEFAULT 0,
+            next_due TEXT,
+            streak INTEGER DEFAULT 0,
+            last_review TEXT,
+            UNIQUE(repertoire_name, fen, move_uci)
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS user_repertoire_settings (
+            repertoire_name TEXT PRIMARY KEY,
+            active_level INTEGER DEFAULT 1,
+            comment_language TEXT DEFAULT 'auto',
+            rating REAL DEFAULT 800.0,
+            last_rating_update TEXT,
+            last_new_count INTEGER DEFAULT 0,
+            last_due_count INTEGER DEFAULT 0,
+            last_dist_json TEXT,
+            stats_updated_at TEXT
+        )
+        """
+    )
+    for row in (training_rows or []):
+        conn.execute(
+            "INSERT OR REPLACE INTO training_data "
+            "(repertoire_name, fen, move_uci, box, next_due, streak, last_review) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            row,
+        )
+    for srow in (settings_rows or []):
+        conn.execute(
+            "INSERT OR REPLACE INTO user_repertoire_settings "
+            "(repertoire_name, active_level, comment_language, rating, last_rating_update, "
+            "last_new_count, last_due_count, last_dist_json, stats_updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            srow,
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_cas_blocks_stale_laptop_push_untouched_and_diverged(temp_dir, monkeypatch):
+    """Exact user bug: Laptop sleeps with old state, PC trains & pushes, Laptop push MUST NOT overwrite PC."""
+    cloud_dir = os.path.join(temp_dir, "Cloud")
+    pc_dir = os.path.join(temp_dir, "PC")
+    lap_dir = os.path.join(temp_dir, "Laptop")
+
+    # 1. PC seeds profile & repo
+    _switch_device(monkeypatch, pc_dir, "DESKTOP-PC")
+    set_custom_data_dir(cloud_dir)
+    pc_prof = os.path.join(get_user_dir(), "profiles", "Felix.db")
+    _create_profile_db(
+        pc_prof,
+        training_rows=[("1.e4", "fen1", "e2e4", 1, "2026-11-20", 1, "2026-11-18 10:00:00")],
+    )
+    CloudSyncService.sync_now(direction="push")
+
+    # 2. Laptop pulls V1
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    set_custom_data_dir(cloud_dir)
+    CloudSyncService.sync_now(direction="both")
+    lap_prof = os.path.join(get_user_dir(), "profiles", "Felix.db")
+
+    # 3. PC trains a newer move and pushes to cloud
+    _switch_device(monkeypatch, pc_dir, "DESKTOP-PC")
+    conn = sqlite3.connect(pc_prof)
+    conn.execute(
+        "INSERT INTO training_data (repertoire_name, fen, move_uci, box, next_due, streak, last_review) "
+        "VALUES ('1.e4', 'fen_pc_new', 'g1f3', 3, '2026-12-01', 3, '2026-11-25 20:00:00')"
+    )
+    conn.commit()
+    conn.close()
+    res_pc = CloudSyncService.sync_now(direction="push")
+    assert "Felix" in res_pc["pushed_profiles"]
+    pc_cloud_sha = CloudSyncService.load_manifest(cloud_dir)["profiles"]["Felix"]["sha256"]
+
+    # 4. Laptop wakes up (untouched local) and tries push-only sync -> MUST be blocked & classified remote_newer!
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    res_lap_push = CloudSyncService.sync_now(direction="push")
+    assert "Felix" not in res_lap_push["pushed_profiles"]
+    assert any(it["name"] == "Felix" for it in res_lap_push["remote_newer_items"])
+    assert CloudSyncService.load_manifest(cloud_dir)["profiles"]["Felix"]["sha256"] == pc_cloud_sha
+
+    # 5. Now Laptop ALSO trains a move locally -> push-only MUST be blocked & classified diverged!
+    conn = sqlite3.connect(lap_prof)
+    conn.execute(
+        "INSERT INTO training_data (repertoire_name, fen, move_uci, box, next_due, streak, last_review) "
+        "VALUES ('1.e4', 'fen_lap_new', 'd2d4', 2, '2026-11-28', 2, '2026-11-26 09:00:00')"
+    )
+    conn.commit()
+    conn.close()
+    res_lap_div = CloudSyncService.sync_now(direction="push")
+    assert "Felix" not in res_lap_div["pushed_profiles"]
+    assert any(it["name"] == "Felix" for it in res_lap_div["diverged_items"])
+    assert CloudSyncService.load_manifest(cloud_dir)["profiles"]["Felix"]["sha256"] == pc_cloud_sha
+
+
+def test_file_locked_pull_never_falls_through_to_push(temp_dir, monkeypatch):
+    """If pulling a newer cloud item fails with file_locked, Phase 2 must NOT overwrite it in the cloud."""
+    cloud_dir = os.path.join(temp_dir, "Cloud")
+    pc_dir = os.path.join(temp_dir, "PC")
+    lap_dir = os.path.join(temp_dir, "Laptop")
+
+    _switch_device(monkeypatch, pc_dir, "PC")
+    set_custom_data_dir(cloud_dir)
+    _create_repo_db(os.path.join(get_user_dir(), "repertoires", "Ruy", "Ruy.db"), "V1")
+    CloudSyncService.sync_now(direction="push")
+
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    set_custom_data_dir(cloud_dir)
+    CloudSyncService.sync_now(direction="both")
+
+    # PC updates Ruy to V2
+    _switch_device(monkeypatch, pc_dir, "PC")
+    _create_repo_db(os.path.join(get_user_dir(), "repertoires", "Ruy", "Ruy.db"), "V2-PC")
+    CloudSyncService.sync_now(direction="push")
+    v2_sha = CloudSyncService.load_manifest(cloud_dir)["repertoires"]["Ruy"]["sha256"]
+
+    # Laptop fails pull with file_locked -> must NOT push V1 over V2
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    with patch.object(CloudSyncService, "_extract_repertoire_from_cloud", return_value=(False, "file_locked")):
+        res = CloudSyncService.sync_now(direction="both")
+    assert "Ruy" not in res["pushed_repertoires"]
+    assert CloudSyncService.load_manifest(cloud_dir)["repertoires"]["Ruy"]["sha256"] == v2_sha
+
+
+def test_auto_backup_thread_does_not_push_to_cloud():
+    """AutoBackupThread must only create backups and never perform blind direction='push'."""
+    worker = AutoBackupThread()
+    with patch("opening_fenix.core.services.maintenance_service.list_all_repertoires", return_value=[{"name": "R1"}]), \
+         patch("opening_fenix.core.services.backup_service.create_repertoire_backup"), \
+         patch("opening_fenix.core.services.cloud_sync_service.CloudSyncService.sync_now") as mock_sync:
+        worker.start()
+        assert worker.wait(3000)
+    mock_sync.assert_not_called()
+
+
+def test_auto_clean_active_session_conflict_copies(temp_dir):
+    """Harmless active_session (1).json duplicates are auto-removed; real manifest conflicts remain."""
+    sync_root = os.path.join(temp_dir, "cloud_sync")
+    os.makedirs(sync_root, exist_ok=True)
+    for fname in ("active_session.json", "active_session (1).json", "active_session (2).json", "sync_manifest (1).json"):
+        with open(os.path.join(sync_root, fname), "w", encoding="utf-8") as f:
+            f.write("{}")
+
+    conflicts = CloudSyncService.detect_provider_conflict_files(temp_dir)
+    assert "sync_manifest (1).json" in conflicts
+    assert "active_session (1).json" not in conflicts
+    assert "active_session (2).json" not in conflicts
+    assert os.path.isfile(os.path.join(sync_root, "active_session.json"))
+    assert not os.path.exists(os.path.join(sync_root, "active_session (1).json"))
+    assert not os.path.exists(os.path.join(sync_root, "active_session (2).json"))
+
+
+def test_profile_cache_only_update_is_not_meaningful_change(temp_dir, monkeypatch):
+    """Updating only stats cache columns (last_new_count / last_due_count / stats_updated_at) is ignored."""
+    cloud_dir = os.path.join(temp_dir, "Cloud")
+    pc_dir = os.path.join(temp_dir, "PC")
+    _switch_device(monkeypatch, pc_dir, "PC")
+    set_custom_data_dir(cloud_dir)
+
+    prof_db = os.path.join(get_user_dir(), "profiles", "Felix.db")
+    _create_profile_db(
+        prof_db,
+        training_rows=[("1.e4", "fen1", "e2e4", 1, "2026-11-20", 1, "2026-11-18 10:00:00")],
+        settings_rows=[("1.e4", 1, "auto", 1200.0, "2026-11-18 10:00:00", 5, 2, "{}", "2026-11-18 10:00:00")],
+    )
+    CloudSyncService.sync_now(direction="push")
+    l_info = CloudSyncService.load_local_state()["profiles"]["Felix"]
+
+    conn = sqlite3.connect(prof_db)
+    conn.execute("UPDATE user_repertoire_settings SET last_new_count=99, last_due_count=42, stats_updated_at='2026-12-20'")
+    conn.commit()
+    conn.close()
+    assert safety.has_meaningful_local_changes("profile", "Felix", l_info) is False
+
+    conn = sqlite3.connect(prof_db)
+    conn.execute("UPDATE training_data SET box=4 WHERE fen='fen1'")
+    conn.commit()
+    conn.close()
+    assert safety.has_meaningful_local_changes("profile", "Felix", l_info) is True
+
+
+def test_cloud_history_archive_and_restore(temp_dir, monkeypatch):
+    """force_push_item archives the previous cloud snapshot and restore_cloud_history brings it back."""
+    cloud_dir = os.path.join(temp_dir, "Cloud")
+    pc_dir = os.path.join(temp_dir, "PC")
+    lap_dir = os.path.join(temp_dir, "Laptop")
+
+    _switch_device(monkeypatch, pc_dir, "DESKTOP-PC")
+    set_custom_data_dir(cloud_dir)
+    pc_repo = os.path.join(get_user_dir(), "repertoires", "Caro", "Caro.db")
+    _create_repo_db(pc_repo, "PC-ORIGINAL")
+    CloudSyncService.sync_now(direction="push")
+
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    set_custom_data_dir(cloud_dir)
+    lap_repo = os.path.join(get_user_dir(), "repertoires", "Caro", "Caro.db")
+    _create_repo_db(lap_repo, "LAPTOP-OVERWRITE")
+    ok, _ = CloudSyncService.force_push_item("repertoire", "Caro")
+    assert ok is True
+
+    hist = safety.list_cloud_history("repertoire", "Caro", cloud_dir)
+    assert len(hist) >= 1
+    assert hist[0]["updated_by"] == "DESKTOP-PC"
+
+    ok_r, _ = safety.restore_cloud_history("repertoire", "Caro", hist[0]["path"])
+    assert ok_r is True
+    ok_pull, _ = CloudSyncService.force_pull_item("repertoire", "Caro")
+    assert ok_pull is True
+
+    conn = sqlite3.connect(lap_repo)
+    comment = conn.execute("SELECT comment FROM positions WHERE id='pos1'").fetchone()[0]
+    conn.close()
+    assert "PC-ORIGINAL" in comment
+
+
+def test_pending_resolution_queue_and_heartbeat_respects_other_lock(temp_dir, monkeypatch):
+    """Pending resolutions apply cleanly; heartbeat refuses to overwrite another device's fresh lock."""
+    cloud_dir = os.path.join(temp_dir, "Cloud")
+    pc_dir = os.path.join(temp_dir, "PC")
+    lap_dir = os.path.join(temp_dir, "Laptop")
+
+    _switch_device(monkeypatch, pc_dir, "DESKTOP-PC")
+    set_custom_data_dir(cloud_dir)
+    CloudSyncService.acquire_session_lock(cloud_dir)
+    _create_profile_db(
+        os.path.join(get_user_dir(), "profiles", "Felix.db"),
+        training_rows=[("1.e4", "fen_pc", "e2e4", 2, "2026-12-01", 2, "2026-11-25 10:00:00")],
+    )
+    CloudSyncService.sync_now(direction="push")
+    pc_sha = CloudSyncService.load_manifest(cloud_dir)["profiles"]["Felix"]["sha256"]
+
+    # Laptop heartbeat MUST NOT overwrite PC's active session lock
+    _switch_device(monkeypatch, lap_dir, "LAPTOP")
+    set_custom_data_dir(cloud_dir)
+    assert CloudSyncService.update_session_heartbeat(cloud_dir) is False
+    assert CloudSyncService.check_other_active_session(cloud_dir)["device_name"] == "DESKTOP-PC"
+
+    # Laptop queues merge resolution and applies it cleanly
+    _create_profile_db(
+        os.path.join(get_user_dir(), "profiles", "Felix.db"),
+        training_rows=[("1.e4", "fen_lap", "d2d4", 3, "2026-12-02", 3, "2026-11-26 10:00:00")],
+    )
+    safety.queue_pending_resolution("profile", "Felix", safety.RESOLUTION_MERGE, cloud_sha=pc_sha)
+    assert "profile:Felix" in safety.get_pending_resolutions()
+
+    results = safety.apply_pending_resolutions()
+    assert len(results) == 1 and results[0]["ok"] is True
+    assert not safety.get_pending_resolutions()
+
+    conn = sqlite3.connect(os.path.join(get_user_dir(), "profiles", "Felix.db"))
+    fens = {r[0] for r in conn.execute("SELECT fen FROM training_data").fetchall()}
+    conn.close()
+    assert {"fen_pc", "fen_lap"}.issubset(fens)
+
+
+def test_safety_dialogs_and_manager_fencing(qapp):
+    """Smoke-test CloudSyncRemoteReloadDialog, CloudSyncDecisionDialog, CloudHistoryDialog & fencing."""
+    from opening_fenix.gui.widgets.cloud_sync_widgets import (
+        CloudHistoryDialog,
+        CloudSyncDecisionDialog,
+        CloudSyncRemoteReloadDialog,
+    )
+
+    sample_item = {
+        "kind": "profile",
+        "name": "Felix",
+        "key": "profile:Felix",
+        "cloud_sha": "abc",
+        "cloud_updated_by": "DESKTOP-PC",
+        "cloud_updated_at": "2026-12-20T10:00:00",
+        "local_device": "LAPTOP",
+        "local_modified_at": "2026-12-18T10:00:00",
+        "cloud_stats": {"reviews": 50, "last_review": "2026-12-20 09:50:00"},
+        "local_stats": {"reviews": 40, "last_review": "2026-12-18 09:50:00"},
+    }
+
+    dlg_reload = CloudSyncRemoteReloadDialog([sample_item], context="live")
+    assert dlg_reload.reload_accepted is False
+
+    dlg_dec = CloudSyncDecisionDialog([sample_item], context="live")
+    assert dlg_dec.choices["profile:Felix"] == safety.RESOLUTION_MERGE
+
+    dlg_hist = CloudHistoryDialog("profile", "Felix")
+    assert dlg_hist.restored is False
+
+    mgr = CloudSyncManager.instance()
+    mgr.set_fenced(True)
+    assert mgr.is_fenced() is True
+    mgr.set_fenced(False)
+    assert mgr.is_fenced() is False

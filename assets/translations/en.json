@@ -452,7 +452,8 @@
         "language_card_title": "🌐 Language & Notation",
         "motion_audio_card_title": "🔊 Animation & Audio",
         "nav_creator_workspace": "🧱 Workspace & Editor",
-        "creator_workspace_page_sub": "Configure visible tabs and the comment editor for the Creator view (applies to all courses)."
+        "creator_workspace_page_sub": "Configure visible tabs and the comment editor for the Creator view (applies to all courses).",
+        "cloud_btn_history_tip": "View & restore previous cloud versions"
     },
     "themes": {
         "Dunkel (Modern)": "Dark (Modern)",
@@ -2163,7 +2164,34 @@
         "tip_other_device": "Another device is active: {device}\nClick for options & settings.",
         "tip_warning": "Cloud Sync notice:\n{details}\nClick for details.",
         "tip_synced": "Safe Cloud Sync active\nLast synced: {rel}{dev}\nFolder: {path}\nClick for Sync & Settings.",
-        "menu_open_settings": "⚙️ Cloud Sync Settings..."
+        "menu_open_settings": "⚙️ Cloud Sync Settings...",
+        "remote_newer_title": "Newer Cloud Data Available",
+        "remote_newer_header": "☁️ Newer Data Found in the Cloud",
+        "remote_newer_intro_live": "Another device uploaded newer data to the cloud. There are no unsaved local changes on this device — automatic uploads were paused so nothing gets overwritten.\n\nDo you want to load the newer cloud data now (Opening Fenix will restart briefly)?",
+        "remote_newer_intro_shutdown": "Another device uploaded newer data to the cloud. There are no unsaved local changes on this device — your cloud data will NOT be overwritten.\n\nDo you want to download the newer cloud data now?",
+        "remote_newer_meta": "Cloud: {device}  •  {time}",
+        "btn_later": "Later",
+        "btn_pull_now": "☁️ Download Cloud Data Now",
+        "btn_reload_now": "🔄 Reload Now",
+        "decision_title": "Cloud Sync: Choose Version",
+        "decision_header": "⚠️ Diverged Versions Detected",
+        "decision_intro": "Both the cloud and this device have unsaved changes. Nothing is overwritten automatically. Choose which version to keep for each item (a safety backup is created automatically before overwriting):",
+        "decision_profile_stats": "{reviews} moves trained  •  Latest: {last}",
+        "this_device": "This device",
+        "choice_merge": "✨ Merge Both (Recommended)",
+        "choice_cloud": "☁️ Use Cloud",
+        "choice_local": "💻 Keep This Device",
+        "btn_decide_later": "Decide Later",
+        "btn_apply_decision": "Apply Selection",
+        "btn_apply_and_restart": "Apply & Restart",
+        "history_title": "Cloud History: {name}",
+        "history_header": "🕘 Previous Cloud Versions: {name}",
+        "history_empty": "No previous cloud snapshots available.",
+        "history_archived_meta": "Archived {time} by {dev}",
+        "history_btn_restore": "↩️ Restore",
+        "history_confirm_title": "Restore Cloud Version",
+        "history_confirm_msg": "Do you want to restore this older version of '{name}' as the current cloud version and pull it locally? (The current version will be backed up first.)",
+        "history_restored_msg": "Cloud version restored successfully!"
     },
     "title_bar": {
         "bug_report_tooltip": "Report a Bug / Export Diagnostics"

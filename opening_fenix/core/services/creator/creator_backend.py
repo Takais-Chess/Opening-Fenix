@@ -138,7 +138,7 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             self.session.expire_all()
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-            CloudSyncManager.instance().schedule_background_push(delay_ms=60000, scopes={"repertoires"})
+            CloudSyncManager.instance().schedule_background_push(delay_ms=15000, scopes={"repertoires"}, max_wait_ms=180000)
         except Exception:
             pass
 
@@ -812,7 +812,7 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             self._ui_cache.pop("__repo_color__", None)
         try:
             from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
-            CloudSyncManager.instance().schedule_background_push(delay_ms=60000, scopes={"repertoires"})
+            CloudSyncManager.instance().schedule_background_push(delay_ms=15000, scopes={"repertoires"}, max_wait_ms=180000)
         except Exception:
             pass
         if key == "color":

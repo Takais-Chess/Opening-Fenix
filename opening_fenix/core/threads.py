@@ -980,7 +980,6 @@ class AutoBackupThread(QThread):
     def run(self):
         from opening_fenix.core.services.maintenance_service import list_all_repertoires
         from opening_fenix.core.services.backup_service import create_repertoire_backup
-        from opening_fenix.core.services.cloud_sync_service import CloudSyncService
         from opening_fenix.core.logger import logger
 
         try:
@@ -1004,13 +1003,6 @@ class AutoBackupThread(QThread):
                     if self.isInterruptionRequested():
                         break
                     self.msleep(20)  # Yield GIL to keep GUI animation butter-smooth
-
-            if not self.isInterruptionRequested() and CloudSyncService.is_enabled():
-                try:
-                    CloudSyncService.update_session_heartbeat()
-                    CloudSyncService.sync_now(direction="push")
-                except Exception as sync_err:
-                    logger.warning(f"AutoBackupThread cloud sync push error: {sync_err}")
         except Exception as ex:
             logger.error(f"AutoBackupThread main error: {ex}")
 
