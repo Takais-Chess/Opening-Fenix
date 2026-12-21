@@ -340,6 +340,192 @@ def _cloud_profile_stats(cloud_sync_root: str, name: str, entry: dict) -> Dict[s
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _extract_db_from_zip(cloud_sync_root: str, rel_path: str, db_filename: str, tmp_dir: str) -> Optional[str]:
+    """Extracts a single SQLite DB file from a cloud sync zip into tmp_dir. Returns path or None."""
+    zip_path = os.path.join(cloud_sync_root, rel_path.replace("/", os.sep))
+    if not os.path.isfile(zip_path):
+        return None
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = zf.namelist()
+            member = db_filename if db_filename in names else next(
+                (n for n in names if os.path.basename(n) == db_filename), None
+            )
+            if not member:
+                return None
+            extracted = zf.extract(member, tmp_dir)
+            return extracted if os.path.isfile(extracted) else None
+    except Exception as e:
+        logger.debug(f"CloudSyncSafety: failed extracting {db_filename} from {zip_path}: {e}")
+        return None
+
+
+def _read_profile_review_map(db_path: str) -> Optional[Dict[Tuple[str, str, str], str]]:
+    """Reads {(repertoire_name, fen, move_uci): last_review_str} read-only from a profile DB."""
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True, timeout=10.0)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "training_data" not in tables:
+            return None
+        out: Dict[Tuple[str, str, str], str] = {}
+        for rep, fen, uci, last_rev in conn.execute(
+            "SELECT repertoire_name, fen, move_uci, last_review FROM training_data"
+        ):
+            out[(str(rep or ""), str(fen or ""), str(uci or ""))] = str(last_rev or "")
+        return out
+    except Exception as e:
+        logger.debug(f"CloudSyncSafety: profile review map failed for {db_path}: {e}")
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def compute_profile_diff_summary(local_db: str, cloud_db: str) -> Optional[Dict[str, Any]]:
+    """Read-only diff summary between local and cloud profile DBs."""
+    local_map = _read_profile_review_map(local_db)
+    cloud_map = _read_profile_review_map(cloud_db)
+    if local_map is None or cloud_map is None:
+        return None
+    only_cloud = 0
+    only_local = 0
+    newer_cloud = 0
+    newer_local = 0
+    all_keys = set(local_map.keys()) | set(cloud_map.keys())
+    for k in all_keys:
+        in_l = k in local_map
+        in_c = k in cloud_map
+        if in_c and not in_l:
+            only_cloud += 1
+        elif in_l and not in_c:
+            only_local += 1
+        else:
+            lr = local_map[k]
+            cr = cloud_map[k]
+            if cr and (not lr or cr > lr):
+                newer_cloud += 1
+            elif lr and (not cr or lr > cr):
+                newer_local += 1
+    l_stats = profile_activity_stats(local_db)
+    c_stats = profile_activity_stats(cloud_db)
+    return {
+        "kind": "profile",
+        "local_reviews": l_stats["reviews"],
+        "cloud_reviews": c_stats["reviews"],
+        "local_last_review": l_stats["last_review"],
+        "cloud_last_review": c_stats["last_review"],
+        "only_in_cloud": only_cloud,
+        "only_in_local": only_local,
+        "newer_in_cloud": newer_cloud,
+        "newer_in_local": newer_local,
+    }
+
+
+def _read_repertoire_snapshot(db_path: str) -> Optional[Dict[str, Any]]:
+    """Reads canonical repertoire moves { (fen, uci): level } and comments { fen: comment } read-only."""
+    if not db_path or not os.path.isfile(db_path):
+        return None
+    conn = None
+    try:
+        conn = sqlite3.connect(f"file:{os.path.abspath(db_path)}?mode=ro", uri=True, timeout=10.0)
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "positions" not in tables:
+            return None
+        comments: Dict[str, str] = {}
+        pos_levels: Dict[str, int] = {}
+        pcols = {r[1] for r in conn.execute("PRAGMA table_info(positions)").fetchall()}
+        if "comment" in pcols and "level" in pcols:
+            for fen, comm, lvl in conn.execute("SELECT fen, comment, level FROM positions"):
+                f = str(fen or "")
+                comments[f] = str(comm or "")
+                pos_levels[f] = int(lvl or 0)
+        elif "comment" in pcols:
+            for fen, comm in conn.execute("SELECT fen, comment FROM positions"):
+                comments[str(fen or "")] = str(comm or "")
+
+        moves: Dict[Tuple[str, str], int] = {}
+        if "moves" in tables and "repertoire_moves" in tables:
+            rows = conn.execute(
+                """
+                SELECT p.fen, m.uci, rm.level
+                FROM repertoire_moves rm
+                JOIN moves m ON m.id = rm.move_id
+                JOIN positions p ON p.id = m.from_position_id
+                WHERE rm.is_active = 1
+                """
+            ).fetchall()
+            for fen, uci, lvl in rows:
+                moves[(str(fen or ""), str(uci or ""))] = int(lvl or 1)
+            return {"mode": "moves", "moves": moves, "comments": comments, "positions_count": len(comments)}
+        return {"mode": "positions", "moves": moves, "comments": comments, "pos_levels": pos_levels, "positions_count": len(comments)}
+    except Exception as e:
+        logger.debug(f"CloudSyncSafety: repertoire snapshot read failed for {db_path}: {e}")
+        return None
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def compute_repertoire_diff_summary(local_db: str, cloud_db: str) -> Optional[Dict[str, Any]]:
+    """Read-only diff summary between local and cloud repertoire DBs."""
+    local_snap = _read_repertoire_snapshot(local_db)
+    cloud_snap = _read_repertoire_snapshot(cloud_db)
+    if local_snap is None or cloud_snap is None:
+        return None
+
+    local_comm = local_snap["comments"]
+    cloud_comm = cloud_snap["comments"]
+    comment_diffs = sum(
+        1 for fen in (set(local_comm.keys()) & set(cloud_comm.keys()))
+        if local_comm[fen] != cloud_comm[fen]
+    )
+
+    if local_snap["mode"] == "moves" and cloud_snap["mode"] == "moves":
+        lm = local_snap["moves"]
+        cm = cloud_snap["moves"]
+        l_keys = set(lm.keys())
+        c_keys = set(cm.keys())
+        only_cloud = len(c_keys - l_keys)
+        only_local = len(l_keys - c_keys)
+        level_diffs = sum(1 for k in (l_keys & c_keys) if lm[k] != cm[k])
+        return {
+            "kind": "repertoire",
+            "mode": "moves",
+            "local_moves": len(lm),
+            "cloud_moves": len(cm),
+            "only_in_cloud": only_cloud,
+            "only_in_local": only_local,
+            "level_diffs": level_diffs,
+            "comment_diffs": comment_diffs,
+        }
+
+    # Minimal/legacy fallback using positions table
+    l_fens = set(local_comm.keys())
+    c_fens = set(cloud_comm.keys())
+    ll = local_snap.get("pos_levels") or {}
+    cl = cloud_snap.get("pos_levels") or {}
+    level_diffs = sum(1 for f in (l_fens & c_fens) if ll.get(f) != cl.get(f))
+    return {
+        "kind": "repertoire",
+        "mode": "positions",
+        "local_moves": len(l_fens),
+        "cloud_moves": len(c_fens),
+        "only_in_cloud": len(c_fens - l_fens),
+        "only_in_local": len(l_fens - c_fens),
+        "level_diffs": level_diffs,
+        "comment_diffs": comment_diffs,
+    }
+
+
 def build_item(
     kind: str,
     name: str,
@@ -364,11 +550,36 @@ def build_item(
         "local_changed": bool(local_changed),
         "local_modified_at": _local_modified_at(kind, name, local_dir) if local_exists else None,
     }
-    if with_details and kind == "profile":
+    if with_details:
         _, db_path = local_paths(kind, name, local_dir)
-        item["local_stats"] = profile_activity_stats(db_path) if local_exists else {"last_review": None, "reviews": 0}
-        if cloud_sync_root and entry:
-            item["cloud_stats"] = _cloud_profile_stats(cloud_sync_root, name, entry)
+        if kind == "profile":
+            item["local_stats"] = profile_activity_stats(db_path) if local_exists else {"last_review": None, "reviews": 0}
+            if cloud_sync_root and entry:
+                rel = entry.get("snapshot_file") or f"profiles/{name}.fenixsync.zip"
+                tmp_dir = tempfile.mkdtemp(prefix="fenix_safety_pdiff_")
+                try:
+                    c_db = _extract_db_from_zip(cloud_sync_root, rel, f"{name}.db", tmp_dir)
+                    if c_db:
+                        item["cloud_stats"] = profile_activity_stats(c_db)
+                        if local_exists:
+                            diff = compute_profile_diff_summary(db_path, c_db)
+                            if diff:
+                                item["diff_summary"] = diff
+                    else:
+                        item["cloud_stats"] = {"last_review": None, "reviews": 0}
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+        elif kind == "repertoire" and local_exists and cloud_sync_root and entry:
+            rel = entry.get("snapshot_file") or f"repertoires/{name}.fenixsync.zip"
+            tmp_dir = tempfile.mkdtemp(prefix="fenix_safety_rdiff_")
+            try:
+                c_db = _extract_db_from_zip(cloud_sync_root, rel, f"{name}.db", tmp_dir)
+                if c_db:
+                    diff = compute_repertoire_diff_summary(db_path, c_db)
+                    if diff:
+                        item["diff_summary"] = diff
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
     return item
 
 

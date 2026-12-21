@@ -45,6 +45,13 @@ Add a dedicated **Keybindings / Shortcuts** page in the Unified Settings Dialog 
 2. **Navigation & Training Shortcuts**: Customize keys for stepping through moves, flipping the board, showing solutions, starting/restarting lines, and toggling engine analysis.
 3. **Conflict Detection & Reset**: Warn on duplicate bindings and provide a 1-click reset to Opening Fenix / ChessBase defaults.
 
+### 🤖 33. Quota-Gated Automated QA Runner (`agy usage --json`)
+**Concept:**
+Use unused weekly Antigravity token balance automatically during quiet weeks without wasting quota during active feature-development weeks:
+1. **Quota Check Script**: Scheduled script (e.g. Windows Task Scheduler, 0 tokens to check) running `agy usage --json` to inspect `remaining_fraction` and `reset_time` for Gemini and Claude/GPT weekly buckets.
+2. **Trigger Gate**: Only when a weekly reset is soon (e.g. ≤ 24h away) AND remaining quota is above a configurable threshold (e.g. ≥ 50%), kick off report-only `agy -p "..."` runs.
+3. **Prioritized QA Queue**: Run `perf-qa` benchmark & regression analysis, `visual-qa` screenshot audit (DE/EN & HiDPI), maintainability/dead-code audit, and test-gap analysis — saving markdown reports without auto-pushing to `main`.
+
 
 
 
@@ -84,6 +91,7 @@ Add a dedicated **Keybindings / Shortcuts** page in the Unified Settings Dialog 
 | **28** | **Custom Storage Directory & Cloud Sync (Google Drive / Multi-PC)** | 2026-08-19 |
 | **25** | **Lichess Game Blocking (Fair Play Lockout for Creator)** | 2026-09-03 |
 | **27** | **High-Quality Chess-Aware Comment Translator & Glossary** | 2026-12-14 |
+| **34** | **Cloud Sync Readability, User-Mistake Audit & Rich 3-Way Decision Dialog** | 2026-12-21 |
 
 ---
 *Roadmap updated for Opening Fenix V2.*

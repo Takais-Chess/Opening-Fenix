@@ -337,3 +337,105 @@ def test_safety_dialogs_and_manager_fencing(qapp):
     assert mgr.is_fenced() is True
     mgr.set_fenced(False)
     assert mgr.is_fenced() is False
+
+
+def test_compute_profile_diff_summary(temp_dir):
+    local_db = os.path.join(temp_dir, "local_prof.db")
+    cloud_db = os.path.join(temp_dir, "cloud_prof.db")
+    _create_profile_db(
+        local_db,
+        training_rows=[
+            ("1.e4", "fen_shared_local_newer", "e2e4", 2, "2026-12-10", 2, "2026-12-21 12:00:00"),
+            ("1.e4", "fen_shared_cloud_newer", "g1f3", 1, "2026-12-10", 1, "2026-12-19 08:00:00"),
+            ("1.e4", "fen_local_only", "f1c4", 1, "2026-12-10", 1, "2026-12-20 10:00:00"),
+        ],
+    )
+    _create_profile_db(
+        cloud_db,
+        training_rows=[
+            ("1.e4", "fen_shared_local_newer", "e2e4", 1, "2026-12-10", 1, "2026-12-18 09:00:00"),
+            ("1.e4", "fen_shared_cloud_newer", "g1f3", 3, "2026-12-15", 3, "2026-12-21 14:00:00"),
+            ("1.e4", "fen_cloud_only_1", "d2d4", 1, "2026-12-12", 1, "2026-12-21 13:00:00"),
+            ("1.e4", "fen_cloud_only_2", "b1c3", 1, "2026-12-12", 1, "2026-12-21 13:05:00"),
+        ],
+    )
+    diff = safety.compute_profile_diff_summary(local_db, cloud_db)
+    assert diff is not None
+    assert diff["kind"] == "profile"
+    assert diff["local_reviews"] == 3
+    assert diff["cloud_reviews"] == 4
+    assert diff["only_in_cloud"] == 2
+    assert diff["only_in_local"] == 1
+    assert diff["newer_in_cloud"] == 1
+    assert diff["newer_in_local"] == 1
+
+
+def _create_full_repo_db(db_path: str, moves_spec, comments_spec) -> None:
+    os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE positions (id INTEGER PRIMARY KEY, fen TEXT UNIQUE, comment TEXT)")
+    conn.execute("CREATE TABLE moves (id INTEGER PRIMARY KEY, from_position_id INTEGER, to_position_id INTEGER, uci TEXT, san TEXT)")
+    conn.execute("CREATE TABLE repertoire_moves (id INTEGER PRIMARY KEY, move_id INTEGER, level INTEGER, is_active INTEGER)")
+    pos_ids = {}
+    for fen, comment in comments_spec.items():
+        cur = conn.execute("INSERT INTO positions (fen, comment) VALUES (?, ?)", (fen, comment))
+        pos_ids[fen] = cur.lastrowid
+    for from_fen, to_fen, uci, level in moves_spec:
+        for f in (from_fen, to_fen):
+            if f not in pos_ids:
+                cur = conn.execute("INSERT INTO positions (fen, comment) VALUES (?, '')", (f,))
+                pos_ids[f] = cur.lastrowid
+        cur = conn.execute(
+            "INSERT INTO moves (from_position_id, to_position_id, uci, san) VALUES (?, ?, ?, ?)",
+            (pos_ids[from_fen], pos_ids[to_fen], uci, uci),
+        )
+        conn.execute(
+            "INSERT INTO repertoire_moves (move_id, level, is_active) VALUES (?, ?, 1)",
+            (cur.lastrowid, level),
+        )
+    conn.commit()
+    conn.close()
+
+
+def test_compute_repertoire_diff_summary_moves_and_fallback(temp_dir):
+    # Full schema (moves + repertoire_moves)
+    local_db = os.path.join(temp_dir, "local_repo.db")
+    cloud_db = os.path.join(temp_dir, "cloud_repo.db")
+    _create_full_repo_db(
+        local_db,
+        moves_spec=[
+            ("fen0", "fen1", "e2e4", 1),
+            ("fen1", "fen2", "e7e5", 1),
+            ("fen1", "fen3", "c7c5", 2),  # local only
+        ],
+        comments_spec={"fen0": "Start", "fen1": "Old comment"},
+    )
+    _create_full_repo_db(
+        cloud_db,
+        moves_spec=[
+            ("fen0", "fen1", "e2e4", 1),
+            ("fen1", "fen2", "e7e5", 2),  # level differs
+            ("fen1", "fen4", "e7e6", 1),  # cloud only 1
+            ("fen1", "fen5", "c7c6", 3),  # cloud only 2
+        ],
+        comments_spec={"fen0": "Start", "fen1": "Updated comment"},
+    )
+    diff = safety.compute_repertoire_diff_summary(local_db, cloud_db)
+    assert diff is not None
+    assert diff["mode"] == "moves"
+    assert diff["local_moves"] == 3
+    assert diff["cloud_moves"] == 4
+    assert diff["only_in_cloud"] == 2
+    assert diff["only_in_local"] == 1
+    assert diff["level_diffs"] == 1
+    assert diff["comment_diffs"] == 1
+
+    # Minimal positions-only fallback
+    min_local = os.path.join(temp_dir, "min_local.db")
+    min_cloud = os.path.join(temp_dir, "min_cloud.db")
+    _create_repo_db(min_local, comment_text="V1")
+    _create_repo_db(min_cloud, comment_text="V2")
+    diff_min = safety.compute_repertoire_diff_summary(min_local, min_cloud)
+    assert diff_min is not None
+    assert diff_min["mode"] == "positions"
+    assert diff_min["comment_diffs"] == 1

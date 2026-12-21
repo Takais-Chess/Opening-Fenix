@@ -132,6 +132,56 @@ def run_sync_with_progress(
     return dlg.run_sync()
 
 
+def _secondary_btn_style() -> str:
+    return (
+        f"QPushButton {{ background: #ffffff; color: #334155; border: 1px solid #cbd5e1; "
+        f"border-radius: {scale(7)}px; padding: {scale(6)}px {scale(14)}px; font-weight: 600; }}"
+        f"QPushButton:hover {{ background: #f1f5f9; border-color: #94a3b8; }}"
+        f"QPushButton:pressed {{ background: #e2e8f0; }}"
+    )
+
+
+def _primary_btn_style() -> str:
+    return (
+        f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
+        f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(18)}px; }}"
+        f"QPushButton:hover {{ background: #e67e22; }}"
+        f"QPushButton:pressed {{ background: #c04a00; }}"
+    )
+
+
+def _configure_sync_scroll(scroll: QScrollArea, content: QWidget) -> None:
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setStyleSheet("QScrollArea { background-color: #f8fafc; border: none; }")
+    content.setObjectName("SyncScrollContent")
+    content.setStyleSheet("#SyncScrollContent { background-color: #f8fafc; }")
+
+
+def _format_diff_highlights(kind: str, diff: Dict[str, Any]) -> List[str]:
+    """Formats concise human-readable diff highlights for CloudSyncDecisionDialog."""
+    if not diff:
+        return []
+    parts: List[str] = []
+    if kind == "repertoire":
+        c_only = int(diff.get("only_in_cloud") or 0)
+        l_only = int(diff.get("only_in_local") or 0)
+        lvl = int(diff.get("level_diffs") or 0)
+        comm = int(diff.get("comment_diffs") or 0)
+        if c_only:
+            parts.append(tr_ui("cloud_sync.diff_repo_more_cloud", "+{count} Züge nur in der Cloud", count=c_only))
+        if l_only:
+            parts.append(tr_ui("cloud_sync.diff_repo_more_local", "+{count} Züge nur auf diesem Gerät", count=l_only))
+        if lvl:
+            parts.append(tr_ui("cloud_sync.diff_repo_level_diffs", "{count} unterschiedliche Level-Zuweisungen", count=lvl))
+        if comm:
+            parts.append(tr_ui("cloud_sync.diff_repo_comment_diffs", "{count} geänderte Kommentare", count=comm))
+        if not parts:
+            parts.append(tr_ui("cloud_sync.diff_summary_none", "Metadaten oder Einstellungen weichen ab (gleiche Zuganzahl)"))
+    return parts
+
+
 class CloudSyncConflictDialog(QDialog):
     """
     Clear, actionable conflict resolution dialog shown whenever:
@@ -155,11 +205,11 @@ class CloudSyncConflictDialog(QDialog):
         self.restored_repertoires: List[str] = []
 
         self.setWindowTitle(tr_ui("cloud_sync.conflict_title", "Cloud-Sync Hinweise & Konflikte"))
-        self.setMinimumWidth(scale(560))
-        self.setMaximumHeight(scale(620))
+        self.setMinimumWidth(scale(600))
+        self.setMaximumHeight(scale(640))
         self.setStyleSheet("""
             QDialog { background-color: #f8fafc; }
-            QLabel { color: #0f172a; background: transparent; }
+            QLabel { color: #0f172a; background: transparent; border: none; }
         """)
 
         root = QVBoxLayout(self)
@@ -171,9 +221,8 @@ class CloudSyncConflictDialog(QDialog):
         root.addWidget(hdr)
 
         scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
+        _configure_sync_scroll(scroll, content)
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, scale(4), 0)
         v.setSpacing(scale(12))
@@ -194,8 +243,9 @@ class CloudSyncConflictDialog(QDialog):
 
             for c in repo_conflicts:
                 card = QFrame()
+                card.setObjectName("ConflictCardWarn")
                 card.setStyleSheet(
-                    f"QFrame {{ background: #fffbeb; border: 1px solid #fcd34d; border-radius: {scale(8)}px; }}"
+                    f"#ConflictCardWarn {{ background: #fffbeb; border: 1px solid #fcd34d; border-radius: {scale(8)}px; }}"
                 )
                 cl = QVBoxLayout(card)
                 cl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
@@ -240,8 +290,9 @@ class CloudSyncConflictDialog(QDialog):
         ]
         if merged_list:
             m_card = QFrame()
+            m_card.setObjectName("ConflictCardMerged")
             m_card.setStyleSheet(
-                f"QFrame {{ background: #f0fdf4; border: 1px solid #86efac; border-radius: {scale(8)}px; }}"
+                f"#ConflictCardMerged {{ background: #f0fdf4; border: 1px solid #86efac; border-radius: {scale(8)}px; }}"
             )
             ml = QVBoxLayout(m_card)
             ml.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
@@ -263,8 +314,9 @@ class CloudSyncConflictDialog(QDialog):
         # 3. Cloud provider conflict duplicate files
         if self.provider_conflict_files:
             p_card = QFrame()
+            p_card.setObjectName("ConflictCardError")
             p_card.setStyleSheet(
-                f"QFrame {{ background: #fef2f2; border: 1px solid #fca5a5; border-radius: {scale(8)}px; }}"
+                f"#ConflictCardError {{ background: #fef2f2; border: 1px solid #fca5a5; border-radius: {scale(8)}px; }}"
             )
             pl = QVBoxLayout(p_card)
             pl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
@@ -284,6 +336,8 @@ class CloudSyncConflictDialog(QDialog):
 
             btn_open = QPushButton(tr_ui("settings.storage_btn_open_cloud", "📁 Cloud-Ordner öffnen"))
             btn_open.setFixedHeight(scale(32))
+            btn_open.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_open.setStyleSheet(_secondary_btn_style())
             btn_open.clicked.connect(self._open_cloud_folder)
             pl.addWidget(btn_open, alignment=Qt.AlignmentFlag.AlignLeft)
             v.addWidget(p_card)
@@ -295,11 +349,8 @@ class CloudSyncConflictDialog(QDialog):
         btn_close = QPushButton(tr_ui("common.ok", "OK"))
         btn_close.setMinimumHeight(scale(38))
         btn_close.setMinimumWidth(scale(120))
-        btn_close.setStyleSheet(
-            f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
-            f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(18)}px; }}"
-            f"QPushButton:hover {{ background: #e67e22; }}"
-        )
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setStyleSheet(_primary_btn_style())
         btn_close.clicked.connect(self.accept)
         h_foot = QHBoxLayout()
         h_foot.addStretch()
@@ -431,15 +482,18 @@ class CloudFolderSetupDialog(QDialog):
         h_actions.setSpacing(scale(10))
 
         btn_browse = QPushButton(tr_ui("cloud_sync.btn_browse_custom", "📁 Anderen Ordner wählen..."))
-        btn_browse.setMinimumHeight(scale(40))
+        btn_browse.setMinimumHeight(scale(38))
         btn_browse.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_browse.setStyleSheet(_secondary_btn_style())
         btn_browse.clicked.connect(self._browse_manual)
         h_actions.addWidget(btn_browse)
 
         h_actions.addStretch()
 
         btn_cancel = QPushButton(tr_ui("common.cancel", "Abbrechen"))
-        btn_cancel.setMinimumHeight(scale(40))
+        btn_cancel.setMinimumHeight(scale(38))
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setStyleSheet(_secondary_btn_style())
         btn_cancel.clicked.connect(self.reject)
         h_actions.addWidget(btn_cancel)
         layout.addLayout(h_actions)
@@ -647,11 +701,11 @@ class CloudSyncRemoteReloadDialog(QDialog):
         self.reload_accepted = False
 
         self.setWindowTitle(tr_ui("cloud_sync.remote_newer_title", "Neuere Cloud-Daten verfügbar"))
-        self.setMinimumWidth(scale(520))
+        self.setMinimumWidth(scale(540))
         self.setMaximumHeight(scale(560))
         self.setStyleSheet("""
             QDialog { background-color: #f8fafc; }
-            QLabel { color: #0f172a; background: transparent; }
+            QLabel { color: #0f172a; background: transparent; border: none; }
         """)
 
         root = QVBoxLayout(self)
@@ -683,17 +737,17 @@ class CloudSyncRemoteReloadDialog(QDialog):
         root.addWidget(intro)
 
         scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
+        _configure_sync_scroll(scroll, content)
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, scale(4), 0)
         v.setSpacing(scale(8))
 
         for it in self.items:
             card = QFrame()
+            card.setObjectName("RemoteNewerCard")
             card.setStyleSheet(
-                f"QFrame {{ background: #eff6ff; border: 1px solid #93c5fd; border-radius: {scale(8)}px; }}"
+                f"#RemoteNewerCard {{ background: #eff6ff; border: 1px solid #93c5fd; border-radius: {scale(8)}px; }}"
             )
             cl = QVBoxLayout(card)
             cl.setContentsMargins(scale(14), scale(10), scale(14), scale(10))
@@ -725,6 +779,8 @@ class CloudSyncRemoteReloadDialog(QDialog):
         btn_later = QPushButton(tr_ui("cloud_sync.btn_later", "Später"))
         btn_later.setMinimumHeight(scale(36))
         btn_later.setMinimumWidth(scale(110))
+        btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_later.setStyleSheet(_secondary_btn_style())
         btn_later.clicked.connect(self.reject)
         h_foot.addWidget(btn_later)
 
@@ -736,11 +792,8 @@ class CloudSyncRemoteReloadDialog(QDialog):
         btn_reload = QPushButton(btn_label)
         btn_reload.setMinimumHeight(scale(36))
         btn_reload.setMinimumWidth(scale(180))
-        btn_reload.setStyleSheet(
-            f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
-            f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(16)}px; }}"
-            f"QPushButton:hover {{ background: #e67e22; }}"
-        )
+        btn_reload.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_reload.setStyleSheet(_primary_btn_style())
         btn_reload.clicked.connect(self._on_accept)
         h_foot.addWidget(btn_reload)
         root.addLayout(h_foot)
@@ -773,11 +826,12 @@ class CloudSyncDecisionDialog(QDialog):
         self.confirmed = False
 
         self.setWindowTitle(tr_ui("cloud_sync.decision_title", "Cloud-Sync: Version wählen"))
-        self.setMinimumWidth(scale(600))
-        self.setMaximumHeight(scale(680))
+        self.setMinimumWidth(scale(680))
+        self.setMaximumHeight(scale(820))
+        self.resize(scale(720), scale(720))
         self.setStyleSheet("""
             QDialog { background-color: #f8fafc; }
-            QLabel { color: #0f172a; background: transparent; }
+            QLabel { color: #0f172a; background: transparent; border: none; }
         """)
 
         root = QVBoxLayout(self)
@@ -801,9 +855,8 @@ class CloudSyncDecisionDialog(QDialog):
         root.addWidget(intro)
 
         scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
+        _configure_sync_scroll(scroll, content)
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, scale(4), 0)
         v.setSpacing(scale(12))
@@ -824,63 +877,120 @@ class CloudSyncDecisionDialog(QDialog):
             self.choices[key] = default_choice
 
             card = QFrame()
+            card.setObjectName("DecisionCard")
             card.setStyleSheet(
-                f"QFrame {{ background: #fffbeb; border: 1px solid #fcd34d; border-radius: {scale(8)}px; }}"
+                f"#DecisionCard {{ background: #fffbeb; border: 1px solid #fcd34d; border-radius: {scale(10)}px; }}"
             )
             cl = QVBoxLayout(card)
-            cl.setContentsMargins(scale(14), scale(12), scale(14), scale(12))
-            cl.setSpacing(scale(8))
+            cl.setContentsMargins(scale(16), scale(14), scale(16), scale(14))
+            cl.setSpacing(scale(10))
 
             icon = "👤" if is_profile else "📚"
             title = QLabel(f"{icon} <b>{it.get('name', '')}</b>")
-            title.setStyleSheet(f"font-size: {scale(14)}px; color: #92400e;")
+            title.setStyleSheet(f"font-size: {scale(14)}px; color: #92400e; border: none; background: transparent;")
             cl.addWidget(title)
 
             # Side-by-side comparison box
             comp_row = QHBoxLayout()
             comp_row.setSpacing(scale(10))
 
-            cloud_extra = ""
-            local_extra = ""
+            diff = it.get("diff_summary") or {}
+            cloud_lines: List[str] = [_format_item_timestamp(it.get("cloud_updated_at"))]
+            local_lines: List[str] = [_format_item_timestamp(it.get("local_modified_at"))]
             if is_profile:
                 c_st = it.get("cloud_stats") or {}
                 l_st = it.get("local_stats") or {}
                 if c_st.get("reviews") or c_st.get("last_review"):
-                    cloud_extra = "<br>" + tr_ui(
-                        "cloud_sync.decision_profile_stats",
-                        "{reviews} Züge trainiert  •  Zuletzt: {last}",
-                        reviews=c_st.get("reviews", 0),
-                        last=_format_item_timestamp(c_st.get("last_review")),
+                    cloud_lines.append(
+                        tr_ui(
+                            "cloud_sync.decision_profile_stats",
+                            "{reviews} Züge trainiert  •  Zuletzt: {last}",
+                            reviews=c_st.get("reviews", 0),
+                            last=_format_item_timestamp(c_st.get("last_review")),
+                        )
                     )
                 if l_st.get("reviews") or l_st.get("last_review"):
-                    local_extra = "<br>" + tr_ui(
-                        "cloud_sync.decision_profile_stats",
-                        "{reviews} Züge trainiert  •  Zuletzt: {last}",
-                        reviews=l_st.get("reviews", 0),
-                        last=_format_item_timestamp(l_st.get("last_review")),
+                    local_lines.append(
+                        tr_ui(
+                            "cloud_sync.decision_profile_stats",
+                            "{reviews} Züge trainiert  •  Zuletzt: {last}",
+                            reviews=l_st.get("reviews", 0),
+                            last=_format_item_timestamp(l_st.get("last_review")),
+                        )
+                    )
+                c_badges = []
+                if diff.get("only_in_cloud"):
+                    c_badges.append(tr_ui("cloud_sync.diff_profile_only", "+{count} neue Züge", count=diff["only_in_cloud"]))
+                if diff.get("newer_in_cloud"):
+                    c_badges.append(tr_ui("cloud_sync.diff_profile_newer", "{count} neuere Wiederholungen", count=diff["newer_in_cloud"]))
+                if c_badges:
+                    cloud_lines.append(f"<span style='color:#0f766e; font-weight:600;'>{'  •  '.join(c_badges)}</span>")
+
+                l_badges = []
+                if diff.get("only_in_local"):
+                    l_badges.append(tr_ui("cloud_sync.diff_profile_only", "+{count} neue Züge", count=diff["only_in_local"]))
+                if diff.get("newer_in_local"):
+                    l_badges.append(tr_ui("cloud_sync.diff_profile_newer", "{count} neuere Wiederholungen", count=diff["newer_in_local"]))
+                if l_badges:
+                    local_lines.append(f"<span style='color:#0f766e; font-weight:600;'>{'  •  '.join(l_badges)}</span>")
+            else:
+                if diff.get("cloud_moves") is not None:
+                    cloud_lines.append(
+                        tr_ui("cloud_sync.diff_repo_total_moves", "{count} Züge im Repertoire", count=diff["cloud_moves"])
+                    )
+                if diff.get("local_moves") is not None:
+                    local_lines.append(
+                        tr_ui("cloud_sync.diff_repo_total_moves", "{count} Züge im Repertoire", count=diff["local_moves"])
+                    )
+                if diff.get("only_in_cloud"):
+                    cloud_lines.append(
+                        f"<span style='color:#0f766e; font-weight:600;'>"
+                        + tr_ui("cloud_sync.diff_repo_more_cloud", "+{count} Züge nur in der Cloud", count=diff["only_in_cloud"])
+                        + "</span>"
+                    )
+                if diff.get("only_in_local"):
+                    local_lines.append(
+                        f"<span style='color:#0f766e; font-weight:600;'>"
+                        + tr_ui("cloud_sync.diff_repo_more_local", "+{count} Züge nur auf diesem Gerät", count=diff["only_in_local"])
+                        + "</span>"
                     )
 
             c_box = QLabel(
                 f"☁️ <b>Cloud ({it.get('cloud_updated_by') or '?'})</b><br>"
-                f"{_format_item_timestamp(it.get('cloud_updated_at'))}{cloud_extra}"
+                + "<br>".join(cloud_lines)
             )
+            c_box.setObjectName("SyncCompareBox")
             c_box.setWordWrap(True)
             c_box.setStyleSheet(
-                f"background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(6)}px; "
-                f"padding: {scale(8)}px; font-size: {scale(11)}px; color: #0f172a;"
+                f"#SyncCompareBox {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {scale(7)}px; "
+                f"padding: {scale(9)}px {scale(11)}px; font-size: {scale(11)}px; color: #0f172a; }}"
             )
             l_box = QLabel(
                 f"💻 <b>{tr_ui('cloud_sync.this_device', 'Dieses Gerät')} ({it.get('local_device') or '?'})</b><br>"
-                f"{_format_item_timestamp(it.get('local_modified_at'))}{local_extra}"
+                + "<br>".join(local_lines)
             )
+            l_box.setObjectName("SyncCompareBox")
             l_box.setWordWrap(True)
             l_box.setStyleSheet(
-                f"background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(6)}px; "
-                f"padding: {scale(8)}px; font-size: {scale(11)}px; color: #0f172a;"
+                f"#SyncCompareBox {{ background: #ffffff; border: 1px solid #e2e8f0; border-radius: {scale(7)}px; "
+                f"padding: {scale(9)}px {scale(11)}px; font-size: {scale(11)}px; color: #0f172a; }}"
             )
             comp_row.addWidget(c_box, 1)
             comp_row.addWidget(l_box, 1)
             cl.addLayout(comp_row)
+
+            # Concise diff summary bar for repertoires (level/comment differences)
+            if not is_profile and diff:
+                highlights = _format_diff_highlights(kind, diff)
+                if highlights:
+                    diff_lbl = QLabel("🔍  " + "  •  ".join(highlights))
+                    diff_lbl.setObjectName("SyncDiffBadge")
+                    diff_lbl.setWordWrap(True)
+                    diff_lbl.setStyleSheet(
+                        f"#SyncDiffBadge {{ background: #fef3c7; color: #78350f; border: 1px solid #fde68a; "
+                        f"border-radius: {scale(6)}px; padding: {scale(6)}px {scale(10)}px; font-size: {scale(11)}px; font-weight: 600; }}"
+                    )
+                    cl.addWidget(diff_lbl)
 
             # 3-way choice buttons
             btn_row = QHBoxLayout()
@@ -904,7 +1014,7 @@ class CloudSyncDecisionDialog(QDialog):
             for choice_id, label in options:
                 b = QPushButton(label)
                 b.setCheckable(True)
-                b.setMinimumHeight(scale(34))
+                b.setMinimumHeight(scale(36))
                 b.setCursor(Qt.CursorShape.PointingHandCursor)
                 b.setChecked(choice_id == default_choice)
                 b.clicked.connect(lambda _=False, k=key, cid=choice_id: self._select_choice(k, cid))
@@ -925,22 +1035,21 @@ class CloudSyncDecisionDialog(QDialog):
         btn_later = QPushButton(tr_ui("cloud_sync.btn_decide_later", "Später entscheiden"))
         btn_later.setMinimumHeight(scale(36))
         btn_later.setMinimumWidth(scale(140))
+        btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_later.setStyleSheet(_secondary_btn_style())
         btn_later.clicked.connect(self.reject)
         h_foot.addWidget(btn_later)
 
         apply_lbl = (
             tr_ui("cloud_sync.btn_apply_decision", "Auswahl anwenden")
             if context == "shutdown"
-            else tr_ui("cloud_sync.btn_apply_and_restart", "Auswahl anwenden & neu starten")
+            else tr_ui("cloud_sync.btn_apply_and_restart", "Auswahl anwenden && neu starten")
         )
         btn_apply = QPushButton(apply_lbl)
         btn_apply.setMinimumHeight(scale(36))
         btn_apply.setMinimumWidth(scale(210))
-        btn_apply.setStyleSheet(
-            f"QPushButton {{ background: {COLORS.get('burnt_orange', '#d35400')}; color: white; "
-            f"border: none; border-radius: {scale(8)}px; font-weight: 700; padding: {scale(6)}px {scale(16)}px; }}"
-            f"QPushButton:hover {{ background: #e67e22; }}"
-        )
+        btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply.setStyleSheet(_primary_btn_style())
         btn_apply.clicked.connect(self._on_confirm)
         h_foot.addWidget(btn_apply)
         root.addLayout(h_foot)
@@ -984,11 +1093,11 @@ class CloudHistoryDialog(QDialog):
         self.setWindowTitle(
             tr_ui("cloud_sync.history_title", "Cloud-Verlauf: {name}", name=name)
         )
-        self.setMinimumWidth(scale(520))
+        self.setMinimumWidth(scale(540))
         self.setMaximumHeight(scale(540))
         self.setStyleSheet("""
             QDialog { background-color: #f8fafc; }
-            QLabel { color: #0f172a; background: transparent; }
+            QLabel { color: #0f172a; background: transparent; border: none; }
         """)
 
         root = QVBoxLayout(self)
@@ -1003,9 +1112,8 @@ class CloudHistoryDialog(QDialog):
         entries = safety.list_cloud_history(kind, name)
 
         scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
         content = QWidget()
+        _configure_sync_scroll(scroll, content)
         v = QVBoxLayout(content)
         v.setContentsMargins(0, 0, scale(4), 0)
         v.setSpacing(scale(8))
@@ -1019,12 +1127,13 @@ class CloudHistoryDialog(QDialog):
         else:
             for e in entries:
                 card = QFrame()
+                card.setObjectName("HistoryCard")
                 card.setStyleSheet(
-                    f"QFrame {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(8)}px; }}"
+                    f"#HistoryCard {{ background: #ffffff; border: 1px solid #cbd5e1; border-radius: {scale(8)}px; }}"
                 )
                 cl = QHBoxLayout(card)
-                cl.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
-                cl.setSpacing(scale(10))
+                cl.setContentsMargins(scale(14), scale(11), scale(14), scale(11))
+                cl.setSpacing(scale(12))
 
                 info_lbl = QLabel(
                     f"<b>{e.get('updated_by') or '?'}</b>  •  {_format_item_timestamp(e.get('updated_at'))}<br>"
@@ -1044,6 +1153,7 @@ class CloudHistoryDialog(QDialog):
                 btn_restore = QPushButton(tr_ui("cloud_sync.history_btn_restore", "↩️ Wiederherstellen"))
                 btn_restore.setMinimumHeight(scale(32))
                 btn_restore.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_restore.setStyleSheet(_secondary_btn_style())
                 btn_restore.clicked.connect(
                     lambda _=False, hp=e["path"]: self._restore(hp)
                 )
@@ -1056,6 +1166,8 @@ class CloudHistoryDialog(QDialog):
 
         btn_close = QPushButton(tr_ui("common.close", "Schließen"))
         btn_close.setMinimumHeight(scale(34))
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.setStyleSheet(_secondary_btn_style())
         btn_close.clicked.connect(self.accept)
         h_foot = QHBoxLayout()
         h_foot.addStretch()
