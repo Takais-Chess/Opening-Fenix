@@ -268,6 +268,27 @@ class CreatorWindow(
             arrow_thickness=7 if d_thk is None else d_thk,
             arrow_style=d_ast,
         )
+        cma_col = self.get_setting("creator_move_arrow_color") or "#143C96"
+        cma_op = self.get_setting("creator_move_arrow_opacity")
+        cma_thk = self.get_setting("creator_move_arrow_thickness")
+        cma_st = self.get_setting("creator_move_arrow_style") or "lichess"
+        cma_out = self.get_setting("creator_move_arrow_outline")
+        cma_out_w = self.get_setting("creator_move_arrow_outline_width")
+        cma_pm = self.get_setting("creator_move_arrow_prio_mode") or "opacity"
+        cma_pos = self.get_setting("creator_move_arrow_prio_opacity_strength")
+        cma_pts = self.get_setting("creator_move_arrow_prio_thickness_strength")
+        if hasattr(self.board_widget, "set_creator_move_arrow_style"):
+            self.board_widget.set_creator_move_arrow_style(
+                color=cma_col,
+                opacity=87 if cma_op is None else cma_op,
+                thickness=50 if cma_thk is None else cma_thk,
+                style=cma_st,
+                outline=True if cma_out is None else bool(cma_out),
+                outline_width=40 if cma_out_w is None else cma_out_w,
+                prio_mode=cma_pm,
+                prio_opacity_strength=80 if cma_pos is None else cma_pos,
+                prio_thickness_strength=55 if cma_pts is None else cma_pts,
+            )
 
         # Install eventFilter on CreatorWindow and track focused child arrow keys
         self.installEventFilter(self)

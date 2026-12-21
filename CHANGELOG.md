@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.13] - 2026-12-21
+
+### Added & Improved
+- **Creator Move Arrows Settings & Pos.-Prio Emphasis**: Added a dedicated `🧭 Zug-Pfeile (Creator)` card in Settings (`page_appearance.py`, `board_previews.py`, `board_widget.py`) with live preview, custom arrow color, arrow style, thickness, opacity, white outline with adjustable width (`20%–250%`), and percentage-based **Pos.-Prio** emphasis modes (`uniform`, `opacity`, `thickness`, `both`) with configurable fade and size-difference intensity sliders.
+- **Independent White Outline Width for Training Arrows**: Added an independent white-outline width slider next to `Weiße Umrandung` in the `➡️ Zug-Hinweis-Pfeil (Neue Züge lernen)` settings card.
+- **Crash Reporting & Bug Report Integration**: Added `crash_report_service.py` with automatic crash-log detection and improved bug report diagnostics (`main.py`, `core/logger.py`, `bug_report_dialog.py`).
+- **Cloud Sync Hardening & Diff Summaries**: Hardened Cloud Sync against stale overwrites and sleep/wake races, added diff summaries and polished sync dialogs, and deduplicated Cloud Sync IO helpers.
+
+### Fixed
+- **100% Draw Bar Color & Learning-Mode Highlight**: Fixed 100% draw bar coloring and learning-mode variation-end highlighting.
+
 ## [1.4.12] - 2026-12-19
 
 ### Added & Improved

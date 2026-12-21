@@ -4,7 +4,7 @@ import gc
 import sqlite3
 import traceback
 from PyQt6.QtWidgets import QApplication, QMessageBox
-from PyQt6.QtCore import Qt, QLocale
+from PyQt6.QtCore import Qt, QLocale, QtMsgType, qInstallMessageHandler
 
 # Tune Python garbage collector thresholds to eliminate Gen-2 stop-the-world pauses during chess operations
 gc.set_threshold(50000, 50, 50)
@@ -113,6 +113,8 @@ if __name__ == "__main__":
     cloud_session_acquired = False
     startup_failed = False
     try:
+        from opening_fenix.core.logger import enable_crash_faulthandler
+        enable_crash_faulthandler()
         logger.info(f"Opening Fenix starting (v{APP_VERSION})...")
 
         # Enable High DPI scaling and rounding policies for sharp UI
@@ -161,6 +163,37 @@ if __name__ == "__main__":
                 pass
 
         sys.excepthook = _safe_excepthook
+
+        import threading as _threading
+
+        def _safe_thread_excepthook(args):
+            if issubclass(args.exc_type, SystemExit):
+                return
+            t_name = getattr(args.thread, "name", "unknown") if args.thread else "unknown"
+            tb_text = "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback))
+            logger.critical(f"Unhandled thread exception (thread={t_name}):\n{tb_text}")
+
+        _threading.excepthook = _safe_thread_excepthook
+
+        def _qt_message_handler(msg_type, context, message):
+            try:
+                if msg_type == QtMsgType.QtFatalMsg:
+                    logger.critical(f"[QtFatal] {message}")
+                    for h in logger.handlers:
+                        try:
+                            h.flush()
+                        except Exception:
+                            pass
+                elif msg_type == QtMsgType.QtCriticalMsg:
+                    logger.error(f"[QtCritical] {message}")
+                elif msg_type == QtMsgType.QtWarningMsg:
+                    logger.warning(f"[QtWarning] {message}")
+                elif msg_type == QtMsgType.QtDebugMsg and os.environ.get("OPENING_FENIX_DEBUG") == "1":
+                    logger.debug(f"[QtDebug] {message}")
+            except Exception:
+                pass
+
+        qInstallMessageHandler(_qt_message_handler)
         
         # Set icon on the app instance immediately
         set_consistent_icon(app)

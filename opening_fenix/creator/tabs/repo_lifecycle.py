@@ -843,19 +843,61 @@ class RepoLifecycleMixin:
                 if self.training_manager:
                     self.training_manager.set_repo_visibility(n, True)
 
-    def update_board_arrows(self, candidates=None):
+    def update_board_arrows(self, candidates=None, pos_prio_map=None):
         self.board_widget.explorer_arrows = []
+        if isinstance(pos_prio_map, dict):
+            self._last_pos_prio_map = dict(pos_prio_map)
         if not self.chk_a.isChecked():
             self.board_widget.update()
             return
+
+        from opening_fenix.gui.widgets.board_widget import compute_creator_move_arrow_visuals
+
         cs = candidates if isinstance(candidates, list) else self.backend.get_candidate_moves(self.board_widget.board.fen())
-        for c in cs:
-            if c['is_repo']:
-                # Use deep rich blue from styles, with level-based alpha
-                col = QColor(20, 60, 150)
-                alpha = 180 if c['level'] == 1 else 100
-                col.setAlpha(alpha)
-                self.board_widget.explorer_arrows.append((chess.Move.from_uci(c['uci']), col))
+        repo_moves = [c for c in cs if c.get('is_repo')]
+        if not repo_moves:
+            self.board_widget.update()
+            return
+
+        prio_lookup = pos_prio_map if isinstance(pos_prio_map, dict) else getattr(self, "_last_pos_prio_map", {})
+        base_col = getattr(self.board_widget, "creator_move_arrow_color", QColor("#143C96"))
+        if not isinstance(base_col, QColor) or not base_col.isValid():
+            base_col = QColor("#143C96")
+        base_opacity = getattr(self.board_widget, "creator_move_arrow_opacity", 87)
+        base_thickness = getattr(self.board_widget, "creator_move_arrow_thickness", 50)
+        prio_mode = getattr(self.board_widget, "creator_move_arrow_prio_mode", "opacity")
+        prio_op_str = getattr(self.board_widget, "creator_move_arrow_prio_opacity_strength", 80)
+        prio_thk_str = getattr(self.board_widget, "creator_move_arrow_prio_thickness_strength", 55)
+
+        scored = []
+        for c in repo_moves:
+            raw_p = prio_lookup.get(c['uci']) if isinstance(prio_lookup, dict) else None
+            if raw_p is None:
+                raw_p = c.get('priority')
+            try:
+                score = float(raw_p) if raw_p is not None else 0.0
+            except (TypeError, ValueError):
+                score = 0.0
+            if score < 0.0:
+                score = 0.0
+            scored.append((score, c))
+
+        max_score = max((s for s, _ in scored), default=0.0)
+        # Draw lowest pos. prio first so highest pos. prio arrow renders cleanly on top
+        scored.sort(key=lambda pair: pair[0])
+
+        for score, c in scored:
+            ratio = (score / max_score) if max_score > 0.0 else 1.0
+            eff_op, eff_t_scale = compute_creator_move_arrow_visuals(
+                ratio,
+                base_opacity=base_opacity,
+                base_thickness=base_thickness,
+                prio_mode=prio_mode,
+                opacity_strength=prio_op_str,
+                thickness_strength=prio_thk_str,
+            )
+            col = QColor(base_col.red(), base_col.green(), base_col.blue(), int(round(255 * (eff_op / 100.0))))
+            self.board_widget.explorer_arrows.append((chess.Move.from_uci(c['uci']), col, eff_t_scale))
         self.board_widget.update()
 
     def init_icons(self):

@@ -78,6 +78,8 @@ PORTABLE_CONFIG_KEYS = (
     "creator_move_arrow_outline",
     "creator_move_arrow_outline_width",
     "creator_move_arrow_prio_mode",
+    "creator_move_arrow_prio_opacity_strength",
+    "creator_move_arrow_prio_thickness_strength",
     "drawing_palette",
     "drawing_custom_colors",
     "drawing_highlight_style",

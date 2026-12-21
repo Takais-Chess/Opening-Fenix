@@ -18,6 +18,7 @@ from opening_fenix.gui.widgets.board_widget import (
     resolve_board_theme_colors, resolve_highlight_qcolor,
     drawing_thickness_to_scale, normalize_drawing_thickness_slider,
     ARROW_STYLE_CHOICES, paint_styled_arrow,
+    CREATOR_MOVE_ARROW_PRIO_MODES, compute_creator_move_arrow_visuals,
 )
 from opening_fenix.gui.widgets.common import paint_corner_resize_grip
 
@@ -409,6 +410,7 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         arrow_color: str = "#81CDFF",
         arrow_opacity: int = 90,
         arrow_outline: bool = True,
+        arrow_outline_width: int = 100,
         arrow_thickness=50,
         arrow_style: str = "lichess",
         creator_palette: str = "modern",
@@ -426,6 +428,7 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         self.arrow_color = QColor(arrow_color) if QColor(arrow_color).isValid() else QColor("#81CDFF")
         self.arrow_opacity = max(0, min(100, int(arrow_opacity)))
         self.arrow_outline = bool(arrow_outline)
+        self.arrow_outline_width = max(20, min(250, int(arrow_outline_width)))
         self.arrow_thickness = normalize_drawing_thickness_slider(arrow_thickness)
         self.arrow_style = arrow_style if arrow_style in ARROW_STYLE_CHOICES else "lichess"
         self.creator_palette = creator_palette if (creator_palette in DRAWING_PALETTES or creator_palette == "custom") else "modern"
@@ -450,6 +453,7 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
         arrow_color=None,
         arrow_opacity=None,
         arrow_outline=None,
+        arrow_outline_width=None,
         arrow_thickness=None,
         arrow_style=None,
         creator_palette=None,
@@ -485,6 +489,11 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
                 self.arrow_opacity = 90
         if arrow_outline is not None:
             self.arrow_outline = bool(arrow_outline)
+        if arrow_outline_width is not None:
+            try:
+                self.arrow_outline_width = max(20, min(250, int(arrow_outline_width)))
+            except (TypeError, ValueError):
+                self.arrow_outline_width = 100
         if arrow_thickness is not None:
             self.arrow_thickness = normalize_drawing_thickness_slider(arrow_thickness)
         if arrow_style is not None:
@@ -558,7 +567,170 @@ class SolutionArrowPreviewWidget(ResizablePreviewBoardFrame):
                 thickness_scale=sol_t_scale,
                 style=self.arrow_style,
                 white_outline=bool(self.arrow_outline),
+                white_outline_width=self.arrow_outline_width,
             )
+
+
+class CreatorMoveArrowPreviewWidget(ResizablePreviewBoardFrame):
+    """Compact 4x2 live chessboard preview showing two Creator move arrows (high vs. low pos. prio)
+    with live color, style, thickness, opacity, priority-emphasis mode, and white outline width."""
+
+    def __init__(
+        self,
+        theme_key: str = "Braun (Klassisch)",
+        arrow_color: str = "#143C96",
+        arrow_opacity: int = 87,
+        arrow_thickness=50,
+        arrow_style: str = "lichess",
+        arrow_outline: bool = True,
+        arrow_outline_width: int = 40,
+        prio_mode: str = "opacity",
+        prio_opacity_strength: int = 80,
+        prio_thickness_strength: int = 55,
+        custom_light: Optional[str] = None,
+        custom_dark: Optional[str] = None,
+        custom_themes: Optional[dict] = None,
+        piece_set: str = DEFAULT_PIECE_SET,
+        piece_scale: int = 100,
+        parent=None,
+    ):
+        self.arrow_color = QColor(arrow_color) if QColor(arrow_color).isValid() else QColor("#143C96")
+        self.arrow_opacity = max(10, min(100, int(arrow_opacity)))
+        self.arrow_thickness = normalize_drawing_thickness_slider(arrow_thickness)
+        self.arrow_style = arrow_style if arrow_style in ARROW_STYLE_CHOICES else "lichess"
+        self.arrow_outline = bool(arrow_outline)
+        self.arrow_outline_width = max(20, min(250, int(arrow_outline_width)))
+        self.prio_mode = prio_mode if prio_mode in CREATOR_MOVE_ARROW_PRIO_MODES else "opacity"
+        self.prio_opacity_strength = max(10, min(100, int(prio_opacity_strength)))
+        self.prio_thickness_strength = max(10, min(100, int(prio_thickness_strength)))
+        super().__init__(
+            4, 2, scale(176),
+            theme_key=theme_key,
+            custom_light=custom_light,
+            custom_dark=custom_dark,
+            custom_themes=custom_themes,
+            piece_set=piece_set,
+            piece_scale=piece_scale,
+            parent=parent,
+        )
+
+    def set_preview_state(
+        self,
+        theme_key=None,
+        arrow_color=None,
+        arrow_opacity=None,
+        arrow_thickness=None,
+        arrow_style=None,
+        arrow_outline=None,
+        arrow_outline_width=None,
+        prio_mode=None,
+        prio_opacity_strength=None,
+        prio_thickness_strength=None,
+        custom_light=None,
+        custom_dark=None,
+        custom_themes=None,
+        piece_set=None,
+        piece_scale=None,
+    ):
+        if theme_key is not None:
+            self.theme_key = theme_key
+        if custom_light is not None:
+            self.custom_light = custom_light
+        if custom_dark is not None:
+            self.custom_dark = custom_dark
+        if isinstance(custom_themes, dict):
+            self.custom_themes = dict(custom_themes)
+        if piece_set is not None:
+            self.piece_set = piece_set or DEFAULT_PIECE_SET
+        if piece_scale is not None:
+            self.piece_scale = clamp_piece_scale(piece_scale)
+        if arrow_color is not None:
+            c = arrow_color if isinstance(arrow_color, QColor) else QColor(str(arrow_color))
+            self.arrow_color = c if c.isValid() else QColor("#143C96")
+        if arrow_opacity is not None:
+            try:
+                self.arrow_opacity = max(10, min(100, int(arrow_opacity)))
+            except (TypeError, ValueError):
+                self.arrow_opacity = 75
+        if arrow_thickness is not None:
+            self.arrow_thickness = normalize_drawing_thickness_slider(arrow_thickness)
+        if arrow_style is not None:
+            self.arrow_style = arrow_style if arrow_style in ARROW_STYLE_CHOICES else "lichess"
+        if arrow_outline is not None:
+            self.arrow_outline = bool(arrow_outline)
+        if arrow_outline_width is not None:
+            try:
+                self.arrow_outline_width = max(20, min(250, int(arrow_outline_width)))
+            except (TypeError, ValueError):
+                self.arrow_outline_width = 40
+        if prio_mode is not None:
+            self.prio_mode = prio_mode if prio_mode in CREATOR_MOVE_ARROW_PRIO_MODES else "opacity"
+        if prio_opacity_strength is not None:
+            try:
+                self.prio_opacity_strength = max(10, min(100, int(prio_opacity_strength)))
+            except (TypeError, ValueError):
+                self.prio_opacity_strength = 80
+        if prio_thickness_strength is not None:
+            try:
+                self.prio_thickness_strength = max(10, min(100, int(prio_thickness_strength)))
+            except (TypeError, ValueError):
+                self.prio_thickness_strength = 55
+        self.update()
+
+    def _paint_preview_board(self, painter: QPainter, ox: float, oy: float, bw: float, bh: float, sq: float, light_col: QColor, dark_col: QColor):
+        for r in range(2):
+            for c in range(4):
+                rect = QRectF(ox + c * sq, oy + r * sq, sq, sq)
+                painter.fillRect(rect, light_col if (r + c) % 2 == 0 else dark_col)
+
+        # Sample pieces for realistic contrast
+        self._draw_preview_piece(painter, QRectF(ox + 0 * sq, oy + 0 * sq, sq, sq), "wN", extra_inset_ratio=0.04)
+        self._draw_preview_piece(painter, QRectF(ox + 0 * sq, oy + 1 * sq, sq, sq), "wB", extra_inset_ratio=0.04)
+
+        base = self.arrow_color
+        # Bottom row: Low pos. prio move (ratio ~ 0.15)
+        low_op, low_t = compute_creator_move_arrow_visuals(
+            0.15,
+            base_opacity=self.arrow_opacity,
+            base_thickness=self.arrow_thickness,
+            prio_mode=self.prio_mode,
+            opacity_strength=self.prio_opacity_strength,
+            thickness_strength=self.prio_thickness_strength,
+        )
+        low_col = QColor(base.red(), base.green(), base.blue(), int(round(255 * (low_op / 100.0))))
+        paint_styled_arrow(
+            painter,
+            ox + 0.5 * sq, oy + 1.5 * sq,
+            ox + 2.5 * sq, oy + 1.5 * sq,
+            low_col,
+            sq,
+            thickness_scale=low_t,
+            style=self.arrow_style,
+            white_outline=bool(self.arrow_outline),
+            white_outline_width=self.arrow_outline_width,
+        )
+
+        # Top row: High pos. prio move (ratio = 1.0)
+        high_op, high_t = compute_creator_move_arrow_visuals(
+            1.0,
+            base_opacity=self.arrow_opacity,
+            base_thickness=self.arrow_thickness,
+            prio_mode=self.prio_mode,
+            opacity_strength=self.prio_opacity_strength,
+            thickness_strength=self.prio_thickness_strength,
+        )
+        high_col = QColor(base.red(), base.green(), base.blue(), int(round(255 * (high_op / 100.0))))
+        paint_styled_arrow(
+            painter,
+            ox + 0.5 * sq, oy + 0.5 * sq,
+            ox + 2.5 * sq, oy + 0.5 * sq,
+            high_col,
+            sq,
+            thickness_scale=high_t,
+            style=self.arrow_style,
+            white_outline=bool(self.arrow_outline),
+            white_outline_width=self.arrow_outline_width,
+        )
 
 
 class CreatorDrawingsPreviewWidget(ResizablePreviewBoardFrame):

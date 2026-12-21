@@ -1810,6 +1810,7 @@ class EditorPanelMixin:
             if self.overhaul_active and not self.overhaul_paused:
                 overhaul_lvl = self.combo_overhaul_level.currentData() if hasattr(self, "combo_overhaul_level") else None
 
+            pos_prio_by_uci = {}
             for c in cs:
                 nag_map = {1: "!", 2: "?", 3: "!!", 4: "??", 5: "!?", 6: "?!"}
                 nag_s = f" {nag_map[c['nag']]}" if c['nag'] in nag_map else ""
@@ -1861,6 +1862,7 @@ class EditorPanelMixin:
                 # or priorities not yet calculated/cached), calculate directly from Lichess common moves.
                 if pos_prio_num is None:
                     pos_prio_num, pos_prio_str = self._compute_pos_prio(common_moves, total_games, c['uci'], c['san'])
+                pos_prio_by_uci[c['uci']] = pos_prio_num
 
                 prio_num = c.get('priority')
                 prio_str = self._format_transpos_pct(prio_num * 100.0) if prio_num is not None else "—"
@@ -1926,7 +1928,7 @@ class EditorPanelMixin:
         # Update Analysis Database Card(s)
         self._refresh_analysis_databases(f, cs)
 
-        self.update_board_arrows(candidates=cs)
+        self.update_board_arrows(candidates=cs, pos_prio_map=pos_prio_by_uci)
         
         # --- TRANSPOSITION DETECTION (debounced badge update) ---
         idx = self.tabs.indexOf(self.tab_transpositions)

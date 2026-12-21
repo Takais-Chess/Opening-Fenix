@@ -5,10 +5,11 @@ import os
 import platform
 import re
 import sys
+import threading
 import zipfile
 
 import requests
-from PyQt6.QtCore import Qt, QThread, QUrl, PYQT_VERSION_STR, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, PYQT_VERSION_STR, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QApplication,
@@ -26,7 +27,7 @@ from PyQt6.QtWidgets import (
 from opening_fenix.core.logger import logger
 from opening_fenix.core.services.update_service import get_config_dict
 from opening_fenix.core.translation import tr_ui, tr_widget
-from opening_fenix.core.utils import get_user_dir
+from opening_fenix.core.utils import get_user_dir, is_store_version
 from opening_fenix.core.version import APP_VERSION
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import COLORS, get_indicator_style
@@ -71,8 +72,16 @@ def sanitize_log_text(text: str) -> str:
 
 def collect_system_info(window=None) -> dict:
     """Collects non-sensitive environment & display diagnostics."""
+    store_build = False
+    try:
+        store_build = bool(is_store_version())
+    except Exception:
+        store_build = False
+
     info = {
         "app_version": APP_VERSION,
+        "is_store_version": store_build,
+        "distribution": "msstore" if store_build else "standalone",
         "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "os": platform.system(),
         "os_release": platform.release(),
@@ -130,19 +139,46 @@ def read_sanitized_log_tail(max_bytes: int = 512 * 1024) -> str:
         return f"[Could not read app.log: {e}]"
 
 
+def read_sanitized_crash_log_tail(max_bytes: int = 256 * 1024) -> str:
+    """Reads up to `max_bytes` from the end of crash.log (faulthandler) and scrubs sensitive tokens."""
+    log_path = os.path.join(get_user_dir(), "crash.log")
+    if not os.path.exists(log_path):
+        return ""
+    try:
+        file_size = os.path.getsize(log_path)
+        with open(log_path, "rb") as f:
+            if file_size > max_bytes:
+                f.seek(file_size - max_bytes)
+                raw = f.read()
+                nl = raw.find(b"\n")
+                if nl != -1:
+                    raw = raw[nl + 1:]
+            else:
+                raw = f.read()
+        text = raw.decode("utf-8", errors="replace")
+        return sanitize_log_text(text)
+    except Exception as e:
+        logger.warning(f"Failed reading crash.log for diagnostics: {e}")
+        return f"[Could not read crash.log: {e}]"
+
+
 def build_diagnostics_zip_bytes(
     user_description: str = "",
     window=None,
     max_log_bytes: int = 512 * 1024,
+    windows_crash_event: dict | None = None,
 ) -> tuple[bytes, dict]:
     """Builds a sanitized diagnostics ZIP in memory and returns (zip_bytes, sys_info)."""
     sys_info = collect_system_info(window=window)
+    if windows_crash_event:
+        sys_info["windows_crash_event"] = windows_crash_event
     try:
         raw_cfg = get_config_dict()
     except Exception:
         raw_cfg = {}
     safe_cfg = sanitize_config_for_diagnostics(raw_cfg)
     log_tail = read_sanitized_log_tail(max_bytes=max_log_bytes)
+    crash_tail = read_sanitized_crash_log_tail(max_bytes=min(max_log_bytes, 256 * 1024))
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -151,6 +187,8 @@ def build_diagnostics_zip_bytes(
         if user_description and user_description.strip():
             zf.writestr("user_report.txt", user_description.strip() + "\n")
         zf.writestr("app_log_tail.txt", log_tail or "[app.log is empty or not found]\n")
+        if crash_tail:
+            zf.writestr("crash_log_tail.txt", crash_tail)
 
     return buf.getvalue(), sys_info
 
@@ -160,12 +198,14 @@ def export_diagnostics_zip(
     user_description: str = "",
     window=None,
     max_log_bytes: int = 512 * 1024,
+    windows_crash_event: dict | None = None,
 ) -> str:
     """Writes a sanitized diagnostics ZIP bundle to disk."""
     zip_bytes, _ = build_diagnostics_zip_bytes(
         user_description=user_description,
         window=window,
         max_log_bytes=max_log_bytes,
+        windows_crash_event=windows_crash_event,
     )
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     with open(output_path, "wb") as f:
@@ -179,14 +219,18 @@ def submit_bug_report(
     include_diagnostics: bool = True,
     endpoint: str = BUG_REPORT_ENDPOINT,
     timeout: int = 15,
+    windows_crash_event: dict | None = None,
 ) -> tuple[bool, str]:
     """Submits a bug report (with optional sanitized diagnostics ZIP) to the Cloudflare Worker."""
     sys_info = collect_system_info(window=window)
+    if windows_crash_event:
+        sys_info["windows_crash_event"] = windows_crash_event
     files = None
     if include_diagnostics:
         zip_bytes, sys_info = build_diagnostics_zip_bytes(
             user_description=user_description,
             window=window,
+            windows_crash_event=windows_crash_event,
         )
         stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         files = {
@@ -225,17 +269,26 @@ def submit_bug_report(
 class _BugReportUploadThread(QThread):
     finished_result = pyqtSignal(bool, str)
 
-    def __init__(self, description: str, include_diagnostics: bool, source_window=None, parent=None):
+    def __init__(
+        self,
+        description: str,
+        include_diagnostics: bool,
+        source_window=None,
+        windows_crash_event: dict | None = None,
+        parent=None,
+    ):
         super().__init__(parent)
         self._description = description
         self._include_diagnostics = include_diagnostics
         self._source_window = source_window
+        self._windows_crash_event = windows_crash_event
 
     def run(self):
         ok, err = submit_bug_report(
             user_description=self._description,
             window=self._source_window,
             include_diagnostics=self._include_diagnostics,
+            windows_crash_event=self._windows_crash_event,
         )
         self.finished_result.emit(ok, err)
 
@@ -243,9 +296,15 @@ class _BugReportUploadThread(QThread):
 class BugReportDialog(QDialog):
     """Compact dialog for 1-click bug reporting with automatic fallback to local diagnostics ZIP."""
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        initial_description: str = "",
+        windows_crash_event: dict | None = None,
+    ):
         super().__init__(parent)
         self._source_window = parent
+        self._windows_crash_event = windows_crash_event
         self._upload_thread = None
         self.setWindowTitle(tr_ui("bug_report.title", "Fehler melden & Diagnose"))
         self.setMinimumSize(scale(510), scale(440))
@@ -339,6 +398,8 @@ class BugReportDialog(QDialog):
         self.txt_description.setPlaceholderText(
             tr_ui("bug_report.desc_placeholder", "Kurze Beschreibung oder Schritte zum Reproduzieren...")
         )
+        if initial_description:
+            self.txt_description.setPlainText(initial_description)
         self.txt_description.setMinimumHeight(scale(105))
         layout.addWidget(self.txt_description, 1)
 
@@ -411,6 +472,7 @@ class BugReportDialog(QDialog):
             description=desc,
             include_diagnostics=self.chk_include_diag.isChecked(),
             source_window=self._source_window,
+            windows_crash_event=self._windows_crash_event,
             parent=self,
         )
         self._upload_thread.finished_result.connect(self._on_upload_finished)
@@ -466,6 +528,7 @@ class BugReportDialog(QDialog):
                 output_path=out_path,
                 user_description=self.txt_description.toPlainText(),
                 window=self._source_window,
+                windows_crash_event=self._windows_crash_event,
             )
             QMessageBox.information(
                 self,
@@ -485,3 +548,89 @@ class BugReportDialog(QDialog):
                     "Das Diagnose-Paket konnte nicht erstellt werden:\n{error}"
                 ).format(error=str(e)),
             )
+
+
+def show_crash_report_prompt(parent=None, crash_info: dict | None = None) -> str:
+    """
+    Shows an opt-in 3-button prompt after a real crash was detected (`crash.log` or
+    Windows Event Viewer Event ID 1000). Never auto-sends without consent.
+    Returns: "send", "dismiss", or "never".
+    """
+    from opening_fenix.core.services import crash_report_service as crs
+
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Warning)
+    box.setWindowTitle(tr_ui("bug_report.crash_prompt_title", "Unerwarteter Absturz erkannt"))
+    box.setText(
+        tr_ui(
+            "bug_report.crash_prompt_msg",
+            "Opening Fenix wurde beim letzten Mal unerwartet beendet.\n\n"
+            "Möchtest du einen anonymen Diagnosebericht senden, damit wir den Fehler beheben können? "
+            "(Persönliche API-Tokens werden automatisch entfernt.)",
+        )
+    )
+    btn_send = box.addButton(
+        tr_ui("bug_report.crash_prompt_btn_send", "🚀 Bericht senden"),
+        QMessageBox.ButtonRole.AcceptRole,
+    )
+    btn_never = box.addButton(
+        tr_ui("bug_report.crash_prompt_btn_never", "Nicht mehr fragen"),
+        QMessageBox.ButtonRole.DestructiveRole,
+    )
+    box.addButton(
+        tr_ui("bug_report.crash_prompt_btn_later", "Nicht jetzt"),
+        QMessageBox.ButtonRole.RejectRole,
+    )
+    box.setDefaultButton(btn_send)
+    box.exec()
+
+    clicked = box.clickedButton()
+    crs.mark_crash_as_seen(crash_info)
+    if clicked == btn_never:
+        crs.set_crash_prompt_enabled(False)
+        return "never"
+    if clicked == btn_send:
+        win_ev = (crash_info or {}).get("windows_event")
+        prefill = tr_ui(
+            "bug_report.crash_prefill_desc",
+            "Automatischer Absturzbericht (nach Absturz beim vorherigen Start).",
+        )
+        dlg = BugReportDialog(
+            parent=parent,
+            initial_description=prefill,
+            windows_crash_event=win_ev,
+        )
+        dlg.exec()
+        return "send"
+    return "dismiss"
+
+
+def schedule_crash_report_check(parent) -> None:
+    """Checks for unreported crash evidence in a background daemon thread and prompts on the GUI thread."""
+    if "pytest" in sys.modules:
+        return
+    from PyQt6 import sip
+    from opening_fenix.core.services import crash_report_service as crs
+
+    if not crs.is_crash_prompt_enabled():
+        return
+
+    def _bg():
+        info = crs.detect_unreported_crash()
+        if not info:
+            return
+
+        def _show():
+            try:
+                if parent is None or sip.isdeleted(parent) or not parent.isVisible():
+                    return
+                if QApplication.activeModalWidget() is not None:
+                    QTimer.singleShot(2000, _show)
+                    return
+                show_crash_report_prompt(parent=parent, crash_info=info)
+            except Exception as e:
+                logger.debug(f"Crash prompt display skipped: {e}")
+
+        QTimer.singleShot(0, parent, _show)
+
+    threading.Thread(target=_bg, daemon=True, name="CrashReportCheck").start()

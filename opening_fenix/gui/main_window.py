@@ -295,6 +295,8 @@ class MainWindow(QMainWindow):
                 start_session_update_check(self, self.on_update_found)
                 from opening_fenix.core.services.stockfish_update_service import start_session_stockfish_update_check
                 start_session_stockfish_update_check(self, self.on_stockfish_update_found)
+                from opening_fenix.gui.dialogs.bug_report_dialog import schedule_crash_report_check
+                schedule_crash_report_check(self)
             if hasattr(self, 'backup_worker') and self.backup_worker and not self.backup_worker.isRunning():
                 logger.info("MainWindow: Starting background AutoBackupThread...")
                 self.backup_worker.start(QThread.Priority.IdlePriority)
@@ -2263,6 +2265,9 @@ class MainWindow(QMainWindow):
         sol_outline = self.training_manager.get_setting("solution_arrow_outline")
         if sol_outline is None:
             sol_outline = cfg.get("solution_arrow_outline", True)
+        sol_outline_width = self.training_manager.get_setting("solution_arrow_outline_width")
+        if sol_outline_width is None:
+            sol_outline_width = cfg.get("solution_arrow_outline_width", 100)
         sol_thickness = self.training_manager.get_setting("solution_arrow_thickness")
         if sol_thickness is None:
             sol_thickness = cfg.get("solution_arrow_thickness", 50)
@@ -2271,6 +2276,7 @@ class MainWindow(QMainWindow):
             color=sol_color,
             opacity=sol_opacity,
             outline=sol_outline,
+            outline_width=sol_outline_width,
             thickness=sol_thickness,
             style=sol_style,
         )

@@ -444,6 +444,48 @@ def build_lichess_arrow_path(x1: float, y1: float, x2: float, y2: float, square_
     return build_arrow_path(x1, y1, x2, y2, square_size, thickness_scale=thickness_scale, style="lichess")
 
 
+CREATOR_MOVE_ARROW_PRIO_MODES = ("uniform", "opacity", "thickness", "both")
+
+
+def compute_creator_move_arrow_visuals(
+    prio_ratio: float,
+    base_opacity: int = 87,
+    base_thickness: int = 50,
+    prio_mode: str = "opacity",
+    opacity_strength: int = 80,
+    thickness_strength: int = 55,
+) -> tuple:
+    """Computes (effective_opacity_pct, effective_thickness_scale) for a Creator move arrow.
+
+    prio_ratio is in [0.0, 1.0] where 1.0 is the highest pos. prio move in the position
+    (computed from actual percentage ratios, not rank order).
+    """
+    r = max(0.0, min(1.0, float(prio_ratio)))
+    op = max(10, min(100, int(base_opacity)))
+    base_t_scale = drawing_thickness_to_scale(base_thickness)
+    mode = str(prio_mode) if str(prio_mode) in CREATOR_MOVE_ARROW_PRIO_MODES else "opacity"
+
+    if mode == "uniform":
+        return op, base_t_scale
+
+    weight = r ** 0.65
+    eff_op = op
+    eff_t_scale = base_t_scale
+
+    if mode in ("opacity", "both"):
+        op_str = max(10, min(100, int(opacity_strength))) / 100.0
+        drop_frac = 0.85 * op_str
+        min_op = max(10.0, op * (1.0 - drop_frac))
+        eff_op = max(10, min(100, int(round(min_op + (op - min_op) * weight))))
+
+    if mode in ("thickness", "both"):
+        thk_str = max(10, min(100, int(thickness_strength))) / 100.0
+        min_ratio = max(0.30, 1.0 - 0.70 * thk_str)
+        eff_t_scale = base_t_scale * (min_ratio + (1.0 - min_ratio) * weight)
+
+    return eff_op, eff_t_scale
+
+
 def paint_styled_arrow(
     painter: QPainter,
     x1: float,
@@ -455,6 +497,7 @@ def paint_styled_arrow(
     thickness_scale: float = 1.0,
     style: str = "lichess",
     white_outline: bool = False,
+    white_outline_width: int = 100,
 ):
     """Draws a styled arrow path with optional white contrast halo (shared by board and previews)."""
     st = style if style in ARROW_STYLE_CHOICES else "lichess"
@@ -466,8 +509,13 @@ def paint_styled_arrow(
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     if white_outline:
+        try:
+            outline_scale = max(0.15, min(3.0, float(white_outline_width) / 100.0))
+        except (TypeError, ValueError):
+            outline_scale = 1.0
         halo_alpha = min(240, max(30, int(round(color.alpha() * 1.05))))
-        halo_w = max(3.0, scale(3.8)) if st != "hollow" else max(4.2, square_size * 0.085)
+        base_halo_w = max(3.0, scale(3.8)) if st != "hollow" else max(4.2, square_size * 0.085)
+        halo_w = max(0.8, base_halo_w * outline_scale)
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.setPen(QPen(QColor(255, 255, 255, halo_alpha), halo_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
         painter.drawPath(arrow_path)
@@ -834,8 +882,18 @@ class ChessBoardWidget(QWidget):
         self.solution_arrow_color = QColor("#81CDFF")
         self.solution_arrow_opacity = 90
         self.solution_arrow_outline = True
+        self.solution_arrow_outline_width = 100
         self.solution_arrow_thickness = 50
         self.solution_arrow_style = "lichess"
+        self.creator_move_arrow_color = QColor("#143C96")
+        self.creator_move_arrow_opacity = 87
+        self.creator_move_arrow_thickness = 50
+        self.creator_move_arrow_style = "lichess"
+        self.creator_move_arrow_outline = True
+        self.creator_move_arrow_outline_width = 40
+        self.creator_move_arrow_prio_mode = "opacity"
+        self.creator_move_arrow_prio_opacity_strength = 80
+        self.creator_move_arrow_prio_thickness_strength = 55
         self.explorer_arrows = [] 
         self.animating_piece_data = None
 
@@ -1629,7 +1687,18 @@ class ChessBoardWidget(QWidget):
         popup.move(global_pt)
         popup.show()
 
-    def _draw_arrow(self, painter, start, end, color, square_size, thickness_scale: float = 1.0, style: str = "lichess"):
+    def _draw_arrow(
+        self,
+        painter,
+        start,
+        end,
+        color,
+        square_size,
+        thickness_scale: float = 1.0,
+        style: str = "lichess",
+        white_outline: bool = False,
+        white_outline_width: int = 100,
+    ):
         f1, r1 = chess.square_file(start), chess.square_rank(start)
         f2, r2 = chess.square_file(end), chess.square_rank(end)
         if self.flipped:
@@ -1643,7 +1712,8 @@ class ChessBoardWidget(QWidget):
         x2, y2 = (c2 + 0.5) * square_size, (r2 + 0.5) * square_size
         paint_styled_arrow(
             painter, x1, y1, x2, y2, color, square_size,
-            thickness_scale=thickness_scale, style=style, white_outline=False,
+            thickness_scale=thickness_scale, style=style,
+            white_outline=white_outline, white_outline_width=white_outline_width,
         )
 
     def _get_solution_move_info(self):
@@ -1733,8 +1803,8 @@ class ChessBoardWidget(QWidget):
             self._needs_full_board_paint = True
             self.update()
 
-    def set_solution_arrow_style(self, color=None, opacity=None, outline=None, thickness=None, style=None):
-        """Updates the customizable move-hint arrow style (color, opacity 0-100, white outline, thickness 0-100, shape style)."""
+    def set_solution_arrow_style(self, color=None, opacity=None, outline=None, outline_width=None, thickness=None, style=None):
+        """Updates the customizable move-hint arrow style (color, opacity 0-100, white outline & width, thickness 0-100, shape style)."""
         changed = False
         if color is not None:
             parsed = color if isinstance(color, QColor) else QColor(str(color))
@@ -1756,6 +1826,14 @@ class ChessBoardWidget(QWidget):
             if outline_bool != self.solution_arrow_outline:
                 self.solution_arrow_outline = outline_bool
                 changed = True
+        if outline_width is not None:
+            try:
+                ow = max(20, min(250, int(outline_width)))
+            except (TypeError, ValueError):
+                ow = 100
+            if ow != getattr(self, 'solution_arrow_outline_width', 100):
+                self.solution_arrow_outline_width = ow
+                changed = True
         if thickness is not None:
             thk = normalize_drawing_thickness_slider(thickness)
             if thk != getattr(self, 'solution_arrow_thickness', 50):
@@ -1765,6 +1843,84 @@ class ChessBoardWidget(QWidget):
             st = str(style) if str(style) in ARROW_STYLE_CHOICES else "lichess"
             if st != getattr(self, 'solution_arrow_style', 'lichess'):
                 self.solution_arrow_style = st
+                changed = True
+        if changed:
+            self._invalidate_snapshot()
+            self._needs_full_board_paint = True
+            self.update()
+
+    def set_creator_move_arrow_style(
+        self,
+        color=None,
+        opacity=None,
+        thickness=None,
+        style=None,
+        outline=None,
+        outline_width=None,
+        prio_mode=None,
+        prio_opacity_strength=None,
+        prio_thickness_strength=None,
+    ):
+        """Updates how Creator 'Show Move Arrows' (explorer_arrows) are rendered."""
+        changed = False
+        if color is not None:
+            parsed = color if isinstance(color, QColor) else QColor(str(color))
+            if not parsed.isValid():
+                parsed = QColor("#143C96")
+            if parsed.rgb() != self.creator_move_arrow_color.rgb():
+                self.creator_move_arrow_color = QColor(parsed.red(), parsed.green(), parsed.blue())
+                changed = True
+        if opacity is not None:
+            try:
+                clamped = max(10, min(100, int(opacity)))
+            except (TypeError, ValueError):
+                clamped = 87
+            if clamped != self.creator_move_arrow_opacity:
+                self.creator_move_arrow_opacity = clamped
+                changed = True
+        if thickness is not None:
+            thk = normalize_drawing_thickness_slider(thickness)
+            if thk != getattr(self, 'creator_move_arrow_thickness', 50):
+                self.creator_move_arrow_thickness = thk
+                changed = True
+        if style is not None:
+            st = str(style) if str(style) in ARROW_STYLE_CHOICES else "lichess"
+            if st != getattr(self, 'creator_move_arrow_style', 'lichess'):
+                self.creator_move_arrow_style = st
+                changed = True
+        if outline is not None:
+            outline_bool = bool(outline)
+            if outline_bool != getattr(self, 'creator_move_arrow_outline', True):
+                self.creator_move_arrow_outline = outline_bool
+                changed = True
+        if outline_width is not None:
+            try:
+                ow = max(20, min(250, int(outline_width)))
+            except (TypeError, ValueError):
+                ow = 40
+            if ow != getattr(self, 'creator_move_arrow_outline_width', 40):
+                self.creator_move_arrow_outline_width = ow
+                changed = True
+        if prio_mode is not None:
+            pm = str(prio_mode) if str(prio_mode) in CREATOR_MOVE_ARROW_PRIO_MODES else "opacity"
+            if pm != getattr(self, 'creator_move_arrow_prio_mode', 'opacity'):
+                self.creator_move_arrow_prio_mode = pm
+                changed = True
+        if prio_opacity_strength is not None:
+            try:
+                os_val = max(10, min(100, int(prio_opacity_strength)))
+            except (TypeError, ValueError):
+                os_val = 80
+            if os_val != getattr(self, 'creator_move_arrow_prio_opacity_strength', 80):
+                self.creator_move_arrow_prio_opacity_strength = os_val
+                changed = True
+        if prio_thickness_strength is not None:
+            try:
+                ts_val = max(10, min(100, int(prio_thickness_strength)))
+            except (TypeError, ValueError):
+                ts_val = 55
+            if ts_val != getattr(self, 'creator_move_arrow_prio_thickness_strength', 55):
+                self.creator_move_arrow_prio_thickness_strength = ts_val
                 changed = True
         if changed:
             self._invalidate_snapshot()
@@ -1794,7 +1950,9 @@ class ChessBoardWidget(QWidget):
         fill_col = QColor(base.red(), base.green(), base.blue(), alpha)
         paint_styled_arrow(
             painter, x1, y1, x2, y2, fill_col, square_size,
-            thickness_scale=t_scale, style=st, white_outline=bool(self.solution_arrow_outline),
+            thickness_scale=t_scale, style=st,
+            white_outline=bool(self.solution_arrow_outline),
+            white_outline_width=getattr(self, 'solution_arrow_outline_width', 100),
         )
 
     def _paint_solution_ghost_piece(self, painter, square_size):
@@ -2108,19 +2266,45 @@ class ChessBoardWidget(QWidget):
                 self._draw_arrow(painter, self.hint_arrow.from_square, self.hint_arrow.to_square, QColor(20, 60, 150, 120), square_size)
             elif isinstance(self.hint_arrow, (tuple, list)) and len(self.hint_arrow) >= 2:
                 self._draw_arrow(painter, self.hint_arrow[0], self.hint_arrow[1], QColor(20, 60, 150, 120), square_size)
+        cma_style = getattr(self, 'creator_move_arrow_style', 'lichess')
+        cma_outline = bool(getattr(self, 'creator_move_arrow_outline', False))
+        cma_outline_w = getattr(self, 'creator_move_arrow_outline_width', 100)
+        cma_default_t = drawing_thickness_to_scale(getattr(self, 'creator_move_arrow_thickness', 50))
         for item in self.explorer_arrows:
             if isinstance(item, (tuple, list)):
                 if len(item) == 2:
                     move_or_from, color_or_to = item
                     if isinstance(move_or_from, chess.Move):
                         c = color_or_to if isinstance(color_or_to, QColor) else QColor(color_or_to)
-                        self._draw_arrow(painter, move_or_from.from_square, move_or_from.to_square, c, square_size)
+                        self._draw_arrow(
+                            painter, move_or_from.from_square, move_or_from.to_square, c, square_size,
+                            thickness_scale=cma_default_t, style=cma_style,
+                            white_outline=cma_outline, white_outline_width=cma_outline_w,
+                        )
                     else:
-                        self._draw_arrow(painter, move_or_from, color_or_to, QColor(59, 130, 246, 180), square_size)
+                        self._draw_arrow(
+                            painter, move_or_from, color_or_to, QColor(59, 130, 246, 180), square_size,
+                            thickness_scale=cma_default_t, style=cma_style,
+                            white_outline=cma_outline, white_outline_width=cma_outline_w,
+                        )
                 elif len(item) >= 3:
-                    f_sq, t_sq = item[0], item[1]
-                    c = item[2] if isinstance(item[2], QColor) else QColor(59, 130, 246, 180)
-                    self._draw_arrow(painter, f_sq, t_sq, c, square_size)
+                    if isinstance(item[0], chess.Move):
+                        mv = item[0]
+                        c = item[1] if isinstance(item[1], QColor) else QColor(item[1])
+                        t_sc = float(item[2]) if item[2] is not None else cma_default_t
+                        self._draw_arrow(
+                            painter, mv.from_square, mv.to_square, c, square_size,
+                            thickness_scale=t_sc, style=cma_style,
+                            white_outline=cma_outline, white_outline_width=cma_outline_w,
+                        )
+                    else:
+                        f_sq, t_sq = item[0], item[1]
+                        c = item[2] if isinstance(item[2], QColor) else QColor(59, 130, 246, 180)
+                        self._draw_arrow(
+                            painter, f_sq, t_sq, c, square_size,
+                            thickness_scale=cma_default_t, style=cma_style,
+                            white_outline=cma_outline, white_outline_width=cma_outline_w,
+                        )
 
         # 4. User-drawn / Creator arrows (with active palette, style, opacity & non-linear thickness)
         arr_op = getattr(self, 'drawing_arrow_opacity', 100)

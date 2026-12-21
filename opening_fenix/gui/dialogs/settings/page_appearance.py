@@ -39,6 +39,7 @@ from opening_fenix.gui.widgets.controls import (
 from opening_fenix.gui.widgets.board_previews import (
     ResponsiveSplitCardBody, LiveBoardPreviewWidget,
     SolutionArrowPreviewWidget, CreatorDrawingsPreviewWidget,
+    CreatorMoveArrowPreviewWidget,
 )
 
 
@@ -635,6 +636,8 @@ class AppearancePageMixin:
         curr_sol_opacity = 90 if curr_sol_opacity is None else max(0, min(100, int(curr_sol_opacity)))
         curr_sol_outline = self.get_setting("solution_arrow_outline", True)
         curr_sol_outline = True if curr_sol_outline is None else bool(curr_sol_outline)
+        curr_sol_outline_w = self.get_setting("solution_arrow_outline_width", 100)
+        curr_sol_outline_w = 100 if curr_sol_outline_w is None else max(20, min(250, int(curr_sol_outline_w)))
         curr_sol_thk = normalize_drawing_thickness_slider(self.get_setting("solution_arrow_thickness", 50))
         curr_sol_st = self.get_setting("solution_arrow_style", "lichess") or "lichess"
         self._solution_arrow_color = str(curr_sol_color)
@@ -701,6 +704,7 @@ class AppearancePageMixin:
             arrow_color=self._solution_arrow_color,
             arrow_opacity=curr_sol_opacity,
             arrow_outline=curr_sol_outline,
+            arrow_outline_width=curr_sol_outline_w,
             arrow_thickness=curr_sol_thk,
             arrow_style=curr_sol_st,
             creator_palette=curr_d_pal,
@@ -851,10 +855,42 @@ class AppearancePageMixin:
         self.chk_sol_arrow_outline = QCheckBox(tr_ui("settings.solution_arrow_outline_chk", "Aktiviert"))
         self.chk_sol_arrow_outline.setChecked(curr_sol_outline)
         self.chk_sol_arrow_outline.toggled.connect(self.on_solution_arrow_outline_toggled)
+
+        self.slider_sol_arrow_outline_width = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_sol_arrow_outline_width.setRange(20, 250)
+        self.slider_sol_arrow_outline_width.setSingleStep(5)
+        self.slider_sol_arrow_outline_width.setPageStep(20)
+        self.slider_sol_arrow_outline_width.setFixedWidth(scale(115))
+        self.slider_sol_arrow_outline_width.setValue(curr_sol_outline_w)
+        self.slider_sol_arrow_outline_width.setEnabled(curr_sol_outline)
+        self.slider_sol_arrow_outline_width.valueChanged.connect(self.on_solution_arrow_outline_width_changed)
+
+        self.lbl_sol_arrow_outline_width = QLabel(f"{curr_sol_outline_w}%")
+        self.lbl_sol_arrow_outline_width.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_sol_arrow_outline_width.setEnabled(curr_sol_outline)
+        self.lbl_sol_arrow_outline_width.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_sol_arrow_outline_width.setFixedWidth(scale(50))
+
+        w_sol_out = QWidget()
+        h_sol_out = QHBoxLayout(w_sol_out)
+        h_sol_out.setContentsMargins(0, 0, 0, 0)
+        h_sol_out.setSpacing(scale(8))
+        h_sol_out.addWidget(self.chk_sol_arrow_outline)
+        h_sol_out.addWidget(self.slider_sol_arrow_outline_width)
+        h_sol_out.addWidget(self.lbl_sol_arrow_outline_width)
+
         v_sol_controls.addWidget(self._make_compact_row(
             tr_ui("settings.solution_arrow_outline", "Weiße Umrandung:"),
-            tr_ui("settings.solution_arrow_outline_sub", "Zeichnet eine helle Kontur um den Pfeil für maximalen Kontrast auf jedem Brett-Design."),
-            self.chk_sol_arrow_outline,
+            tr_ui("settings.solution_arrow_outline_sub", "Zeichnet eine helle Kontur um den Pfeil und steuert deren Breite für maximalen Kontrast auf jedem Brett-Design."),
+            w_sol_out,
             is_last=True,
         ))
 
@@ -1250,6 +1286,351 @@ class AppearancePageMixin:
         v_draw.addWidget(ResponsiveSplitCardBody(draw_preview_banner, w_draw_controls))
         layout.addWidget(g_drawings)
 
+        # 🧭 Creator Move Arrows ("Zug-Pfeile anzeigen") Card
+        g_cma = QGroupBox(tr_widget("settings.creator_move_arrows_title", "🧭 Zug-Pfeile (Creator)"))
+        v_cma = QVBoxLayout(g_cma)
+        v_cma.setContentsMargins(scale(14), scale(14), scale(14), scale(12))
+        v_cma.setSpacing(0)
+
+        curr_cma_color = self.get_setting("creator_move_arrow_color", "#143C96") or "#143C96"
+        curr_cma_opacity = self.get_setting("creator_move_arrow_opacity", 87)
+        curr_cma_opacity = 87 if curr_cma_opacity is None else max(10, min(100, int(curr_cma_opacity)))
+        curr_cma_thk = normalize_drawing_thickness_slider(self.get_setting("creator_move_arrow_thickness", 50))
+        curr_cma_st = self.get_setting("creator_move_arrow_style", "lichess") or "lichess"
+        curr_cma_outline = self.get_setting("creator_move_arrow_outline", True)
+        curr_cma_outline = True if curr_cma_outline is None else bool(curr_cma_outline)
+        curr_cma_outline_w = self.get_setting("creator_move_arrow_outline_width", 40)
+        curr_cma_outline_w = 40 if curr_cma_outline_w is None else max(20, min(250, int(curr_cma_outline_w)))
+        curr_cma_prio_mode = self.get_setting("creator_move_arrow_prio_mode", "opacity") or "opacity"
+        curr_cma_prio_op_str = self.get_setting("creator_move_arrow_prio_opacity_strength", 80)
+        curr_cma_prio_op_str = 80 if curr_cma_prio_op_str is None else max(10, min(100, int(curr_cma_prio_op_str)))
+        curr_cma_prio_thk_str = self.get_setting("creator_move_arrow_prio_thickness_strength", 55)
+        curr_cma_prio_thk_str = 55 if curr_cma_prio_thk_str is None else max(10, min(100, int(curr_cma_prio_thk_str)))
+        self._creator_move_arrow_color = str(curr_cma_color)
+
+        cma_preview_banner = QFrame()
+        cma_preview_banner.setObjectName("CreatorMoveArrowPreviewBanner")
+        cma_preview_banner.setStyleSheet(f"""
+            QFrame#CreatorMoveArrowPreviewBanner {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        v_cma_pane = QVBoxLayout(cma_preview_banner)
+        v_cma_pane.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        v_cma_pane.setSpacing(scale(8))
+
+        h_cma_header = QHBoxLayout()
+        h_cma_header.setContentsMargins(0, 0, 0, 0)
+        h_cma_header.setSpacing(scale(8))
+        lbl_cma_prev_title = QLabel(tr_ui("settings.solution_arrow_preview_title", "Live Pfeil-Vorschau"))
+        lbl_cma_prev_title.setStyleSheet(f"font-size: {scale(13)}px; font-weight: 700; color: #0f172a; border: none; background: transparent;")
+        h_cma_header.addWidget(lbl_cma_prev_title)
+        h_cma_header.addStretch()
+
+        self.btn_cma_reset = QPushButton(tr_ui("settings.solution_arrow_reset_btn", "Standard wiederherstellen"))
+        self.btn_cma_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cma_reset.setFixedHeight(scale(24))
+        self.btn_cma_reset.setToolTip(tr_ui("settings.creator_move_arrows_reset_tooltip", "Setzt alle Einstellungen für die Creator-Zug-Pfeile auf Standard zurück."))
+        self.btn_cma_reset.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(1)}px {scale(8)}px;
+                font-size: {scale(10)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #f1f5f9;
+                border-color: #64748b;
+            }}
+        """)
+        self.btn_cma_reset.clicked.connect(self.on_creator_move_arrow_reset)
+        h_cma_header.addWidget(self.btn_cma_reset)
+        v_cma_pane.addLayout(h_cma_header)
+
+        self.creator_move_arrow_preview_widget = CreatorMoveArrowPreviewWidget(
+            theme_key=self.combo_theme.currentData() or "Braun (Klassisch)",
+            arrow_color=self._creator_move_arrow_color,
+            arrow_opacity=curr_cma_opacity,
+            arrow_thickness=curr_cma_thk,
+            arrow_style=curr_cma_st,
+            arrow_outline=curr_cma_outline,
+            arrow_outline_width=curr_cma_outline_w,
+            prio_mode=curr_cma_prio_mode,
+            prio_opacity_strength=curr_cma_prio_op_str,
+            prio_thickness_strength=curr_cma_prio_thk_str,
+            custom_light=self._custom_board_light,
+            custom_dark=self._custom_board_dark,
+            custom_themes=self._custom_board_themes,
+            piece_set=self._piece_set,
+            piece_scale=self._piece_scale,
+        )
+        v_cma_pane.addWidget(self.creator_move_arrow_preview_widget, 0, Qt.AlignmentFlag.AlignLeft)
+
+        v_cma_legend = QVBoxLayout()
+        v_cma_legend.setContentsMargins(0, 0, 0, 0)
+        v_cma_legend.setSpacing(scale(4))
+
+        self._lbl_cma_legend_high_dot = QLabel()
+        self._lbl_cma_legend_high_dot.setFixedSize(scale(11), scale(11))
+        lbl_cma_leg_high = QLabel(tr_ui("settings.creator_move_arrows_legend_high", "Oben: Höchste Pos.-Prio"))
+        lbl_cma_leg_high.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 600; color: #0f172a; border: none; background: transparent;")
+        h_cma_leg_1 = QHBoxLayout()
+        h_cma_leg_1.setContentsMargins(0, 0, 0, 0)
+        h_cma_leg_1.setSpacing(scale(6))
+        h_cma_leg_1.addWidget(self._lbl_cma_legend_high_dot)
+        h_cma_leg_1.addWidget(lbl_cma_leg_high)
+        h_cma_leg_1.addStretch()
+        v_cma_legend.addLayout(h_cma_leg_1)
+
+        self._lbl_cma_legend_low_dot = QLabel()
+        self._lbl_cma_legend_low_dot.setFixedSize(scale(11), scale(11))
+        lbl_cma_leg_low = QLabel(tr_ui("settings.creator_move_arrows_legend_low", "Unten: Niedrige Pos.-Prio"))
+        lbl_cma_leg_low.setStyleSheet(f"font-size: {scale(11)}px; font-weight: 500; color: #475569; border: none; background: transparent;")
+        h_cma_leg_2 = QHBoxLayout()
+        h_cma_leg_2.setContentsMargins(0, 0, 0, 0)
+        h_cma_leg_2.setSpacing(scale(6))
+        h_cma_leg_2.addWidget(self._lbl_cma_legend_low_dot)
+        h_cma_leg_2.addWidget(lbl_cma_leg_low)
+        h_cma_leg_2.addStretch()
+        v_cma_legend.addLayout(h_cma_leg_2)
+        v_cma_pane.addLayout(v_cma_legend)
+
+        # Right Controls Pane
+        w_cma_controls = QWidget()
+        v_cma_controls = QVBoxLayout(w_cma_controls)
+        v_cma_controls.setContentsMargins(0, 0, 0, 0)
+        v_cma_controls.setSpacing(0)
+
+        self.btn_cma_color = QPushButton()
+        self.btn_cma_color.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_cma_color.setFixedHeight(scale(30))
+        self.btn_cma_color.setMinimumWidth(scale(165))
+        self.btn_cma_color.clicked.connect(self.on_creator_move_arrow_color_clicked)
+        self._update_creator_move_arrow_color_button()
+
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_color", "Pfeilfarbe:"),
+            tr_ui("settings.creator_move_arrows_color_sub", "Beliebige Farbe für die Repertoire-Zug-Pfeile im Creator („Zug-Pfeile anzeigen“)."),
+            self.btn_cma_color,
+        ))
+
+        self.combo_cma_prio_mode = NoWheelComboBox()
+        self.combo_cma_prio_mode.setMinimumWidth(scale(220))
+        self.combo_cma_prio_mode.addItem(tr_ui("settings.creator_move_arrows_prio_uniform", "Alle Pfeile gleich"), "uniform")
+        self.combo_cma_prio_mode.addItem(tr_ui("settings.creator_move_arrows_prio_opacity", "Höhere Pos.-Prio dunkler"), "opacity")
+        self.combo_cma_prio_mode.addItem(tr_ui("settings.creator_move_arrows_prio_thickness", "Höhere Pos.-Prio dicker"), "thickness")
+        self.combo_cma_prio_mode.addItem(tr_ui("settings.creator_move_arrows_prio_both", "Höhere Pos.-Prio dunkler & dicker"), "both")
+        idx_pm = self.combo_cma_prio_mode.findData(curr_cma_prio_mode)
+        if idx_pm >= 0:
+            self.combo_cma_prio_mode.setCurrentIndex(idx_pm)
+        self.combo_cma_prio_mode.currentIndexChanged.connect(self.on_creator_move_arrow_prio_mode_changed)
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.creator_move_arrows_prio_mode", "Pos.-Prio-Gewichtung:"),
+            tr_ui("settings.creator_move_arrows_prio_mode_sub", "Hebt Züge mit höherer Positions-Priorität über Deckkraft, Pfeil-Stärke oder beides hervor, oder stellt alle Pfeile einheitlich dar."),
+            self.combo_cma_prio_mode,
+        ))
+
+        # Conditional strength slider: Opacity fade intensity (visible in "opacity" & "both")
+        self.slider_cma_prio_op_strength = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_cma_prio_op_strength.setRange(10, 100)
+        self.slider_cma_prio_op_strength.setSingleStep(5)
+        self.slider_cma_prio_op_strength.setPageStep(10)
+        self.slider_cma_prio_op_strength.setFixedWidth(scale(150))
+        self.slider_cma_prio_op_strength.setValue(curr_cma_prio_op_str)
+        self.slider_cma_prio_op_strength.valueChanged.connect(self.on_creator_move_arrow_prio_opacity_strength_changed)
+
+        self.lbl_cma_prio_op_strength = QLabel(f"{curr_cma_prio_op_str}%")
+        self.lbl_cma_prio_op_strength.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cma_prio_op_strength.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_cma_prio_op_strength.setFixedWidth(scale(50))
+
+        w_cma_pos = QWidget()
+        h_cma_pos = QHBoxLayout(w_cma_pos)
+        h_cma_pos.setContentsMargins(0, 0, 0, 0)
+        h_cma_pos.setSpacing(scale(8))
+        h_cma_pos.addWidget(self.slider_cma_prio_op_strength)
+        h_cma_pos.addWidget(self.lbl_cma_prio_op_strength)
+
+        self.row_cma_prio_op_strength = self._make_compact_row(
+            tr_ui("settings.creator_move_arrows_prio_op_strength", "Prio-Verblassen:"),
+            tr_ui("settings.creator_move_arrows_prio_op_strength_sub", "Steuert, wie stark Züge mit niedrigerer Pos.-Prio transparenter werden (höher = stärkerer Kontrast)."),
+            w_cma_pos,
+        )
+        self.row_cma_prio_op_strength.setVisible(curr_cma_prio_mode in ("opacity", "both"))
+        v_cma_controls.addWidget(self.row_cma_prio_op_strength)
+
+        # Conditional strength slider: Thickness scaling intensity (visible in "thickness" & "both")
+        self.slider_cma_prio_thk_strength = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_cma_prio_thk_strength.setRange(10, 100)
+        self.slider_cma_prio_thk_strength.setSingleStep(5)
+        self.slider_cma_prio_thk_strength.setPageStep(10)
+        self.slider_cma_prio_thk_strength.setFixedWidth(scale(150))
+        self.slider_cma_prio_thk_strength.setValue(curr_cma_prio_thk_str)
+        self.slider_cma_prio_thk_strength.valueChanged.connect(self.on_creator_move_arrow_prio_thickness_strength_changed)
+
+        self.lbl_cma_prio_thk_strength = QLabel(f"{curr_cma_prio_thk_str}%")
+        self.lbl_cma_prio_thk_strength.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cma_prio_thk_strength.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_cma_prio_thk_strength.setFixedWidth(scale(50))
+
+        w_cma_pts = QWidget()
+        h_cma_pts = QHBoxLayout(w_cma_pts)
+        h_cma_pts.setContentsMargins(0, 0, 0, 0)
+        h_cma_pts.setSpacing(scale(8))
+        h_cma_pts.addWidget(self.slider_cma_prio_thk_strength)
+        h_cma_pts.addWidget(self.lbl_cma_prio_thk_strength)
+
+        self.row_cma_prio_thk_strength = self._make_compact_row(
+            tr_ui("settings.creator_move_arrows_prio_thk_strength", "Prio-Größenunterschied:"),
+            tr_ui("settings.creator_move_arrows_prio_thk_strength_sub", "Steuert, wie stark Züge mit niedrigerer Pos.-Prio schmaler dargestellt werden (höher = deutlicherer Größenunterschied)."),
+            w_cma_pts,
+        )
+        self.row_cma_prio_thk_strength.setVisible(curr_cma_prio_mode in ("thickness", "both"))
+        v_cma_controls.addWidget(self.row_cma_prio_thk_strength)
+
+        self.combo_cma_style = self._create_arrow_style_combo(curr_cma_st)
+        self.combo_cma_style.setMinimumWidth(scale(220))
+        self.combo_cma_style.currentIndexChanged.connect(self.on_creator_move_arrow_style_changed)
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.arrow_style", "Pfeil-Stil:"),
+            tr_ui("settings.creator_move_arrows_style_sub", "Form der Repertoire-Zug-Pfeile im Creator (Standard = Lichess-Stil)."),
+            self.combo_cma_style,
+        ))
+
+        self.slider_cma_thickness = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_cma_thickness.setRange(0, 100)
+        self.slider_cma_thickness.setSingleStep(5)
+        self.slider_cma_thickness.setPageStep(10)
+        self.slider_cma_thickness.setFixedWidth(scale(150))
+        self.slider_cma_thickness.setValue(curr_cma_thk)
+        self.slider_cma_thickness.valueChanged.connect(self.on_creator_move_arrow_thickness_changed)
+
+        self.lbl_cma_thickness = QLabel(f"{round(drawing_thickness_to_scale(curr_cma_thk) * 100)}%")
+        self.lbl_cma_thickness.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cma_thickness.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_cma_thickness.setFixedWidth(scale(50))
+
+        w_cma_thk = QWidget()
+        h_cma_thk = QHBoxLayout(w_cma_thk)
+        h_cma_thk.setContentsMargins(0, 0, 0, 0)
+        h_cma_thk.setSpacing(scale(8))
+        h_cma_thk.addWidget(self.slider_cma_thickness)
+        h_cma_thk.addWidget(self.lbl_cma_thickness)
+
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_thickness", "Pfeil-Stärke:"),
+            tr_ui("settings.creator_move_arrows_thickness_sub", "Stufenlose Basis-Breite für Creator-Zug-Pfeile (im Modus „Höhere Pos.-Prio dicker“ die maximale Breite)."),
+            w_cma_thk,
+        ))
+
+        self.slider_cma_opacity = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_cma_opacity.setRange(10, 100)
+        self.slider_cma_opacity.setSingleStep(5)
+        self.slider_cma_opacity.setPageStep(10)
+        self.slider_cma_opacity.setFixedWidth(scale(150))
+        self.slider_cma_opacity.setValue(curr_cma_opacity)
+        self.slider_cma_opacity.valueChanged.connect(self.on_creator_move_arrow_opacity_changed)
+
+        self.lbl_cma_opacity = QLabel(f"{curr_cma_opacity}%")
+        self.lbl_cma_opacity.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cma_opacity.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_cma_opacity.setFixedWidth(scale(50))
+
+        w_cma_op = QWidget()
+        h_cma_op = QHBoxLayout(w_cma_op)
+        h_cma_op.setContentsMargins(0, 0, 0, 0)
+        h_cma_op.setSpacing(scale(8))
+        h_cma_op.addWidget(self.slider_cma_opacity)
+        h_cma_op.addWidget(self.lbl_cma_opacity)
+
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_opacity", "Deckkraft (Transparenz):"),
+            tr_ui("settings.creator_move_arrows_opacity_sub", "Basis-Deckkraft für Creator-Zug-Pfeile (im Modus „Höhere Pos.-Prio dunkler“ die maximale Deckkraft)."),
+            w_cma_op,
+        ))
+
+        self.chk_cma_outline = QCheckBox(tr_ui("settings.solution_arrow_outline_chk", "Aktiviert"))
+        self.chk_cma_outline.setChecked(curr_cma_outline)
+        self.chk_cma_outline.toggled.connect(self.on_creator_move_arrow_outline_toggled)
+
+        self.slider_cma_outline_width = NoWheelSlider(Qt.Orientation.Horizontal)
+        self.slider_cma_outline_width.setRange(20, 250)
+        self.slider_cma_outline_width.setSingleStep(5)
+        self.slider_cma_outline_width.setPageStep(20)
+        self.slider_cma_outline_width.setFixedWidth(scale(115))
+        self.slider_cma_outline_width.setValue(curr_cma_outline_w)
+        self.slider_cma_outline_width.setEnabled(curr_cma_outline)
+        self.slider_cma_outline_width.valueChanged.connect(self.on_creator_move_arrow_outline_width_changed)
+
+        self.lbl_cma_outline_width = QLabel(f"{curr_cma_outline_w}%")
+        self.lbl_cma_outline_width.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_cma_outline_width.setEnabled(curr_cma_outline)
+        self.lbl_cma_outline_width.setStyleSheet(f"""
+            background-color: #f1f5f9;
+            color: #0f172a;
+            border: 1px solid #e2e8f0;
+            border-radius: {scale(6)}px;
+            padding: {scale(2)}px {scale(6)}px;
+            font-weight: 700;
+            font-size: {scale(11)}px;
+        """)
+        self.lbl_cma_outline_width.setFixedWidth(scale(50))
+
+        w_cma_out = QWidget()
+        h_cma_out = QHBoxLayout(w_cma_out)
+        h_cma_out.setContentsMargins(0, 0, 0, 0)
+        h_cma_out.setSpacing(scale(8))
+        h_cma_out.addWidget(self.chk_cma_outline)
+        h_cma_out.addWidget(self.slider_cma_outline_width)
+        h_cma_out.addWidget(self.lbl_cma_outline_width)
+
+        v_cma_controls.addWidget(self._make_compact_row(
+            tr_ui("settings.solution_arrow_outline", "Weiße Umrandung:"),
+            tr_ui("settings.creator_move_arrows_outline_sub", "Zeichnet eine weiße Kontur um die Creator-Zug-Pfeile und steuert deren Breite unabhängig vom Trainings-Pfeil."),
+            w_cma_out,
+            is_last=True,
+        ))
+
+        v_cma.addWidget(ResponsiveSplitCardBody(cma_preview_banner, w_cma_controls))
+        layout.addWidget(g_cma)
+
         layout.addStretch()
 
     def on_spellcheck_toggled(self, checked):
@@ -1413,6 +1794,15 @@ class AppearancePageMixin:
             )
         if hasattr(self, 'creator_drawings_preview_widget') and self.creator_drawings_preview_widget:
             self.creator_drawings_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                custom_light=c_light,
+                custom_dark=c_dark,
+                custom_themes=c_themes,
+                piece_set=p_set,
+                piece_scale=p_scale,
+            )
+        if hasattr(self, 'creator_move_arrow_preview_widget') and self.creator_move_arrow_preview_widget:
+            self.creator_move_arrow_preview_widget.set_preview_state(
                 theme_key=theme_name,
                 custom_light=c_light,
                 custom_dark=c_dark,
@@ -1771,6 +2161,7 @@ class AppearancePageMixin:
         col = getattr(self, '_solution_arrow_color', '#81CDFF') or '#81CDFF'
         opacity = self.slider_sol_arrow_opacity.value() if hasattr(self, 'slider_sol_arrow_opacity') else 90
         outline = self.chk_sol_arrow_outline.isChecked() if hasattr(self, 'chk_sol_arrow_outline') else True
+        outline_width = self.slider_sol_arrow_outline_width.value() if hasattr(self, 'slider_sol_arrow_outline_width') else 100
         thickness = self.slider_sol_arrow_thickness.value() if hasattr(self, 'slider_sol_arrow_thickness') else 50
         style = self.combo_sol_arrow_style.currentData() if hasattr(self, 'combo_sol_arrow_style') else "lichess"
 
@@ -1781,17 +2172,22 @@ class AppearancePageMixin:
                 arrow_color=col,
                 arrow_opacity=opacity,
                 arrow_outline=outline,
+                arrow_outline_width=outline_width,
                 arrow_thickness=thickness,
                 arrow_style=style,
             )
         if self.main_window and hasattr(self.main_window, 'board_widget') and hasattr(self.main_window.board_widget, 'set_solution_arrow_style'):
-            self.main_window.board_widget.set_solution_arrow_style(color=col, opacity=opacity, outline=outline, thickness=thickness, style=style)
+            self.main_window.board_widget.set_solution_arrow_style(
+                color=col, opacity=opacity, outline=outline, outline_width=outline_width, thickness=thickness, style=style
+            )
         app = QApplication.instance()
         if app:
             for w in app.topLevelWidgets():
                 try:
                     if not sip.isdeleted(w) and hasattr(w, 'board_widget') and hasattr(w.board_widget, 'set_solution_arrow_style'):
-                        w.board_widget.set_solution_arrow_style(color=col, opacity=opacity, outline=outline, thickness=thickness, style=style)
+                        w.board_widget.set_solution_arrow_style(
+                            color=col, opacity=opacity, outline=outline, outline_width=outline_width, thickness=thickness, style=style
+                        )
                 except Exception:
                     pass
 
@@ -1832,6 +2228,7 @@ class AppearancePageMixin:
         self.set_setting("solution_arrow_thickness", 50)
         self.set_setting("solution_arrow_opacity", 90)
         self.set_setting("solution_arrow_outline", True)
+        self.set_setting("solution_arrow_outline_width", 100)
         self._update_solution_arrow_color_button()
         if hasattr(self, 'combo_sol_arrow_style') and self.combo_sol_arrow_style:
             idx_ss = self.combo_sol_arrow_style.findData("lichess")
@@ -1855,6 +2252,14 @@ class AppearancePageMixin:
             self.chk_sol_arrow_outline.blockSignals(True)
             self.chk_sol_arrow_outline.setChecked(True)
             self.chk_sol_arrow_outline.blockSignals(False)
+        if hasattr(self, 'slider_sol_arrow_outline_width') and self.slider_sol_arrow_outline_width:
+            self.slider_sol_arrow_outline_width.blockSignals(True)
+            self.slider_sol_arrow_outline_width.setValue(100)
+            self.slider_sol_arrow_outline_width.setEnabled(True)
+            self.slider_sol_arrow_outline_width.blockSignals(False)
+        if hasattr(self, 'lbl_sol_arrow_outline_width') and self.lbl_sol_arrow_outline_width:
+            self.lbl_sol_arrow_outline_width.setText("100%")
+            self.lbl_sol_arrow_outline_width.setEnabled(True)
         self._apply_solution_arrow_settings()
 
     def on_solution_arrow_style_changed(self, *args):
@@ -1877,8 +2282,278 @@ class AppearancePageMixin:
         self._apply_solution_arrow_settings()
 
     def on_solution_arrow_outline_toggled(self, checked: bool):
-        self.set_setting("solution_arrow_outline", bool(checked))
+        is_on = bool(checked)
+        if hasattr(self, 'slider_sol_arrow_outline_width') and self.slider_sol_arrow_outline_width:
+            self.slider_sol_arrow_outline_width.setEnabled(is_on)
+        if hasattr(self, 'lbl_sol_arrow_outline_width') and self.lbl_sol_arrow_outline_width:
+            self.lbl_sol_arrow_outline_width.setEnabled(is_on)
+        self.set_setting("solution_arrow_outline", is_on)
         self._apply_solution_arrow_settings()
+
+    def on_solution_arrow_outline_width_changed(self, value: int):
+        val = max(20, min(250, int(value)))
+        if hasattr(self, 'lbl_sol_arrow_outline_width') and self.lbl_sol_arrow_outline_width:
+            self.lbl_sol_arrow_outline_width.setText(f"{val}%")
+        self.set_setting("solution_arrow_outline_width", val)
+        self._apply_solution_arrow_settings()
+
+    def _update_creator_move_arrow_color_button(self):
+        if not hasattr(self, 'btn_cma_color') or not self.btn_cma_color:
+            return
+        col_hex = (getattr(self, '_creator_move_arrow_color', '#143C96') or '#143C96').upper()
+        c = QColor(col_hex)
+        if not c.isValid():
+            c = QColor('#143C96')
+            col_hex = '#143C96'
+        sw_px = max(14, scale(14))
+        pix = QPixmap(sw_px * 2, sw_px * 2)
+        pix.fill(Qt.GlobalColor.transparent)
+        pix.setDevicePixelRatio(2)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(c)
+        p.setPen(QPen(QColor(15, 23, 42, 70), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, sw_px - 1, sw_px - 1), 3.5, 3.5)
+        p.end()
+        self.btn_cma_color.setIcon(QIcon(pix))
+        self.btn_cma_color.setIconSize(QSize(sw_px, sw_px))
+        if col_hex == "#143C96":
+            label_text = tr_ui("settings.creator_move_arrows_color_royal_blue", "Königsblau")
+        else:
+            label_text = col_hex
+        self.btn_cma_color.setText(f"  {label_text}")
+        self.btn_cma_color.setToolTip(col_hex)
+        self.btn_cma_color.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #0f172a;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(2)}px {scale(10)}px;
+                font-size: {scale(12)}px;
+                font-weight: 600;
+                text-align: left;
+            }}
+            QPushButton:hover {{
+                border-color: #0f172a;
+                background-color: #f8fafc;
+            }}
+        """)
+        if hasattr(self, '_lbl_cma_legend_high_dot') and self._lbl_cma_legend_high_dot:
+            self._lbl_cma_legend_high_dot.setStyleSheet(
+                f"background-color: {col_hex}; border: 1px solid rgba(15, 23, 42, 0.25); border-radius: {scale(3)}px;"
+            )
+        if hasattr(self, '_lbl_cma_legend_low_dot') and self._lbl_cma_legend_low_dot:
+            self._lbl_cma_legend_low_dot.setStyleSheet(
+                f"background-color: rgba({c.red()}, {c.green()}, {c.blue()}, 0.40); border: 1px solid rgba(15, 23, 42, 0.2); border-radius: {scale(3)}px;"
+            )
+
+    def _apply_creator_move_arrow_settings(self):
+        col = getattr(self, '_creator_move_arrow_color', '#143C96') or '#143C96'
+        opacity = self.slider_cma_opacity.value() if hasattr(self, 'slider_cma_opacity') else 87
+        thickness = self.slider_cma_thickness.value() if hasattr(self, 'slider_cma_thickness') else 50
+        style = self.combo_cma_style.currentData() if hasattr(self, 'combo_cma_style') else "lichess"
+        outline = self.chk_cma_outline.isChecked() if hasattr(self, 'chk_cma_outline') else True
+        outline_width = self.slider_cma_outline_width.value() if hasattr(self, 'slider_cma_outline_width') else 40
+        prio_mode = self.combo_cma_prio_mode.currentData() if hasattr(self, 'combo_cma_prio_mode') else "opacity"
+        prio_op_str = self.slider_cma_prio_op_strength.value() if hasattr(self, 'slider_cma_prio_op_strength') else 80
+        prio_thk_str = self.slider_cma_prio_thk_strength.value() if hasattr(self, 'slider_cma_prio_thk_strength') else 55
+
+        if hasattr(self, 'creator_move_arrow_preview_widget') and self.creator_move_arrow_preview_widget:
+            theme_name = self.combo_theme.currentData() if hasattr(self, 'combo_theme') else None
+            self.creator_move_arrow_preview_widget.set_preview_state(
+                theme_key=theme_name,
+                arrow_color=col,
+                arrow_opacity=opacity,
+                arrow_thickness=thickness,
+                arrow_style=style,
+                arrow_outline=outline,
+                arrow_outline_width=outline_width,
+                prio_mode=prio_mode,
+                prio_opacity_strength=prio_op_str,
+                prio_thickness_strength=prio_thk_str,
+            )
+
+        def _push_to_window(w):
+            if w and not sip.isdeleted(w):
+                if hasattr(w, 'board_widget') and hasattr(w.board_widget, 'set_creator_move_arrow_style'):
+                    w.board_widget.set_creator_move_arrow_style(
+                        color=col,
+                        opacity=opacity,
+                        thickness=thickness,
+                        style=style,
+                        outline=outline,
+                        outline_width=outline_width,
+                        prio_mode=prio_mode,
+                        prio_opacity_strength=prio_op_str,
+                        prio_thickness_strength=prio_thk_str,
+                    )
+                if hasattr(w, 'update_board_arrows'):
+                    w.update_board_arrows()
+
+        _push_to_window(self.main_window)
+        app = QApplication.instance()
+        if app:
+            for w in app.topLevelWidgets():
+                try:
+                    if w is not self.main_window:
+                        _push_to_window(w)
+                except Exception:
+                    pass
+
+    def on_creator_move_arrow_color_clicked(self):
+        original_hex = getattr(self, '_creator_move_arrow_color', '#143C96') or '#143C96'
+        current = QColor(original_hex)
+        if not current.isValid():
+            current = QColor('#143C96')
+            original_hex = '#143C96'
+
+        dlg = QColorDialog(current, self)
+        dlg.setWindowTitle(tr_ui("settings.solution_arrow_color_dlg_title", "Pfeilfarbe auswählen"))
+        dlg.setOption(QColorDialog.ColorDialogOption.DontUseNativeDialog, True)
+
+        def _on_live_color(col: QColor):
+            if col.isValid():
+                self._creator_move_arrow_color = col.name().upper()
+                self._update_creator_move_arrow_color_button()
+                self._apply_creator_move_arrow_settings()
+
+        dlg.currentColorChanged.connect(_on_live_color)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selectedColor().isValid():
+            self._creator_move_arrow_color = dlg.selectedColor().name().upper()
+            self.set_setting("creator_move_arrow_color", self._creator_move_arrow_color)
+            self._update_creator_move_arrow_color_button()
+            self._apply_creator_move_arrow_settings()
+        else:
+            self._creator_move_arrow_color = original_hex
+            self._update_creator_move_arrow_color_button()
+            self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_reset(self):
+        """Resets all Creator move arrow settings to defaults."""
+        self._creator_move_arrow_color = "#143C96"
+        self.set_setting("creator_move_arrow_color", "#143C96")
+        self.set_setting("creator_move_arrow_prio_mode", "opacity")
+        self.set_setting("creator_move_arrow_prio_opacity_strength", 80)
+        self.set_setting("creator_move_arrow_prio_thickness_strength", 55)
+        self.set_setting("creator_move_arrow_style", "lichess")
+        self.set_setting("creator_move_arrow_thickness", 50)
+        self.set_setting("creator_move_arrow_opacity", 87)
+        self.set_setting("creator_move_arrow_outline", True)
+        self.set_setting("creator_move_arrow_outline_width", 40)
+        self._update_creator_move_arrow_color_button()
+        if hasattr(self, 'combo_cma_prio_mode') and self.combo_cma_prio_mode:
+            idx_pm = self.combo_cma_prio_mode.findData("opacity")
+            if idx_pm >= 0:
+                self.combo_cma_prio_mode.blockSignals(True)
+                self.combo_cma_prio_mode.setCurrentIndex(idx_pm)
+                self.combo_cma_prio_mode.blockSignals(False)
+        if hasattr(self, 'slider_cma_prio_op_strength') and self.slider_cma_prio_op_strength:
+            self.slider_cma_prio_op_strength.blockSignals(True)
+            self.slider_cma_prio_op_strength.setValue(80)
+            self.slider_cma_prio_op_strength.blockSignals(False)
+        if hasattr(self, 'lbl_cma_prio_op_strength') and self.lbl_cma_prio_op_strength:
+            self.lbl_cma_prio_op_strength.setText("80%")
+        if hasattr(self, 'row_cma_prio_op_strength') and self.row_cma_prio_op_strength:
+            self.row_cma_prio_op_strength.setVisible(True)
+        if hasattr(self, 'slider_cma_prio_thk_strength') and self.slider_cma_prio_thk_strength:
+            self.slider_cma_prio_thk_strength.blockSignals(True)
+            self.slider_cma_prio_thk_strength.setValue(55)
+            self.slider_cma_prio_thk_strength.blockSignals(False)
+        if hasattr(self, 'lbl_cma_prio_thk_strength') and self.lbl_cma_prio_thk_strength:
+            self.lbl_cma_prio_thk_strength.setText("55%")
+        if hasattr(self, 'row_cma_prio_thk_strength') and self.row_cma_prio_thk_strength:
+            self.row_cma_prio_thk_strength.setVisible(False)
+        if hasattr(self, 'combo_cma_style') and self.combo_cma_style:
+            idx_st = self.combo_cma_style.findData("lichess")
+            if idx_st >= 0:
+                self.combo_cma_style.blockSignals(True)
+                self.combo_cma_style.setCurrentIndex(idx_st)
+                self.combo_cma_style.blockSignals(False)
+        if hasattr(self, 'slider_cma_thickness') and self.slider_cma_thickness:
+            self.slider_cma_thickness.blockSignals(True)
+            self.slider_cma_thickness.setValue(50)
+            self.slider_cma_thickness.blockSignals(False)
+        if hasattr(self, 'lbl_cma_thickness') and self.lbl_cma_thickness:
+            self.lbl_cma_thickness.setText("100%")
+        if hasattr(self, 'slider_cma_opacity') and self.slider_cma_opacity:
+            self.slider_cma_opacity.blockSignals(True)
+            self.slider_cma_opacity.setValue(87)
+            self.slider_cma_opacity.blockSignals(False)
+        if hasattr(self, 'lbl_cma_opacity') and self.lbl_cma_opacity:
+            self.lbl_cma_opacity.setText("87%")
+        if hasattr(self, 'chk_cma_outline') and self.chk_cma_outline:
+            self.chk_cma_outline.blockSignals(True)
+            self.chk_cma_outline.setChecked(True)
+            self.chk_cma_outline.blockSignals(False)
+        if hasattr(self, 'slider_cma_outline_width') and self.slider_cma_outline_width:
+            self.slider_cma_outline_width.blockSignals(True)
+            self.slider_cma_outline_width.setValue(40)
+            self.slider_cma_outline_width.setEnabled(True)
+            self.slider_cma_outline_width.blockSignals(False)
+        if hasattr(self, 'lbl_cma_outline_width') and self.lbl_cma_outline_width:
+            self.lbl_cma_outline_width.setText("40%")
+            self.lbl_cma_outline_width.setEnabled(True)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_prio_mode_changed(self, *args):
+        mode = self.combo_cma_prio_mode.currentData() if hasattr(self, 'combo_cma_prio_mode') else "opacity"
+        mode = mode or "opacity"
+        if hasattr(self, 'row_cma_prio_op_strength') and self.row_cma_prio_op_strength:
+            self.row_cma_prio_op_strength.setVisible(mode in ("opacity", "both"))
+        if hasattr(self, 'row_cma_prio_thk_strength') and self.row_cma_prio_thk_strength:
+            self.row_cma_prio_thk_strength.setVisible(mode in ("thickness", "both"))
+        self.set_setting("creator_move_arrow_prio_mode", mode)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_prio_opacity_strength_changed(self, value: int):
+        val = max(10, min(100, int(value)))
+        if hasattr(self, 'lbl_cma_prio_op_strength') and self.lbl_cma_prio_op_strength:
+            self.lbl_cma_prio_op_strength.setText(f"{val}%")
+        self.set_setting("creator_move_arrow_prio_opacity_strength", val)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_prio_thickness_strength_changed(self, value: int):
+        val = max(10, min(100, int(value)))
+        if hasattr(self, 'lbl_cma_prio_thk_strength') and self.lbl_cma_prio_thk_strength:
+            self.lbl_cma_prio_thk_strength.setText(f"{val}%")
+        self.set_setting("creator_move_arrow_prio_thickness_strength", val)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_style_changed(self, *args):
+        if hasattr(self, 'combo_cma_style'):
+            self.set_setting("creator_move_arrow_style", self.combo_cma_style.currentData() or "lichess")
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_thickness_changed(self, value: int):
+        val = max(0, min(100, int(value)))
+        if hasattr(self, 'lbl_cma_thickness') and self.lbl_cma_thickness:
+            self.lbl_cma_thickness.setText(f"{round(drawing_thickness_to_scale(val) * 100)}%")
+        self.set_setting("creator_move_arrow_thickness", val)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_opacity_changed(self, value: int):
+        val = max(10, min(100, int(value)))
+        if hasattr(self, 'lbl_cma_opacity') and self.lbl_cma_opacity:
+            self.lbl_cma_opacity.setText(f"{val}%")
+        self.set_setting("creator_move_arrow_opacity", val)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_outline_toggled(self, checked: bool):
+        is_on = bool(checked)
+        if hasattr(self, 'slider_cma_outline_width') and self.slider_cma_outline_width:
+            self.slider_cma_outline_width.setEnabled(is_on)
+        if hasattr(self, 'lbl_cma_outline_width') and self.lbl_cma_outline_width:
+            self.lbl_cma_outline_width.setEnabled(is_on)
+        self.set_setting("creator_move_arrow_outline", is_on)
+        self._apply_creator_move_arrow_settings()
+
+    def on_creator_move_arrow_outline_width_changed(self, value: int):
+        val = max(20, min(250, int(value)))
+        if hasattr(self, 'lbl_cma_outline_width') and self.lbl_cma_outline_width:
+            self.lbl_cma_outline_width.setText(f"{val}%")
+        self.set_setting("creator_move_arrow_outline_width", val)
+        self._apply_creator_move_arrow_settings()
 
     def _refresh_custom_drawing_color_buttons(self):
         if not hasattr(self, '_custom_drawing_color_buttons'):
