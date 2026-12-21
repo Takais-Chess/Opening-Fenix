@@ -45,12 +45,13 @@ Add a dedicated **Keybindings / Shortcuts** page in the Unified Settings Dialog 
 2. **Navigation & Training Shortcuts**: Customize keys for stepping through moves, flipping the board, showing solutions, starting/restarting lines, and toggling engine analysis.
 3. **Conflict Detection & Reset**: Warn on duplicate bindings and provide a 1-click reset to Opening Fenix / ChessBase defaults.
 
-### 🤖 33. Quota-Gated Automated QA Runner (`agy usage --json`)
+### 🤖 33. Quota-Gated Automated QA Runner (`agy usage --json`) — *Built, pending review & scheduling*
 **Concept:**
 Use unused weekly Antigravity token balance automatically during quiet weeks without wasting quota during active feature-development weeks:
-1. **Quota Check Script**: Scheduled script (e.g. Windows Task Scheduler, 0 tokens to check) running `agy usage --json` to inspect `remaining_fraction` and `reset_time` for Gemini and Claude/GPT weekly buckets.
-2. **Trigger Gate**: Only when a weekly reset is soon (e.g. ≤ 24h away) AND remaining quota is above a configurable threshold (e.g. ≥ 50%), kick off report-only `agy -p "..."` runs.
-3. **Prioritized QA Queue**: Run `perf-qa` benchmark & regression analysis, `visual-qa` screenshot audit (DE/EN & HiDPI), maintainability/dead-code audit, and test-gap analysis — saving markdown reports without auto-pushing to `main`.
+1. **Quota Check Script** *(Done)*: `scripts/quota_qa_runner.py` (0 tokens via `agy usage --json`) with `--dry-run`, per-window deduplication (`qa_reports/.runner_state.json`), and unit tests (`tests/test_quota_qa_runner.py`).
+2. **Trigger Gate** *(Done)*: Only runs when weekly reset is `<= 24h` away, weekly quota remaining is `>= 50%`, and the matching 5h bucket is `>= 25%` (configurable via CLI flags).
+3. **Prioritized QA Queue** *(Done)*: Report-only `agy -p "..."` jobs (`perf-qa`, `visual-qa`, `maintainability`, `test-gaps`) saving markdown reports to `qa_reports/` without editing source files or pushing to `main`.
+4. **Next / Follow-up**: Review prompts & thresholds deeper, test a manual `--force` run, and register the Windows Task Scheduler job (`py scripts/quota_qa_runner.py --print-task-command`) when ready.
 
 
 

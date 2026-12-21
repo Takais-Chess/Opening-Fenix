@@ -171,3 +171,4 @@ parse_test.py
 tests/inspect_*.py
 opening_fenix/gui/scratch/
 pytest_out*.txt
+qa_reports/
