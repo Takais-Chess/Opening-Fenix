@@ -467,10 +467,13 @@ class TranspositionsTabMixin:
         self.transpos_settings_popover.move(pos)
         self.transpos_settings_popover.show()
 
-    def _open_transpos_info_from_popover(self):
-        if hasattr(self, "transpos_settings_popover") and self.transpos_settings_popover:
-            self.transpos_settings_popover.hide()
-        self.show_transpositions_info_dialog()
+    def _find_transpos_separator_row(self) -> int:
+        """Returns the row index of the global transpositions separator row, or -1."""
+        for r in range(self.table_transpositions.rowCount()):
+            it = self.table_transpositions.item(r, 0)
+            if it and it.data(Qt.ItemDataRole.UserRole) == "__separator__":
+                return r
+        return -1
 
     def _update_transpos_1move_btn(self):
         """Show contextual 'Add 1-Move (N)' button only when 1-move transpositions are present."""
@@ -501,54 +504,6 @@ class TranspositionsTabMixin:
             btn.setVisible(False)
             if footer is not None:
                 footer.setVisible(False)
-
-    def _is_move_in_repertoire(self, fen: str, uci: str) -> bool:
-        """Checks if a move (uci) from fen is currently active in the repertoire."""
-        if not fen or not uci or not self.backend:
-            return False
-        clean_fen = " ".join(fen.strip().split()[:4])
-        from opening_fenix.core.utils import normalize_castling_uci, CASTLING_ALT
-        norm_uci = normalize_castling_uci(uci)
-        alt_uci = CASTLING_ALT.get(norm_uci, "")
-
-        # 1. Fast check via in-memory repo_adjacency
-        repo_adj = getattr(self.backend, "_repo_adjacency", None)
-        if repo_adj and clean_fen in repo_adj:
-            moves = repo_adj[clean_fen]
-            if norm_uci in moves or (alt_uci and alt_uci in moves) or uci in moves:
-                return True
-
-        # 2. Database check via session if available
-        if self.backend.session:
-            try:
-                from opening_fenix.core.db.models import Move, RepertoireMove
-                db_pos = self.backend._get_pos_by_fen(clean_fen)
-                if db_pos:
-                    check_ucis = [norm_uci, uci]
-                    if alt_uci:
-                        check_ucis.append(alt_uci)
-                    rep = (
-                        self.backend.session.query(RepertoireMove)
-                        .join(Move, RepertoireMove.move_id == Move.id)
-                        .filter(
-                            Move.from_position_id == db_pos.id,
-                            Move.uci.in_(check_ucis),
-                            RepertoireMove.is_active == True
-                        )
-                        .first()
-                    )
-                    if rep:
-                        return True
-            except Exception:
-                pass
-        return False
-
-    def _is_transposition_path_in_repertoire(self, item: dict) -> bool:
-        """Returns True if all moves along the transposition path are already in the repertoire."""
-        if not self.backend or not self.backend.session:
-            return False
-        from opening_fenix.core.services.hole_finder_service import is_transposition_path_in_repertoire
-        return is_transposition_path_in_repertoire(self.backend.session, item)
 
     def _save_cached_transpositions(self, items: list, merge: bool = False):
         """Saves unadded transposition items to repertoire metadata, pruning already-added moves."""
@@ -604,9 +559,6 @@ class TranspositionsTabMixin:
                 }}
                 {get_tooltip_style()}
             """)
-
-    def _update_recheck_unadded_btn_style(self, checked):
-        self._update_show_unadded_btn_style(checked)
 
     def _apply_quality_item_style(self, item: QTableWidgetItem, quality: str, label: str):
         """Applies high-contrast, readable foreground colors and weight to quality cells."""
@@ -666,9 +618,6 @@ class TranspositionsTabMixin:
                 self.lbl_global_transpos_status.setText("")
                 self.lbl_global_transpos_status.setStyleSheet("background: transparent; border: none;")
                 self.lbl_global_transpos_status.setVisible(False)
-
-    def _on_recheck_unadded_toggled(self, checked):
-        self._on_show_unadded_toggled(checked)
 
     def _on_chk_recheck_unadded_toggled(self, checked):
         btn = getattr(self, "btn_show_unadded", None) or getattr(self, "btn_recheck_unadded", None)
@@ -748,12 +697,7 @@ class TranspositionsTabMixin:
                 u1 = p_ucis[0] if p_ucis else None
                 found_row = -1
 
-                sep_row = -1
-                for r in range(self.table_transpositions.rowCount()):
-                    it_s = self.table_transpositions.item(r, 0)
-                    if it_s and it_s.data(Qt.ItemDataRole.UserRole) == "__separator__":
-                        sep_row = r
-                        break
+                sep_row = self._find_transpos_separator_row()
 
                 if from_global and sep_row != -1:
                     search_ranges = [range(sep_row + 1, self.table_transpositions.rowCount()), range(0, sep_row)]
@@ -800,12 +744,7 @@ class TranspositionsTabMixin:
                         self.table_transpositions.setRowCount(0)
 
                     # Insert before the global separator so it remains in the current position section
-                    sep_row = -1
-                    for r in range(self.table_transpositions.rowCount()):
-                        it_s = self.table_transpositions.item(r, 0)
-                        if it_s and it_s.data(Qt.ItemDataRole.UserRole) == "__separator__":
-                            sep_row = r
-                            break
+                    sep_row = self._find_transpos_separator_row()
                     insert_r = sep_row if sep_row != -1 else self.table_transpositions.rowCount()
                     self.table_transpositions.insertRow(insert_r)
 
@@ -1110,12 +1049,7 @@ class TranspositionsTabMixin:
             current_pos_count = len(outgoing_items) + len(bfs_items)
 
             # Check if global separator already exists in the table
-            sep_row = -1
-            for r in range(self.table_transpositions.rowCount()):
-                it = self.table_transpositions.item(r, 0)
-                if it and it.data(Qt.ItemDataRole.UserRole) == "__separator__":
-                    sep_row = r
-                    break
+            sep_row = self._find_transpos_separator_row()
 
             # Fast path: if not rebuild_global, and separator exists, and we have global_items:
             # We ONLY update rows 0 to sep_row - 1 without touching or recreating global rows!
@@ -1309,12 +1243,7 @@ class TranspositionsTabMixin:
                     self.table_transpositions.setRowCount(0)
 
             # Find separator row if it exists
-            sep_row = -1
-            for r in range(self.table_transpositions.rowCount()):
-                it = self.table_transpositions.item(r, 0)
-                if it and it.data(Qt.ItemDataRole.UserRole) == "__separator__":
-                    sep_row = r
-                    break
+            sep_row = self._find_transpos_separator_row()
 
             total_global_count = len(getattr(self, "_global_transpos_results", []))
             sep_text = tr_ui(
@@ -1578,44 +1507,6 @@ class TranspositionsTabMixin:
             tr_ui("creator.transpositions_summary_format", "✦ {count} Transposition(en): {possible} 🟡 Möglich, {errors} 🔴 mit Fehlern", count=len(classified_paths), possible=n_ok, errors=n_err)
         )
         self._populate_deep_table(classified_paths)
-
-
-
-    def _on_instant_ranking_ready(self, ranking: dict):
-        """Fill the Ranking column in the instant table after MultiPV finishes."""
-        for row in range(self.table_transpositions.rowCount()):
-            it0 = self.table_transpositions.item(row, 0)
-            if not it0:
-                continue
-            data = it0.data(Qt.ItemDataRole.UserRole)
-            if not data or not isinstance(data, dict) or data.get("type") != "direct":
-                continue
-            uci = data.get("move_uci")
-            info = ranking.get(uci)
-            if info is None:
-                continue
-
-            rank = info["rank"]
-            delta = info["delta"]
-            best_san = info["best_san"]
-
-            if rank == 1:
-                label = tr_ui("creator.transpositions_best_move", "⭐ Bester Zug")
-                color = "#2ecc71"
-            elif rank <= 3 and delta >= -0.2:
-                label = f"✓ #{rank} ({delta:+.2f})"
-                color = "#f1c40f"
-            elif delta < -0.3:
-                label = f"⚠ #{rank} ({delta:+.2f})"
-                color = "#e74c3c"
-            else:
-                label = f"#{rank} ({delta:+.2f})"
-                color = "rgba(255,255,255,0.6)"
-
-            rank_item = QTableWidgetItem(label)
-            rank_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            rank_item.setForeground(QColor(color))
-            self.table_transpositions.setItem(row, 3, rank_item)
 
     # ── Click & Double-click handlers ────────────────────────────────────────────
 
@@ -2062,12 +1953,7 @@ class TranspositionsTabMixin:
                 self.table_global_transpositions.removeRow(r)
 
             # Update separator text or remove if no more global items
-            sep_row = -1
-            for r in range(self.table_transpositions.rowCount()):
-                it = self.table_transpositions.item(r, 0)
-                if it and it.data(Qt.ItemDataRole.UserRole) == "__separator__":
-                    sep_row = r
-                    break
+            sep_row = self._find_transpos_separator_row()
             if sep_row != -1:
                 g_count = len(getattr(self, "_global_transpos_results", []))
                 if g_count == 0:
@@ -2475,120 +2361,6 @@ class TranspositionsTabMixin:
 
         return container
 
-    def _update_bottom_level_buttons(self):
-        """Updates the bottom bar level buttons based on the currently selected transposition row."""
-        if not hasattr(self, "h_bottom_levels_layout") or not hasattr(self, "lbl_transpos_add"):
-            return
-
-        # Clear existing buttons in layout
-        while self.h_bottom_levels_layout.count() > 0:
-            item = self.h_bottom_levels_layout.takeAt(0)
-            w = item.widget()
-            if w:
-                w.deleteLater()
-
-        selected_rows = self.table_transpositions.selectionModel().selectedRows() if self.table_transpositions.selectionModel() else []
-        if not selected_rows:
-            self.lbl_transpos_add.setVisible(False)
-            return
-
-        sel_row = selected_rows[0].row()
-        it0 = self.table_transpositions.item(sel_row, 0)
-        if not it0:
-            self.lbl_transpos_add.setVisible(False)
-            return
-
-        data = it0.data(Qt.ItemDataRole.UserRole)
-        if not data or not isinstance(data, dict) or data.get("type") not in ("direct", "bfs"):
-            self.lbl_transpos_add.setVisible(False)
-            return
-
-        origin_fen = data.get("search_fen") or (self.board_widget.board.fen() if hasattr(self, "board_widget") and self.board_widget else None)
-        min_reach_level = self.backend.get_position_min_reachable_level(origin_fen) if (self.backend and origin_fen) else 1
-
-        levels = self.backend.get_repertoire_levels() if self.backend else []
-        if not levels:
-            levels = [{"name": "Level 1", "order": 1}]
-
-        available_levels = [lvl for lvl in levels if lvl.get("order", 1) >= min_reach_level]
-        if not available_levels:
-            available_levels = levels
-
-        self.lbl_transpos_add.setVisible(True)
-        suggested_order, suggested_reason = self.suggest_transposition_level(data, min_reach_level=min_reach_level)
-
-        for lvl in sorted(available_levels, key=lambda x: x.get("order", 1)):
-            order = lvl.get("order", 1)
-            name = lvl.get("name", f"Level {order}")
-            btn = QPushButton()
-            btn.setFixedHeight(scale(28))
-            btn.setCursor(Qt.CursorShape.PointingHandCursor)
-
-            if order == suggested_order:
-                btn.setText(f"⭐ + L{order}")
-                btn.setToolTip(
-                    tr_ui(
-                        "creator.transpositions_tooltip_suggested",
-                        "Empfohlen: Level {order} ({name}) — {reason}",
-                        order=order,
-                        name=name,
-                        reason=suggested_reason,
-                    )
-                )
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f39c12, stop:1 #e67e22);
-                        color: #111111;
-                        font-weight: bold;
-                        font-size: {scale(12)}px;
-                        border-radius: {scale(14)}px;
-                        padding: 0 {scale(10)}px;
-                        border: 1px solid #f1c40f;
-                    }}
-                    QPushButton:hover {{
-                        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #f1c40f, stop:1 #f39c12);
-                    }}
-                    QPushButton:pressed {{
-                        background: #d35400;
-                    }}
-                    """
-                )
-            else:
-                btn.setText(f"+ L{order}")
-                btn.setToolTip(
-                    tr_ui(
-                        "creator.transpositions_tooltip_level",
-                        "Diesen Zug zu Level {order} ({name}) hinzufügen",
-                        order=order,
-                        name=name,
-                    )
-                )
-                btn.setStyleSheet(
-                    f"""
-                    QPushButton {{
-                        background-color: rgba(0, 0, 0, 0.07);
-                        color: {COLORS['brown_text']};
-                        font-weight: bold;
-                        font-size: {scale(12)}px;
-                        border-radius: {scale(14)}px;
-                        padding: 0 {scale(10)}px;
-                        border: 1px solid rgba(0, 0, 0, 0.18);
-                    }}
-                    QPushButton:hover {{
-                        background-color: rgba(0, 0, 0, 0.14);
-                        color: #000000;
-                        border-color: rgba(0, 0, 0, 0.35);
-                    }}
-                    QPushButton:pressed {{
-                        background-color: rgba(0, 0, 0, 0.22);
-                    }}
-                    """
-                )
-
-            btn.clicked.connect(lambda checked, d=data, o=order: self.add_transposition_to_level(d, o))
-            self.h_bottom_levels_layout.addWidget(btn)
-
     def on_transposition_context_menu(self, pos):
         """Shows a context menu when right-clicking on a transposition row."""
         item = self.table_transpositions.itemAt(pos)
@@ -2637,10 +2409,6 @@ class TranspositionsTabMixin:
             act.triggered.connect(lambda checked, d=data, o=order: self.add_transposition_to_level(d, o))
 
         menu.exec(self.table_transpositions.viewport().mapToGlobal(pos))
-
-    def _adjust_global_transpos_columns(self):
-        """Compatibility wrapper: forwards to _adjust_transposition_table_columns."""
-        self._adjust_transposition_table_columns()
 
     def _on_transpos_depth_changed(self, text):
         if text and text.isdigit():

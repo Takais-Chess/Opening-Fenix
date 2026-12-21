@@ -68,8 +68,16 @@ PORTABLE_CONFIG_KEYS = (
     "solution_arrow_color",
     "solution_arrow_opacity",
     "solution_arrow_outline",
+    "solution_arrow_outline_width",
     "solution_arrow_thickness",
     "solution_arrow_style",
+    "creator_move_arrow_color",
+    "creator_move_arrow_opacity",
+    "creator_move_arrow_thickness",
+    "creator_move_arrow_style",
+    "creator_move_arrow_outline",
+    "creator_move_arrow_outline_width",
+    "creator_move_arrow_prio_mode",
     "drawing_palette",
     "drawing_custom_colors",
     "drawing_highlight_style",
@@ -219,6 +227,32 @@ def _safe_replace(src_path: str, dst_path: str, retries: int = 5, delay: float =
         raise last_err
 
 
+def _remove_sqlite_sidecars(db_path: str) -> None:
+    """Best-effort removal of SQLite WAL/SHM/journal sidecar files for db_path."""
+    for sidecar in (db_path + "-wal", db_path + "-shm", db_path + "-journal"):
+        if os.path.exists(sidecar):
+            try:
+                os.remove(sidecar)
+            except Exception:
+                pass
+
+
+def _atomic_copy_file(src_path: str, dst_path: str) -> bool:
+    """Copies src_path over dst_path via temp file + _safe_replace. Returns False if dst is locked."""
+    tmp_dst = _unique_tmp_path(dst_path)
+    shutil.copy2(src_path, tmp_dst)
+    try:
+        _safe_replace(tmp_dst, dst_path)
+        return True
+    except PermissionError:
+        try:
+            if os.path.exists(tmp_dst):
+                os.remove(tmp_dst)
+        except Exception:
+            pass
+        return False
+
+
 def _safe_extract_zip(zip_path: str, dst_dir: str) -> Tuple[bool, str]:
     """
     Validates zip integrity (CRC check via testzip) and guards against Zip Slip
@@ -353,12 +387,7 @@ def create_verified_db_snapshot(src_db_path: str, dst_db_path: str) -> bool:
         finally:
             norm_conn.close()
 
-        for sidecar in (dst_db_path + "-wal", dst_db_path + "-shm", dst_db_path + "-journal"):
-            if os.path.exists(sidecar):
-                try:
-                    os.remove(sidecar)
-                except Exception:
-                    pass
+        _remove_sqlite_sidecars(dst_db_path)
 
         return verify_sqlite_db(dst_db_path)
     except Exception as e:
@@ -1494,12 +1523,7 @@ class CloudSyncService:
                 except Exception:
                     pass
 
-                for sidecar in (local_db_path + "-wal", local_db_path + "-shm", local_db_path + "-journal"):
-                    if os.path.exists(sidecar):
-                        try:
-                            os.remove(sidecar)
-                        except Exception:
-                            pass
+                _remove_sqlite_sidecars(local_db_path)
 
                 for root, _, files in os.walk(db_stage_dir):
                     rel_root = os.path.relpath(root, db_stage_dir)
@@ -1508,16 +1532,7 @@ class CloudSyncService:
                     for fname in files:
                         src_f = os.path.join(root, fname)
                         dst_f = os.path.join(target_root, fname)
-                        tmp_dst = _unique_tmp_path(dst_f)
-                        shutil.copy2(src_f, tmp_dst)
-                        try:
-                            _safe_replace(tmp_dst, dst_f)
-                        except PermissionError:
-                            try:
-                                if os.path.exists(tmp_dst):
-                                    os.remove(tmp_dst)
-                            except Exception:
-                                pass
+                        if not _atomic_copy_file(src_f, dst_f):
                             logger.warning(f"CloudSync: File locked while updating '{dst_f}'.")
                             return False, "file_locked"
 
@@ -1533,16 +1548,7 @@ class CloudSyncService:
                         rel_p = os.path.relpath(src_f, assets_stage_dir).replace("\\", "/")
                         snapshot_rel_assets.add(os.path.normcase(rel_p))
                         dst_f = os.path.join(target_root, fname)
-                        tmp_dst = _unique_tmp_path(dst_f)
-                        shutil.copy2(src_f, tmp_dst)
-                        try:
-                            _safe_replace(tmp_dst, dst_f)
-                        except PermissionError:
-                            try:
-                                if os.path.exists(tmp_dst):
-                                    os.remove(tmp_dst)
-                            except Exception:
-                                pass
+                        if not _atomic_copy_file(src_f, dst_f):
                             logger.warning(f"CloudSync: File locked while updating asset '{dst_f}'.")
                             return False, "file_locked"
 
@@ -1737,27 +1743,13 @@ class CloudSyncService:
                 pass
 
             os.makedirs(local_profiles_dir, exist_ok=True)
-            for sidecar in (local_db_path + "-wal", local_db_path + "-shm", local_db_path + "-journal"):
-                if os.path.exists(sidecar):
-                    try:
-                        os.remove(sidecar)
-                    except Exception:
-                        pass
+            _remove_sqlite_sidecars(local_db_path)
 
             for fname in os.listdir(tmp_dir):
                 src_f = os.path.join(tmp_dir, fname)
                 if os.path.isfile(src_f):
                     dst_f = os.path.join(local_profiles_dir, fname)
-                    tmp_dst = _unique_tmp_path(dst_f)
-                    shutil.copy2(src_f, tmp_dst)
-                    try:
-                        _safe_replace(tmp_dst, dst_f)
-                    except PermissionError:
-                        try:
-                            if os.path.exists(tmp_dst):
-                                os.remove(tmp_dst)
-                        except Exception:
-                            pass
+                    if not _atomic_copy_file(src_f, dst_f):
                         return False, "file_locked", False
 
             return True, "", was_merged
