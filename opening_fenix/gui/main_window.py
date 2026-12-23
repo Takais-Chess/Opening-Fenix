@@ -178,6 +178,8 @@ class MainWindow(QMainWindow):
         
         self.repertoire_manager = RepertoireManager(profile_name=profile_name)
         self.training_manager = TrainingManager(profile_name=profile_name, repertoire_manager=self.repertoire_manager)
+        # Count app launches for real profiles (used for delayed non-intrusive Online Games prompt)
+        self.training_manager.increment_profile_session_count()
         
         # Load profile-specific or global language setting before initializing UI & window title
         from opening_fenix.core.translation import translator
@@ -222,6 +224,16 @@ class MainWindow(QMainWindow):
         self.button_state = 'start' 
         self.active_variation_filter = None 
         self.active_variation_entry_fen = None # Cache for start_animation efficiency
+        self._game_quiz_queue = []
+        self._game_quiz_index = 0
+        self._game_quiz_active = False
+        self._game_quiz_had_mistake = False
+        self._pre_quiz_training_mode = 'due'
+        self._game_quiz_auto_timer = QTimer(self)
+        self._game_quiz_auto_timer.setSingleShot(True)
+        self._game_quiz_auto_timer.timeout.connect(self._advance_game_deviation_quiz)
+        self._game_sync_worker = None
+        self._last_bg_game_sync_ts = 0.0
         
         self.creator_window = None
         self.sounds = {}
@@ -256,9 +268,12 @@ class MainWindow(QMainWindow):
             self.change_repertoire(None, refresh_buttons=False)
         
         self.set_button_state('start')
+        self.refresh_online_games_ui()
 
         # Trigger background update check 2 seconds after startup
         QTimer.singleShot(2000, self.check_for_updates)
+        # Trigger silent background online game sync (if enabled) 3.5 seconds after startup
+        QTimer.singleShot(3500, self._maybe_run_bg_game_sync)
 
     def check_for_updates(self):
         import os
@@ -496,6 +511,7 @@ class MainWindow(QMainWindow):
             # the Course Intro check which was suppressed during the tour.
             # Calling change_repertoire with refresh_buttons=False is fast.
             self.change_repertoire(active_repo, refresh_buttons=False)
+        self.refresh_online_games_ui()
 
     def init_ui(self):
         central_widget = QWidget()
@@ -604,9 +620,18 @@ class MainWindow(QMainWindow):
         self.cloud_sync_pill = CloudSyncStatusPill(self, compact_height=40, icon_only=True)
         self.cloud_sync_pill.open_settings_requested.connect(self.open_storage_settings)
 
+        self.btn_online_games = QPushButton("♟️")
+        self.btn_online_games.setObjectName("OnlineGamesPillBtn")
+        self.btn_online_games.setFixedHeight(scale(36))
+        self.btn_online_games.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_online_games.setToolTip(tr_ui("online_games.pill_tooltip", "Online-Partien & Abweichungen öffnen"))
+        self.btn_online_games.clicked.connect(self.open_game_review_dialog)
+        self.btn_online_games.setVisible(False)
+
         top_right_layout.addWidget(self.btn_filter)
         top_right_layout.addWidget(self.lbl_elo)
         top_right_layout.addWidget(self.btn_switch_profile)
+        top_right_layout.addWidget(self.btn_online_games)
         top_right_layout.addWidget(self.cloud_sync_pill)
         top_right_layout.addWidget(self.btn_settings)
         top_layout.addWidget(top_right_container)
@@ -671,6 +696,8 @@ class MainWindow(QMainWindow):
         side_layout = QVBoxLayout(self.side_panel)
         side_layout.setContentsMargins(20, 20, 20, 20)
         side_layout.setSpacing(15)
+
+        self._init_online_games_banners(side_layout)
 
         side_layout.addWidget(QLabel(tr_ui("main_window.notation_label", "NOTATION")), 0, Qt.AlignmentFlag.AlignLeft)
         self.txt_notation = ZoomableTextBrowser()
@@ -837,7 +864,15 @@ class MainWindow(QMainWindow):
         self.btn_scroll_right.setVisible(sb.value() < sb.maximum())
 
     def on_repertoire_button_clicked(self, button):
-        self.change_repertoire(button.property("repo_name"), refresh_buttons=False)
+        target_repo = button.property("repo_name")
+        if getattr(self, "_game_quiz_active", False) and target_repo != self.repertoire_manager.active_repertoire_name:
+            if not self._confirm_exit_quiz_for_normal_trainer():
+                # Restore checked state to the quiz's current repertoire button
+                for b in self.repo_button_group.buttons():
+                    b.setChecked(b.property("repo_name") == self.repertoire_manager.active_repertoire_name)
+                return
+            self.exit_game_deviation_quiz()
+        self.change_repertoire(target_repo, refresh_buttons=False)
 
     def change_repertoire(self, repo_name, reset_filter=True, refresh_buttons=True, clear_persistent_stats=False):
         if getattr(self, "_filter_popover", None) is not None and self._filter_popover.isVisible():
@@ -984,6 +1019,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(100, self.on_smart_click)
 
     def show_filter_menu(self):
+        if getattr(self, "_game_quiz_active", False):
+            if not self._confirm_exit_quiz_for_normal_trainer():
+                return
+            self.exit_game_deviation_quiz()
         if is_free_training_profile(self.profile_name):
             self.open_free_training_setup()
             return
@@ -1191,8 +1230,12 @@ class MainWindow(QMainWindow):
 
     def _cancel_auto_continue(self):
         """Cancels any pending delayed auto-continue transition."""
-        if getattr(self, '_auto_continue_timer', None) and self._auto_continue_timer.isActive():
-            self._auto_continue_timer.stop()
+        timer = self.__dict__.get('_auto_continue_timer')
+        if timer is not None and timer.isActive():
+            timer.stop()
+        quiz_timer = self.__dict__.get('_game_quiz_auto_timer')
+        if quiz_timer is not None and quiz_timer.isActive():
+            quiz_timer.stop()
         self._pending_auto_continue = None
 
     def _on_auto_continue_timeout(self):
@@ -1838,8 +1881,9 @@ class MainWindow(QMainWindow):
     def _sync_board_click_to_start(self):
         if hasattr(self, "board_widget") and self.board_widget and hasattr(self, "btn_smart"):
             tour_active = bool(getattr(self, "tour", None) and self.tour.isVisible())
+            state = getattr(self, "button_state", None)
             can_start = (
-                getattr(self, "button_state", None) == "start"
+                (state == "start" or (getattr(self, "_game_quiz_active", False) and state == "correct"))
                 and self.btn_smart.isEnabled()
                 and not tour_active
             )
@@ -1847,8 +1891,9 @@ class MainWindow(QMainWindow):
 
     def on_board_click_start(self):
         tour_active = bool(getattr(self, "tour", None) and self.tour.isVisible())
+        state = getattr(self, "button_state", None)
         if (
-            getattr(self, "button_state", None) == "start"
+            (state == "start" or (getattr(self, "_game_quiz_active", False) and state == "correct"))
             and hasattr(self, "btn_smart")
             and self.btn_smart.isEnabled()
             and not self.board_widget.is_animating
@@ -1858,6 +1903,10 @@ class MainWindow(QMainWindow):
 
     def on_smart_click(self):
         self._cancel_auto_continue()
+        self._cancel_auto_continue()
+        if getattr(self, "_game_quiz_active", False) and self.button_state == 'correct':
+            self._advance_game_deviation_quiz()
+            return
         if self.button_state == 'start':
             self.load_next_challenge()
         elif self.button_state == 'show_solution_prompt':
@@ -1901,6 +1950,9 @@ class MainWindow(QMainWindow):
 
     def check_user_move(self, move):
         if self.button_state not in ['waiting_for_move', 'show_solution_prompt'] or not self.current_move_obj: return
+        if getattr(self, "_game_quiz_active", False):
+            self._handle_game_quiz_move(move)
+            return
         self._challenge_preload_gen += 1
         if move.uci() == self.current_move_obj.uci:
             self._alt_feedback_gen = getattr(self, '_alt_feedback_gen', 0) + 1
@@ -2197,11 +2249,11 @@ class MainWindow(QMainWindow):
         self._prewarm_thread = t
         t.start()
 
-    def open_settings(self):
+    def open_settings(self, initial_page=None):
         from PyQt6 import sip
         if not hasattr(self, 'settings_dialog') or not self.settings_dialog or sip.isdeleted(self.settings_dialog):
             from opening_fenix.gui.dialogs.settings_dialog import SettingsDialog
-            self.settings_dialog = SettingsDialog(self)
+            self.settings_dialog = SettingsDialog(self, initial_page=initial_page)
             self.settings_dialog.finished.connect(self._on_settings_closed)
         else:
             if hasattr(self.settings_dialog, 'on_reopen'):
@@ -2213,6 +2265,554 @@ class MainWindow(QMainWindow):
         if hasattr(self, 'settings_dialog') and self.settings_dialog and hasattr(self.settings_dialog, 'navigate_to_storage'):
             self.settings_dialog.navigate_to_storage()
 
+    def open_online_games_settings(self):
+        import datetime
+        if self.training_manager and not is_free_training_profile(self.profile_name):
+            self.training_manager.set_setting("game_sync_enabled", True)
+            self.training_manager.set_setting("game_sync_prompt_state", "configured")
+            if not str(self.training_manager.get_setting("game_sync_since_date") or "").strip():
+                six_months_ago = (datetime.date.today() - datetime.timedelta(days=183)).isoformat()
+                self.training_manager.set_setting("game_sync_since_date", six_months_ago)
+            self.refresh_online_games_ui()
+        already_created = hasattr(self, 'settings_dialog') and self.settings_dialog and not sip.isdeleted(self.settings_dialog)
+        self.open_settings(initial_page="online_games")
+        if already_created and hasattr(self.settings_dialog, 'navigate_to_online_games'):
+            self.settings_dialog.navigate_to_online_games()
+        elif hasattr(self.settings_dialog, 'refresh_online_games_page'):
+            self.settings_dialog.refresh_online_games_page()
+
+    def _init_online_games_banners(self, side_layout):
+        # 1. Non-intrusive Session 3+ discovery strip
+        self.online_games_discovery_banner = QFrame()
+        self.online_games_discovery_banner.setObjectName("OnlineGamesDiscoveryBanner")
+        self.online_games_discovery_banner.setStyleSheet(f"""
+            QFrame#OnlineGamesDiscoveryBanner {{
+                background-color: rgba(255, 250, 240, 235);
+                border: 1px solid rgba(211, 84, 0, 0.35);
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        d_lay = QVBoxLayout(self.online_games_discovery_banner)
+        d_lay.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        d_lay.setSpacing(scale(6))
+
+        lbl_d_title = QLabel(tr_ui("online_games.prompt_title", "♟️ Fehler aus echten Partien üben?"))
+        lbl_d_title.setStyleSheet(f"font-weight: 700; font-size: {scale(13)}px; color: {COLORS['brown_text']}; background: transparent; border: none;")
+        lbl_d_sub = QLabel(tr_ui(
+            "online_games.prompt_body",
+            "Verknüpfe optional Lichess oder Chess.com, um eigene Eröffnungsabweichungen gezielt nachzuspielen.",
+        ))
+        lbl_d_sub.setWordWrap(True)
+        lbl_d_sub.setStyleSheet(f"font-size: {scale(11)}px; color: #5d4037; background: transparent; border: none;")
+        d_lay.addWidget(lbl_d_title)
+        d_lay.addWidget(lbl_d_sub)
+
+        d_btns = QHBoxLayout()
+        d_btns.setSpacing(scale(6))
+        btn_setup = QPushButton(tr_ui("online_games.prompt_btn_setup", "Einrichten"))
+        btn_setup.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_setup.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {COLORS['burnt_orange']};
+                color: #ffffff;
+                border: none;
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{ background-color: #b84700; }}
+        """)
+        btn_setup.clicked.connect(self.open_online_games_settings)
+
+        btn_later = QPushButton(tr_ui("online_games.prompt_btn_later", "Beim nächsten Mal"))
+        btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_later.setStyleSheet(f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.88);
+                color: {COLORS['brown_text']};
+                border: 1px solid rgba(62, 39, 35, 0.25);
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ background-color: #ffffff; }}
+        """)
+        btn_later.clicked.connect(self._snooze_game_sync_prompt)
+
+        btn_never = QPushButton(tr_ui("online_games.prompt_btn_never", "Nie wieder fragen"))
+        btn_never.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_never.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                color: #795548;
+                border: none;
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(8)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{ color: #3e2723; text-decoration: underline; }}
+        """)
+        btn_never.clicked.connect(self._dismiss_game_sync_prompt)
+
+        btn_dismiss = QPushButton("✕")
+        btn_dismiss.setFixedSize(scale(24), scale(24))
+        btn_dismiss.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_dismiss.setToolTip(tr_ui("online_games.prompt_btn_dismiss", "Schließen"))
+        btn_dismiss.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: #795548;
+                font-weight: bold;
+                font-size: {scale(12)}px;
+            }}
+            QPushButton:hover {{ color: #3e2723; }}
+        """)
+        btn_dismiss.clicked.connect(self._dismiss_game_sync_prompt)
+
+        d_btns.addWidget(btn_setup)
+        d_btns.addWidget(btn_later)
+        d_btns.addWidget(btn_never)
+        d_btns.addStretch()
+        d_btns.addWidget(btn_dismiss)
+        d_lay.addLayout(d_btns)
+        self.online_games_discovery_banner.setVisible(False)
+        side_layout.addWidget(self.online_games_discovery_banner)
+
+        # 2. Active Game Deviation Quiz Banner (warm Opening Fenix theme)
+        self.game_quiz_banner = QFrame()
+        self.game_quiz_banner.setObjectName("GameQuizBanner")
+        self.game_quiz_banner.setStyleSheet(f"""
+            QFrame#GameQuizBanner {{
+                background-color: #fff8ee;
+                border: 1px solid rgba(211, 84, 0, 0.35);
+                border-left: {scale(4)}px solid {COLORS['burnt_orange']};
+                border-radius: {scale(10)}px;
+            }}
+        """)
+        q_lay = QVBoxLayout(self.game_quiz_banner)
+        q_lay.setContentsMargins(scale(14), scale(10), scale(14), scale(10))
+        q_lay.setSpacing(scale(6))
+
+        q_header = QHBoxLayout()
+        q_header.setSpacing(scale(8))
+        self.lbl_game_quiz_title = QLabel("")
+        self.lbl_game_quiz_title.setStyleSheet(f"font-weight: 800; font-size: {scale(13)}px; color: {COLORS['brown_text']}; background: transparent; border: none;")
+        q_header.addWidget(self.lbl_game_quiz_title, 1)
+
+        quiz_subtle_btn = f"""
+            QPushButton {{
+                background-color: rgba(255, 255, 255, 0.85);
+                color: {COLORS['brown_text']};
+                border: 1px solid rgba(62, 39, 35, 0.22);
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #ffffff;
+                border-color: rgba(211, 84, 0, 0.45);
+            }}
+        """
+        quiz_accept_btn = f"""
+            QPushButton {{
+                background-color: #ecfdf5;
+                color: #065f46;
+                border: 1px solid #6ee7b7;
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(10)}px;
+                font-size: {scale(11)}px;
+                font-weight: 700;
+            }}
+            QPushButton:hover {{
+                background-color: #d1fae5;
+                border-color: #10b981;
+            }}
+        """
+
+        self.btn_quiz_exit = QPushButton("✕")
+        self.btn_quiz_exit.setFixedSize(scale(26), scale(24))
+        self.btn_quiz_exit.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quiz_exit.setToolTip(tr_ui("online_games.quiz_exit", "Beenden"))
+        self.btn_quiz_exit.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                border-radius: {scale(5)}px;
+                color: #795548;
+                font-weight: bold;
+                font-size: {scale(12)}px;
+            }}
+            QPushButton:hover {{ background-color: rgba(62, 39, 35, 0.1); color: #3e2723; }}
+        """)
+        self.btn_quiz_exit.clicked.connect(self.exit_game_deviation_quiz)
+        q_header.addWidget(self.btn_quiz_exit)
+        q_lay.addLayout(q_header)
+
+        self.lbl_game_quiz_context = QLabel("")
+        self.lbl_game_quiz_context.setWordWrap(True)
+        self.lbl_game_quiz_context.setStyleSheet(f"font-size: {scale(12)}px; color: #5d4037; background: transparent; border: none;")
+        q_lay.addWidget(self.lbl_game_quiz_context)
+
+        q_btns = QHBoxLayout()
+        q_btns.setSpacing(scale(6))
+        self.btn_quiz_accept = QPushButton(tr_ui("online_games.btn_accept_move_short", "✓ Zug akzeptieren"))
+        self.btn_quiz_accept.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quiz_accept.setToolTip(tr_ui(
+            "online_games.btn_accept_move_tooltip",
+            "Akzeptiert deinen online gespielten Zug, damit er künftig nicht erneut markiert wird.",
+        ))
+        self.btn_quiz_accept.setStyleSheet(quiz_accept_btn)
+        self.btn_quiz_accept.clicked.connect(self._accept_current_game_deviation)
+
+        self.btn_quiz_skip = QPushButton(tr_ui("online_games.quiz_skip", "Überspringen"))
+        self.btn_quiz_skip.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quiz_skip.setStyleSheet(quiz_subtle_btn)
+        self.btn_quiz_skip.clicked.connect(self._skip_game_deviation_quiz)
+
+        self.btn_quiz_open_game = QPushButton(tr_ui("online_games.btn_open_game", "🌐 Partie öffnen"))
+        self.btn_quiz_open_game.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_quiz_open_game.setStyleSheet(quiz_subtle_btn)
+        self.btn_quiz_open_game.clicked.connect(self._open_current_quiz_game_url)
+
+        q_btns.addWidget(self.btn_quiz_accept)
+        q_btns.addWidget(self.btn_quiz_skip)
+        q_btns.addWidget(self.btn_quiz_open_game)
+        q_btns.addStretch()
+        q_lay.addLayout(q_btns)
+        self.game_quiz_banner.setVisible(False)
+        side_layout.addWidget(self.game_quiz_banner)
+
+    def refresh_online_games_ui(self):
+        if not hasattr(self, "training_manager") or self.training_manager is None:
+            return
+        is_free = is_free_training_profile(self.profile_name)
+        enabled = bool(self.training_manager.get_setting("game_sync_enabled")) and not is_free
+        tour_visible = bool(getattr(self, "tour", None) and self.tour.isVisible())
+
+        # Discovery banner (Session 3+, only when disabled and not dismissed/touring/quizzing)
+        if hasattr(self, "online_games_discovery_banner") and self.online_games_discovery_banner is not None:
+            show_prompt = (
+                self.training_manager.should_show_game_sync_prompt()
+                and not tour_visible
+                and not getattr(self, "_game_quiz_active", False)
+            )
+            self.online_games_discovery_banner.setVisible(show_prompt)
+
+        # Quiet top-bar pill (visible strictly when enabled and not Free Training)
+        if hasattr(self, "btn_online_games") and self.btn_online_games is not None:
+            self.btn_online_games.setVisible(enabled)
+            if enabled:
+                from opening_fenix.core.services.game_deviation_service import count_pending_user_deviations
+                pending = count_pending_user_deviations(self.training_manager.user_session)
+                if pending > 0:
+                    self.btn_online_games.setText(f"♟️ {pending}")
+                    self.btn_online_games.setToolTip(tr_ui(
+                        "online_games.pill_tooltip_pending",
+                        "{count} offene Abweichungen aus deinen Online-Partien",
+                        count=pending,
+                    ))
+                    self.btn_online_games.setStyleSheet(f"""
+                        QPushButton#OnlineGamesPillBtn {{
+                            background-color: #fef3c7;
+                            color: #92400e;
+                            border: 1px solid #f59e0b;
+                            border-radius: {scale(16)}px;
+                            padding: 0 {scale(10)}px;
+                            font-size: {scale(13)}px;
+                            font-weight: 700;
+                        }}
+                        QPushButton#OnlineGamesPillBtn:hover {{ background-color: #fde68a; }}
+                    """)
+                else:
+                    self.btn_online_games.setText("♟️")
+                    self.btn_online_games.setToolTip(tr_ui("online_games.pill_tooltip", "Online-Partien & Abweichungen öffnen"))
+                    self.btn_online_games.setStyleSheet(f"""
+                        QPushButton#OnlineGamesPillBtn {{
+                            background-color: transparent;
+                            color: {COLORS['brown_text']};
+                            border: none;
+                            border-radius: {scale(16)}px;
+                            padding: 0 {scale(8)}px;
+                            font-size: {scale(15)}px;
+                            font-weight: 600;
+                        }}
+                        QPushButton#OnlineGamesPillBtn:hover {{ background-color: rgba(255, 255, 255, 0.7); }}
+                    """)
+
+    def _snooze_game_sync_prompt(self):
+        cur = int(self.training_manager.get_setting("profile_session_count") or 0)
+        self.training_manager.set_setting("game_sync_prompt_state", "snoozed")
+        self.training_manager.set_setting("game_sync_prompt_after_session", cur + 1)
+        self.refresh_online_games_ui()
+
+    def _dismiss_game_sync_prompt(self):
+        self.training_manager.set_setting("game_sync_prompt_state", "dismissed")
+        self.refresh_online_games_ui()
+
+    def open_game_review_dialog(self):
+        from opening_fenix.gui.dialogs.game_review_dialog import GameReviewDialog
+        dlg = GameReviewDialog(self, training_manager=self.training_manager, profile_name=self.profile_name)
+        dlg.start_quiz_requested.connect(self.start_game_deviation_quiz)
+        dlg.open_settings_requested.connect(self.open_online_games_settings)
+        dlg.exec()
+        self.refresh_online_games_ui()
+
+    def _maybe_run_bg_game_sync(self):
+        import time
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if sip.isdeleted(self):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if is_free_training_profile(self.profile_name):
+            return
+        if not self.training_manager or not bool(self.training_manager.get_setting("game_sync_enabled")):
+            return
+        if getattr(self, "_game_sync_worker", None) and self._game_sync_worker.isRunning():
+            return
+        now = time.monotonic()
+        if (now - getattr(self, "_last_bg_game_sync_ts", 0.0)) < 900.0 and self._last_bg_game_sync_ts > 0:
+            return
+
+        from opening_fenix.core.threads import GameSyncThread
+        settings = dict(self.training_manager.settings)
+        has_any_user = bool(settings.get("game_sync_lichess_usernames") or settings.get("game_sync_chesscom_usernames"))
+        cfg = get_config_dict()
+        if not has_any_user and not (settings.get("game_sync_lichess_use_token", True) and cfg.get("lichess_token")):
+            return
+
+        self._last_bg_game_sync_ts = now
+        force_rescan = bool(settings.get("game_sync_rescan_needed", False))
+        self._game_sync_worker = GameSyncThread(
+            profile_name=self.profile_name,
+            settings=settings,
+            config=cfg,
+            force_rescan_since=force_rescan,
+            parent=self,
+        )
+        if hasattr(self, "btn_online_games") and self.btn_online_games and self.btn_online_games.isVisible():
+            self.btn_online_games.setText("♟️ ⏳")
+            self.btn_online_games.setToolTip(tr_ui("online_games.syncing", "⏳ Synchronisiere Partien..."))
+
+        def _on_done(_summary: dict):
+            if sip.isdeleted(self):
+                return
+            if force_rescan and self.training_manager:
+                self.training_manager.set_setting("game_sync_rescan_needed", False)
+            self.refresh_online_games_ui()
+
+        def _on_fail(_msg: str):
+            if not sip.isdeleted(self):
+                self.refresh_online_games_ui()
+
+        self._game_sync_worker.finished_signal.connect(_on_done)
+        self._game_sync_worker.failed_signal.connect(_on_fail)
+        self._game_sync_worker.start()
+
+    def _find_repertoire_move_by_fen_uci(self, fen4: str, expected_uci: str):
+        if not self.repertoire_manager or not self.repertoire_manager.repo_session:
+            return None
+        from opening_fenix.core.db.models import Move, Position
+        from opening_fenix.core.services.game_deviation_service import _norm_fen4
+        candidates = (
+            self.repertoire_manager.repo_session.query(Move)
+            .join(Position, Move.from_position_id == Position.id)
+            .filter(Move.uci == expected_uci)
+            .all()
+        )
+        for m in candidates:
+            if m.from_position and _norm_fen4(m.from_position.fen) == fen4:
+                return m
+        return None
+
+    def _set_quiz_mode_button_dimming(self, dimmed: bool):
+        from PyQt6.QtWidgets import QGraphicsOpacityEffect
+        targets = [getattr(self, "btn_learn_new", None), getattr(self, "btn_filter", None)]
+        for btn in targets:
+            if btn is None:
+                continue
+            if dimmed:
+                eff = QGraphicsOpacityEffect(btn)
+                eff.setOpacity(0.38)
+                btn.setGraphicsEffect(eff)
+            else:
+                btn.setGraphicsEffect(None)
+
+    def _confirm_exit_quiz_for_normal_trainer(self) -> bool:
+        ans = QMessageBox.question(
+            self,
+            tr_ui("online_games.quiz_switch_title", "In den Trainer-Modus wechseln?"),
+            tr_ui(
+                "online_games.quiz_switch_msg",
+                "Du befindest dich gerade im Partie-Abweichungs-Quiz. Möchtest du das Quiz beenden und in den normalen Trainer-Modus wechseln?",
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        return ans == QMessageBox.StandardButton.Yes
+
+    def start_game_deviation_quiz(self, items: list):
+        if not items:
+            return
+        self._cancel_auto_continue()
+        self._cancel_auto_continue()
+        self._game_quiz_queue = list(items)
+        self._game_quiz_index = 0
+        self._pre_quiz_training_mode = self.training_mode if self.training_mode != "game_deviation" else "due"
+        self._game_quiz_active = True
+        self.training_mode = "game_deviation"
+        self.game_quiz_banner.setVisible(True)
+        self.online_games_discovery_banner.setVisible(False)
+        self._set_quiz_mode_button_dimming(True)
+        self._load_current_game_deviation()
+
+    def _load_current_game_deviation(self):
+        from opening_fenix.core.services.game_deviation_service import set_deviation_status
+        while self._game_quiz_index < len(self._game_quiz_queue):
+            item = self._game_quiz_queue[self._game_quiz_index]
+            repo_name = item.get("repertoire_name")
+            if repo_name and repo_name != self.repertoire_manager.active_repertoire_name:
+                self.change_repertoire(repo_name)
+            move_obj = self._find_repertoire_move_by_fen_uci(item.get("fen", ""), item.get("expected_uci", ""))
+            if move_obj is None:
+                # Move no longer exists in repertoire -> dismiss and move on
+                set_deviation_status(self.training_manager.user_session, item["id"], "dismissed")
+                self._game_quiz_index += 1
+                continue
+
+            self.current_move_obj = move_obj
+            self._game_quiz_had_mistake = False
+            idx_display = self._game_quiz_index + 1
+            total = len(self._game_quiz_queue)
+            self.lbl_game_quiz_title.setText(tr_ui(
+                "online_games.quiz_header",
+                "♟️ Partie-Abweichung {cur}/{total} · {repo}",
+                cur=idx_display,
+                total=total,
+                repo=repo_name or "",
+            ))
+            plat = "Lichess" if item.get("platform") == "lichess" else ("Chess.com" if item.get("platform") == "chesscom" else "")
+            opp = item.get("opponent_name") or ""
+            played = item.get("last_played_san") or item.get("last_played_uci") or ""
+            dt_str = item["last_seen_at"].strftime("%Y-%m-%d") if item.get("last_seen_at") else ""
+            meta = " · ".join(p for p in [f"vs. {opp}" if opp else "", plat, dt_str] if p)
+            self.lbl_game_quiz_context.setText(tr_ui(
+                "online_games.quiz_context",
+                "{meta} · Du spieltest: {played}",
+                meta=meta,
+                played=played,
+            ))
+            self.btn_quiz_open_game.setEnabled(bool(item.get("game_url")))
+            self.board_widget.clear_user_drawings()
+            self.board_widget.solution_arrow = None
+            self.start_animation([])
+            if not self.board_widget.is_animating:
+                self.update_notation_display(reveal_move=False, highlight_last=True)
+            return
+
+        # All items completed
+        self.exit_game_deviation_quiz(completed=True)
+
+    def _handle_game_quiz_move(self, move):
+        from opening_fenix.core.services.game_deviation_service import set_deviation_status
+        item = self._game_quiz_queue[self._game_quiz_index] if 0 <= self._game_quiz_index < len(self._game_quiz_queue) else None
+        if move.uci() == self.current_move_obj.uci:
+            is_cap = self.board_widget.board.is_capture(move)
+            self.play_sound("capture" if is_cap else "move")
+            self.board_widget.board.push(move)
+            self.board_widget.last_move = move
+            self.board_widget.solution_arrow = None
+            self._reveal_variation_end_drawings(self.current_move_obj)
+            self.board_widget.update()
+            self.update_notation_display(reveal_move=True, highlight_last=False)
+
+            if item is not None:
+                set_deviation_status(self.training_manager.user_session, item["id"], "resolved")
+                self.training_manager.apply_game_deviation_srs(
+                    item["repertoire_name"],
+                    item["fen"],
+                    item["expected_uci"],
+                )
+            self.update_stats_display()
+            self.refresh_online_games_ui()
+
+            self.set_button_state('correct')
+            is_last = (self._game_quiz_index + 1 >= len(self._game_quiz_queue))
+            self.btn_smart.setText(
+                tr_ui("online_games.quiz_btn_finish", "✓ QUIZ ABSCHLIESSEN")
+                if is_last
+                else tr_ui("online_games.quiz_btn_next", "→ NÄCHSTE ABWEICHUNG")
+            )
+            self.btn_smart.setEnabled(True)
+            self._sync_board_click_to_start()
+
+            # Auto-Weiter: jump automatically to next deviation when enabled
+            if not self.training_manager.get_setting("stop_at_variation_end"):
+                delay_ms = max(400, int(self.training_manager.get_setting("auto_delay") or 500))
+                self._game_quiz_auto_timer.start(delay_ms)
+        else:
+            self.play_sound("error")
+            self.board_widget.update()
+            self._game_quiz_had_mistake = True
+            self.set_button_state('show_solution_prompt')
+            if hasattr(self, 'btn_mouse_slip') and self.btn_mouse_slip:
+                self.btn_mouse_slip.setVisible(False)
+
+    def _advance_game_deviation_quiz(self):
+        self._cancel_auto_continue()
+        if not getattr(self, "_game_quiz_active", False):
+            return
+        self._game_quiz_index += 1
+        self._load_current_game_deviation()
+
+    def _skip_game_deviation_quiz(self):
+        self._cancel_auto_continue()
+        self._game_quiz_index += 1
+        self._load_current_game_deviation()
+
+    def _accept_current_game_deviation(self):
+        """Accepts the user's online move so this deviation won't be flagged again in future syncs."""
+        self._cancel_auto_continue()
+        from opening_fenix.core.services.game_deviation_service import set_deviation_status
+        if 0 <= self._game_quiz_index < len(self._game_quiz_queue):
+            item = self._game_quiz_queue[self._game_quiz_index]
+            set_deviation_status(self.training_manager.user_session, item["id"], "accepted")
+            self.refresh_online_games_ui()
+        self._game_quiz_index += 1
+        self._load_current_game_deviation()
+
+    def _open_current_quiz_game_url(self):
+        if 0 <= self._game_quiz_index < len(self._game_quiz_queue):
+            url = self._game_quiz_queue[self._game_quiz_index].get("game_url")
+            if url:
+                webbrowser.open(url)
+
+    def exit_game_deviation_quiz(self, completed: bool = False):
+        self._cancel_auto_continue()
+        self._game_quiz_active = False
+        self._game_quiz_queue = []
+        self._game_quiz_index = 0
+        self._game_quiz_had_mistake = False
+        self.training_mode = self._pre_quiz_training_mode or "due"
+        self._set_quiz_mode_button_dimming(False)
+        if hasattr(self, "game_quiz_banner") and self.game_quiz_banner is not None:
+            self.game_quiz_banner.setVisible(False)
+        self.current_move_obj = None
+        if completed:
+            self.btn_smart.setText(tr_ui("online_games.quiz_done", "🎉 ALLE ABWEICHUNGEN GEÜBT!"))
+            self.btn_smart.setEnabled(True)
+            self.button_state = 'start'
+            self._sync_board_click_to_start()
+        else:
+            self.set_button_state('start')
+        self.refresh_online_games_ui()
+
     def _on_settings_closed(self):
         self.refresh_repertoire_buttons()
         self.update_settings_from_manager()
@@ -2222,6 +2822,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._do_update_stats_display()
+        self.refresh_online_games_ui()
 
     def update_settings_from_manager(self):
         self.apply_theme()
@@ -2319,6 +2920,13 @@ class MainWindow(QMainWindow):
                 sound.setVolume(gain)
 
     def toggle_learning_mode(self):
+        if getattr(self, "_game_quiz_active", False):
+            if not self._confirm_exit_quiz_for_normal_trainer():
+                self.btn_learn_new.blockSignals(True)
+                self.btn_learn_new.setChecked(False)
+                self.btn_learn_new.blockSignals(False)
+                return
+            self.exit_game_deviation_quiz()
         self.training_mode = 'new' if self.btn_learn_new.isChecked() else 'due'
         self._cancel_auto_continue()
         self._flush_pending_stats()
@@ -2803,6 +3411,14 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
             _retain_if_still_running(update_w)
+        game_sync_w = getattr(self, '_game_sync_worker', None)
+        if _is_alive(game_sync_w) and game_sync_w.isRunning():
+            try:
+                game_sync_w.cancel()
+                game_sync_w.wait(1000)
+            except Exception:
+                pass
+            _retain_if_still_running(game_sync_w)
 
         preload_t = getattr(self, '_challenge_preload_thread', None)
         if preload_t is not None and preload_t.is_alive():

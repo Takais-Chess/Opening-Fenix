@@ -1122,3 +1122,71 @@ class BookExportThread(QThread):
 
     def cancel(self):
         self._is_canceled = True
+
+
+class GameSyncThread(QThread):
+    """Background worker that fetches completed Lichess/Chess.com games and matches deviations."""
+    progress_signal = pyqtSignal(str)
+    finished_signal = pyqtSignal(dict)
+    failed_signal = pyqtSignal(str)
+
+    def __init__(
+        self,
+        profile_name: str,
+        settings: dict,
+        config: Optional[dict] = None,
+        force_rescan_since: bool = False,
+        max_games_per_account: Optional[int] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.profile_name = profile_name
+        self.settings = dict(settings or {})
+        self.config = dict(config or {})
+        self.force_rescan_since = bool(force_rescan_since)
+        self.max_games_per_account = int(max_games_per_account) if max_games_per_account is not None else None
+        self._is_canceled = False
+
+    def cancel(self):
+        self._is_canceled = True
+        self.requestInterruption()
+
+    def _check_cancel(self) -> bool:
+        return self._is_canceled or self.isInterruptionRequested()
+
+    def run(self):
+        try:
+            skip_lichess = False
+            token = self.config.get("lichess_token")
+            if self.config.get("lichess_lockout_enabled", False):
+                try:
+                    from opening_fenix.core.services.lichess_lockout_service import (
+                        check_players_in_game,
+                        get_monitored_usernames,
+                    )
+                    monitored = get_monitored_usernames(self.config)
+                    if monitored:
+                        is_playing, _, _ = check_players_in_game(monitored, token=token)
+                        if is_playing:
+                            skip_lichess = True
+                except Exception as e:
+                    logger.debug(f"Lockout check before game sync skipped: {e}")
+
+            from opening_fenix.core.services.game_deviation_service import sync_online_games_for_profile
+
+            summary = sync_online_games_for_profile(
+                profile_name=self.profile_name,
+                settings=self.settings,
+                lichess_token=token,
+                force_rescan_since=self.force_rescan_since,
+                skip_lichess=skip_lichess,
+                max_games_per_account=self.max_games_per_account,
+                check_cancel=self._check_cancel,
+                progress_callback=self.progress_signal.emit,
+            )
+            if not self._check_cancel():
+                self.finished_signal.emit(summary)
+        except Exception as e:
+            logger.warning(f"GameSyncThread failed: {e}")
+            if not self._check_cancel():
+                self.failed_signal.emit(str(e))

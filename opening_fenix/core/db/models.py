@@ -148,3 +148,67 @@ class UserRepertoireSettings(UserBase):
     last_due_count = Column(Integer, default=0)
     last_dist_json = Column(String, nullable=True) # JSON representation of the box distribution
     stats_updated_at = Column(DateTime, nullable=True)
+
+
+class GameSyncCursor(UserBase):
+    """Stores incremental sync watermarks per online platform and username."""
+    __tablename__ = 'game_sync_cursors'
+    id = Column(Integer, primary_key=True)
+    platform = Column(String, nullable=False)  # "lichess" | "chesscom"
+    username = Column(String, nullable=False)  # stored lowercased
+    last_synced_at = Column(DateTime, nullable=True)
+    last_game_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('platform', 'username', name='_sync_cursor_plat_user_uc'),
+    )
+
+
+class ImportedGame(UserBase):
+    """Stores lightweight metadata for imported online games matched against repertoires."""
+    __tablename__ = 'imported_games'
+    id = Column(Integer, primary_key=True)
+    platform = Column(String, nullable=False, index=True)
+    username = Column(String, nullable=False)
+    external_game_id = Column(String, nullable=False)
+    played_at = Column(DateTime, nullable=False, index=True)
+    user_color = Column(String(1), nullable=False)  # "w" | "b"
+    opponent_name = Column(String, nullable=True)
+    opponent_rating = Column(Integer, nullable=True)
+    time_control = Column(String, nullable=True)
+    result = Column(String(8), nullable=True)  # "win" | "loss" | "draw"
+    game_url = Column(String, nullable=True)
+    matched_repertoire = Column(String, nullable=True, index=True)
+    deviation_type = Column(String, nullable=False, default="unmatched", index=True)  # "user" | "opponent" | "none" | "unmatched"
+    deviation_ply = Column(Integer, nullable=True)
+    deviation_fen = Column(String, nullable=True)
+    played_uci = Column(String(10), nullable=True)
+    played_san = Column(String(16), nullable=True)
+    expected_uci = Column(String(10), nullable=True)
+    expected_san = Column(String(16), nullable=True)
+    opening_uci_moves = Column(String, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('platform', 'external_game_id', name='_imp_game_plat_ext_uc'),
+    )
+
+
+class UserDeviationItem(UserBase):
+    """Deduplicated user opening deviations aggregated across imported games."""
+    __tablename__ = 'user_deviation_items'
+    id = Column(Integer, primary_key=True)
+    repertoire_name = Column(String, nullable=False, index=True)
+    fen = Column(String, nullable=False)  # 4-field normalized FEN before expected move
+    expected_uci = Column(String(10), nullable=False)
+    expected_san = Column(String(16), nullable=False)
+    last_played_uci = Column(String(10), nullable=True)
+    last_played_san = Column(String(16), nullable=True)
+    deviation_ply = Column(Integer, nullable=True)
+    occurrences = Column(Integer, default=1)
+    status = Column(String, default="pending", index=True)  # "pending" | "resolved" | "dismissed"
+    last_seen_at = Column(DateTime, nullable=False, index=True)
+    last_game_id = Column(Integer, ForeignKey('imported_games.id', ondelete='SET NULL'), nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint('repertoire_name', 'fen', 'expected_uci', name='_user_dev_repo_fen_uci_uc'),
+    )

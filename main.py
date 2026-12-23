@@ -314,6 +314,21 @@ if __name__ == "__main__":
         if ui_lang != _pre_lang:
             translator.load_language(ui_lang)
 
+        # Check if newly installed bundled repertoires differ from existing user repertoires
+        try:
+            from opening_fenix.core.services.bundled_repertoire_update_service import (
+                find_bundled_repertoire_updates,
+            )
+            bundled_updates = find_bundled_repertoire_updates()
+            if bundled_updates:
+                from opening_fenix.gui.dialogs.bundled_repertoire_update_dialog import (
+                    BundledRepertoireUpdateDialog,
+                )
+                dlg_updates = BundledRepertoireUpdateDialog(bundled_updates)
+                dlg_updates.exec()
+        except Exception as bundle_err:
+            logger.error(f"Bundled repertoire update check failed: {bundle_err}")
+
         initial_profile = None
         if auto_login_profile:
             if is_free_training_profile(auto_login_profile):

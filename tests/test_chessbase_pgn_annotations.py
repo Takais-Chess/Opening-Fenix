@@ -459,3 +459,66 @@ def test_creator_drawing_style_options_and_dynamic_keybindings(board_widget):
     preview.close()
 
 
+def test_combine_comments_drawing_only_no_orphan_pipes():
+    """Regression test: merging multiple drawing-only comments must not produce '| | | |'."""
+    from opening_fenix.core.utils import combine_comments, get_multilingual_comment_dict
+
+    fragments = [
+        "[%cal Rb7d5,Rd5f7,Rf7b7][%csl Rb7,Gc6,Gd5,Ge6,Rf7]",
+        "[%cal Gb7d5,Rd5f7,Gf7b7,Gf7d5][%csl Gb7,Gc6,Gd5,Ge6,Gf7]",
+        "[%cal Gb7d5,Gf7d5][%csl Gf7,Ge6,Gd5,Gc6,Gb7]",
+        "[%cal Gb7d5,Gf7d5][%csl Gc6,Gd5,Ge6,Gb7,Gf7]",
+        "[%cal Gb7d5,Gf7d5][%csl Gb7,Gc6,Gd5,Ge6,Gf7]",
+    ]
+    merged = ""
+    for frag in fragments:
+        merged = combine_comments(merged, frag, default_lang="en")
+
+    en_val = get_multilingual_comment_dict(merged, default_lang="en")["en"]
+    assert "|" not in en_val
+    parsed = parse_chessbase_annotations(en_val)
+    assert parsed["clean_text"] == ""
+    assert (chess.B7, chess.D5) in {(f, t) for f, t, _ in parsed["arrows"]}
+    assert (chess.F7, chess.D5) in {(f, t) for f, t, _ in parsed["arrows"]}
+    assert chess.D5 in {sq for sq, _ in parsed["highlights"]}
+
+
+def test_combine_comments_text_plus_drawing_only_and_dedup():
+    """Merging text+drawings with drawing-only or identical text+different drawings avoids stray pipes/duplicates."""
+    from opening_fenix.core.utils import combine_comments, get_multilingual_comment_dict
+
+    c1 = "[%cal Gb2b4]Restricting the bishop."
+    c2 = "[%cal Gb2b4,Ga2a4]"
+    merged = combine_comments(c1, c2, default_lang="en")
+    en_val = get_multilingual_comment_dict(merged, default_lang="en")["en"]
+    assert "|" not in en_val
+    parsed = parse_chessbase_annotations(en_val)
+    assert parsed["clean_text"] == "Restricting the bishop."
+    assert {(f, t) for f, t, _ in parsed["arrows"]} == {(chess.B2, chess.B4), (chess.A2, chess.A4)}
+
+    # Identical text with different arrows must not duplicate prose
+    c3 = "[%cal Ge2e4]Good move."
+    c4 = "[%cal Gg1f3]Good move."
+    merged2 = combine_comments(c3, c4, default_lang="en")
+    en_val2 = get_multilingual_comment_dict(merged2, default_lang="en")["en"]
+    parsed2 = parse_chessbase_annotations(en_val2)
+    assert parsed2["clean_text"] == "Good move."
+    assert {(f, t) for f, t, _ in parsed2["arrows"]} == {(chess.E2, chess.E4), (chess.G1, chess.F3)}
+
+
+def test_clean_chessbase_annotations_strips_legacy_orphan_pipes_preserves_tables():
+    """Legacy DB comments with '[%cal ...] | [%cal ...]' clean to '' while Markdown tables stay intact."""
+    legacy_only = "[%cal Rb7d5][%csl Rb7] | [%cal Gb7d5] | [%cal Gf7d5] | [%csl Gd5] | [%csl Ge6]"
+    assert clean_chessbase_annotations(legacy_only) == ""
+
+    legacy_trailing = "[%cal Gb2b4]Transposed to main line. | [%cal Gb2b4,Ga2a4]"
+    assert clean_chessbase_annotations(legacy_trailing) == "Transposed to main line."
+
+    legacy_pipes_only = "| | | |"
+    assert clean_chessbase_annotations(legacy_pipes_only) == ""
+
+    md_table = "[%cal Ge2e4]\n| Move | Eval |\n| --- | --- |\n| e4 | +0.3 |"
+    assert clean_chessbase_annotations(md_table) == "| Move | Eval |\n| --- | --- |\n| e4 | +0.3 |"
+
+
+

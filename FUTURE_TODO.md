@@ -6,12 +6,14 @@ This document tracks planned features, community feature requests, and architect
 
 ## 📌 Upcoming & Active Feature Requests
 
-### ♟️ 24. Lichess Game Analysis & Repertoire Recommendations
-**Concept:**
-Analyze your own recent Lichess games against your active repertoire. The system will:
-1. Identify the exact move where you or your opponent went "out of book".
-2. Highlight any tactical or positional mistakes made after leaving the repertoire.
-3. Automatically recommend whether the opponent's sideline is common enough that you should add it to your repertoire.
+### ♟️ 24. Opponent Sidelines Inbox & Repertoire Recommendations *(Follow-up to Online Game Review)*
+**Status:**
+- **Done:** Multi-account **Lichess & Chess.com** game sync, global + per-repertoire start dates, 3-launch non-intrusive opt-in banner, disableable top-bar pill, configurable Leitner SRS impact, and in-place **My Deviations** quiz mode.
+- **Planned (currently a placeholder tab in `GameReviewDialog`):**
+  1. Aggregate opponent deviations by `(Repertoire, Position, Opponent Move)` with encounter count and personal **W/D/L** record.
+  2. Cross-reference cached `LichessData` popularity and Hole Finder thresholds to recommend whether a sideline belongs in the repertoire (and at which level).
+  3. Detect sidelines already covered in a **higher inactive repertoire level** so users can bump their active level instead of duplicating moves.
+  4. Optional on-demand Stockfish check and **1-click handoff to Creator** (pre-staging the opponent's move) or quick-add directly into the repertoire.
 *(Note: Extends feature #20)*
 
 ### 🔍 29. Overthink how to add moves based from the search mode

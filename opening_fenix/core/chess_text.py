@@ -13,6 +13,7 @@ _RE_CAL_TAG = re.compile(r'\[%(?:cal|CAL)\s+([^\]]+)\]')
 _RE_CB_TAG_ALL = re.compile(r'\[%[^\]]+\]')
 _RE_HORIZ_WS = re.compile(r'[ \t]+')
 _RE_MULTI_NL = re.compile(r'\n{3,}')
+_RE_PIPES_ONLY_LINE = re.compile(r'^\s*\|(?:\s*\|)*\s*$')
 _RE_LEAD_CB_TAGS = re.compile(r'^((?:\[%\w+\s+[^\]]+\]\s*)+)')
 _RE_TRAIL_CB_TAGS = re.compile(r'((?:\s*\[%\w+\s+[^\]]+\])+)$')
 _RE_PARA_SPLIT = re.compile(r"(\n\s*\n+)")
@@ -666,8 +667,26 @@ def clean_chessbase_annotations(text: str) -> str:
     """Removes [%csl ...], [%cal ...], and other [%...] annotation tags from comment text for clean UI presentation."""
     if not text or not isinstance(text, str):
         return ""
-    cleaned = _RE_CB_TAG_ALL.sub('', text) if "[%" in text else text
-    lines = [_RE_HORIZ_WS.sub(' ', line).strip() for line in cleaned.split('\n')]
+    if "[%" in text:
+        if " | " in text:
+            kept_parts = []
+            for part in text.split(" | "):
+                had_tag = "[%" in part
+                stripped_part = _RE_CB_TAG_ALL.sub('', part) if had_tag else part
+                if had_tag and not stripped_part.strip():
+                    continue
+                kept_parts.append(stripped_part)
+            cleaned = " | ".join(kept_parts)
+        else:
+            cleaned = _RE_CB_TAG_ALL.sub('', text)
+    else:
+        cleaned = text
+    lines = []
+    for line in cleaned.split('\n'):
+        norm = _RE_HORIZ_WS.sub(' ', line).strip()
+        if _RE_PIPES_ONLY_LINE.match(norm):
+            norm = ""
+        lines.append(norm)
     # Remove empty lines at beginning and end, collapse 3+ newlines to 2
     res = '\n'.join(lines).strip()
     return _RE_MULTI_NL.sub('\n\n', res) if '\n\n\n' in res else res
@@ -1118,6 +1137,31 @@ def clean_comment_text(text: str) -> str:
     return clean_outer_parentheses_from_text(res)
 
 
+def _merge_plain_comment_texts(existing_text: str, new_text: str) -> str:
+    if not new_text:
+        return existing_text
+    if not existing_text:
+        return new_text
+    if new_text in existing_text:
+        return existing_text
+    if existing_text in new_text:
+        return new_text
+
+    # Near-duplicate prevention for long comments (e.g. repeated chapter overviews)
+    if len(new_text) > 80 and len(existing_text) > 80:
+        parts = [p.strip() for p in existing_text.split(" | ")]
+        for p_idx, part in enumerate(parts):
+            if len(part) > 80:
+                matcher = difflib.SequenceMatcher(None, new_text, part)
+                if matcher.quick_ratio() >= 0.75 and matcher.ratio() >= 0.75:
+                    # Keep the longer or more detailed version
+                    if len(new_text) > len(part):
+                        parts[p_idx] = new_text
+                    return " | ".join(parts)
+
+    return existing_text + " | " + new_text
+
+
 def combine_comments(existing_comment: str, new_comment: str, default_lang: str = "de") -> str:
     """
     Combines an incoming comment with an existing position comment,
@@ -1155,31 +1199,23 @@ def combine_comments(existing_comment: str, new_comment: str, default_lang: str 
             continue
         if lang in merged and merged[lang]:
             existing_val = merged[lang]
-            # Exact or substring containment
-            if val in existing_val:
-                continue
-            if existing_val in val:
-                merged[lang] = val
-                continue
-            
-            # Near-duplicate prevention for long comments (e.g. repeated chapter overviews)
-            if len(val) > 80 and len(existing_val) > 80:
-                parts = [p.strip() for p in existing_val.split(" | ")]
-                is_dup = False
-                for p_idx, part in enumerate(parts):
-                    if len(part) > 80:
-                        matcher = difflib.SequenceMatcher(None, val, part)
-                        if matcher.quick_ratio() >= 0.75 and matcher.ratio() >= 0.75:
-                            # Keep the longer or more detailed version
-                            if len(val) > len(part):
-                                parts[p_idx] = val
-                            is_dup = True
-                            break
-                if is_dup:
-                    merged[lang] = " | ".join(parts)
-                    continue
-
-            merged[lang] = existing_val + " | " + val
+            if "[%" in existing_val or "[%" in val:
+                ext_parsed = parse_chessbase_annotations(existing_val)
+                inc_parsed = parse_chessbase_annotations(val)
+                merged_highlights = {sq: col for sq, col in ext_parsed["highlights"]}
+                for sq, col in inc_parsed["highlights"]:
+                    merged_highlights[sq] = col
+                merged_arrows = {(f, t): col for f, t, col in ext_parsed["arrows"]}
+                for f, t, col in inc_parsed["arrows"]:
+                    merged_arrows[(f, t)] = col
+                merged_text = _merge_plain_comment_texts(ext_parsed["clean_text"], inc_parsed["clean_text"])
+                merged[lang] = serialize_chessbase_annotations(
+                    arrows=merged_arrows,
+                    highlights=merged_highlights,
+                    clean_text=merged_text,
+                )
+            else:
+                merged[lang] = _merge_plain_comment_texts(existing_val, val)
         else:
             merged[lang] = val
             

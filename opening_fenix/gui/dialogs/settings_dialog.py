@@ -105,8 +105,8 @@ class SettingsDialog(UnifiedSettingsDialog):
     """
     Backwards-compatible SettingsDialog routing to UnifiedSettingsDialog in Trainer mode.
     """
-    def __init__(self, main_window=None):
-        super().__init__(parent=main_window, initial_section="trainer")
+    def __init__(self, main_window=None, initial_page=None):
+        super().__init__(parent=main_window, initial_section="trainer", initial_page=initial_page)
         from opening_fenix.core.utils import is_free_training_profile
         from opening_fenix.core.translation import tr_ui
         display_profile = tr_ui("login.free_training", "Freies Training") if is_free_training_profile(self.profile_name) else self.profile_name

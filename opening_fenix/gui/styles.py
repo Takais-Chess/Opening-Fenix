@@ -680,7 +680,8 @@ def get_main_window_style():
     QPushButton#RepoTab {{ 
         background-color: transparent; 
         border: none; 
-        padding: {scale(10)}px {scale(10)}px; 
+        border-bottom: {scale(3)}px solid transparent;
+        padding: {scale(6)}px {scale(10)}px {scale(3)}px {scale(10)}px; 
         font-size: {scale(14)}px; 
         font-weight: bold; 
         color: {COLORS['light_text']}; 

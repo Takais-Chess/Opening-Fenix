@@ -44,7 +44,7 @@ def print_manual_upload_notice(msix_path: str, store_id: str, reason: str) -> No
     print("=" * 64)
     print(f"Reason: {reason}")
     print("\nTo enable automated uploads after your first Store submission is live:")
-    print("  1. Install the CLI:   winget install Microsoft.StoreDeveloperCLI")
+    print("  1. Install the CLI:   winget install Microsoft.msstore-cli")
     print("  2. Authenticate once: msstore reconfigure")
     print("\nFor now, upload this unsigned MSIX package manually in Partner Center:")
     print(f"  Package:        {msix_path}")

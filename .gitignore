@@ -138,6 +138,8 @@ Output/
 # AI Agent Metadata
 .antigravity/
 .gemini/
+.agent/skills/release-version/*.local.json
+.agent/skills/release-version/.release_timer.lock
 
 # Temporary / Local Data
 backups/

@@ -90,6 +90,7 @@ from opening_fenix.gui.dialogs.settings.subdialogs import (  # noqa: F401
 from opening_fenix.gui.dialogs.settings.page_appearance import AppearancePageMixin
 from opening_fenix.gui.dialogs.settings.page_general import GeneralPagesMixin
 from opening_fenix.gui.dialogs.settings.page_trainer import TrainerPagesMixin
+from opening_fenix.gui.dialogs.settings.page_online_games import OnlineGamesPageMixin
 from opening_fenix.gui.dialogs.settings.page_creator import CreatorPagesMixin
 from opening_fenix.gui.dialogs.settings.page_maintenance import MaintenancePageMixin
 
@@ -98,6 +99,7 @@ class UnifiedSettingsDialog(
     AppearancePageMixin,
     GeneralPagesMixin,
     TrainerPagesMixin,
+    OnlineGamesPageMixin,
     CreatorPagesMixin,
     MaintenancePageMixin,
     QDialog,
@@ -106,7 +108,7 @@ class UnifiedSettingsDialog(
     Central, consolidated settings dialog with a hierarchical, collapsible sidebar navigation.
     Replaces both SettingsDialog (Trainer) and RepoSettingsDialog (Creator).
     """
-    def __init__(self, parent=None, backend=None, initial_section: str = "trainer"):
+    def __init__(self, parent=None, backend=None, initial_section: str = "trainer", initial_page: Optional[str] = None):
         super().__init__(parent)
         # Do not set WA_DeleteOnClose so dialog instance can be reused instantly
         set_consistent_icon(self)
@@ -115,6 +117,7 @@ class UnifiedSettingsDialog(
         self.backend = backend
         self._owned_backend = None
         self.initial_section = initial_section
+        self._initial_page = initial_page
         self._built_pages = set()
         self._page_builders = {}
         self._page_scroll_wrappers = {}
@@ -182,7 +185,7 @@ class UnifiedSettingsDialog(
         # Set consolidated stylesheet upfront on empty dialog to avoid multi-pass cascading across 2000+ child widgets
         self.setStyleSheet(self._get_unified_dialog_stylesheet())
         self.init_ui()
-        self.navigate_initial_section(self.initial_section)
+        self.navigate_initial_section(self.initial_section, initial_page=self._initial_page)
         self.sidebar = _SidebarCompat(self, is_creator=(self.initial_section == "creator"))
 
     def __getattr__(self, name: str):
@@ -445,6 +448,8 @@ class UnifiedSettingsDialog(
         # Re-synchronize live tab configuration and appearance controls without firing change signals
         self.sync_creator_tab_checkboxes()
         self.sync_appearance_controls()
+        if self._is_page_built(getattr(self, 'page_trainer_online_games', None)):
+            self.refresh_online_games_page()
 
     def sync_creator_tab_checkboxes(self):
         """Synchronizes tab checkboxes with the live creator_active_tabs config without triggering save signals."""
@@ -1325,6 +1330,10 @@ class UnifiedSettingsDialog(
                 "max new max reviews lead-up hinführung varianten-intro animation speed geschwindigkeit "
                 "turbo auto delay auto-weiter stop at variation"
             ),
+            getattr(self, "page_trainer_online_games", None): (
+                "online games partien lichess chess.com chesscom deviation abweichung "
+                "sync username benutzername startdatum since date leitner srs quiz"
+            ),
             getattr(self, "page_cr_identity", None): (
                 "identity identität name rename umbenennen color farbe description beschreibung "
                 "cover titelbild level ziel-elo target elo delete repertoire gefahrenzone danger zone"
@@ -1625,6 +1634,7 @@ class UnifiedSettingsDialog(
         self.page_about = QWidget()
         self.page_trainer_repos = QWidget()
         self.page_trainer_behavior = QWidget()
+        self.page_trainer_online_games = QWidget()
         self.page_cr_identity = QWidget()
         self.page_cr_alt_moves = QWidget()
         self.page_cr_imex = QWidget()
@@ -1644,6 +1654,7 @@ class UnifiedSettingsDialog(
             self.page_about: "init_page_about",
             self.page_trainer_repos: "init_page_trainer_repos",
             self.page_trainer_behavior: "init_page_trainer_behavior",
+            self.page_trainer_online_games: "init_page_trainer_online_games",
             self.page_cr_identity: "init_page_creator_identity",
             self.page_cr_alt_moves: "init_page_creator_alt_moves",
             self.page_cr_imex: "init_page_creator_imex",
@@ -1695,6 +1706,7 @@ class UnifiedSettingsDialog(
         self.sec_trainer = self.add_section_header(tr_ui("settings.sec_trainer", "🎯 TRAINER-EINSTELLUNGEN ({profile})", profile=display_profile))
         self.item_trainer_repos = self.add_nav_item(self.sec_trainer, tr_ui("settings.nav_trainer_repos", "📚 Repertoire-Konfiguration"), self.page_trainer_repos)
         self.add_nav_item(self.sec_trainer, tr_ui("settings.nav_trainer_behavior", "🎯 Trainingsverhalten"), self.page_trainer_behavior)
+        self.item_trainer_online_games = self.add_nav_item(self.sec_trainer, tr_ui("settings.nav_trainer_online_games", "🌐 Online-Partien"), self.page_trainer_online_games)
 
         # 4. CREATOR (Course Authoring)
         self.sec_creator = self.add_section_header(tr_ui("settings.sec_creator", "🛠️ CREATOR (Kurs-Editor)"))
@@ -1807,7 +1819,17 @@ class UnifiedSettingsDialog(
             if hasattr(self, "_refresh_cloud_storage_ui"):
                 self._refresh_cloud_storage_ui()
 
-    def navigate_initial_section(self, section: str):
+    def navigate_to_online_games(self):
+        """Navigates directly to Trainer -> Online Games and refreshes status."""
+        if hasattr(self, "sec_trainer"):
+            self.sec_trainer.setExpanded(True)
+        if hasattr(self, "item_trainer_online_games") and self.item_trainer_online_games is not None:
+            self.sidebar_tree.setCurrentItem(self.item_trainer_online_games)
+            self.on_tree_item_clicked(self.item_trainer_online_games, 0)
+            if hasattr(self, "refresh_online_games_page"):
+                self.refresh_online_games_page()
+
+    def navigate_initial_section(self, section: str, initial_page: Optional[str] = None):
         self.sec_global.setExpanded(True)
         self.sec_help.setExpanded(False)
         if section == "creator":
@@ -1815,6 +1837,11 @@ class UnifiedSettingsDialog(
             self.sec_creator.setExpanded(True)
             self.sidebar_tree.setCurrentItem(self.item_creator_identity)
             self.on_tree_item_clicked(self.item_creator_identity, 0)
+        elif initial_page == "online_games" and hasattr(self, "item_trainer_online_games"):
+            self.sec_creator.setExpanded(False)
+            self.sec_trainer.setExpanded(True)
+            self.sidebar_tree.setCurrentItem(self.item_trainer_online_games)
+            self.on_tree_item_clicked(self.item_trainer_online_games, 0)
         else:
             self.sec_creator.setExpanded(False)
             self.sec_trainer.setExpanded(True)

@@ -7,7 +7,7 @@ from typing import List, Dict, Tuple, Any, Optional
 from dataclasses import dataclass
 from sqlalchemy.orm import Session
 from opening_fenix.core.db.models import Position, Move, TrainingData, UserBase, UserRepertoireSettings
-from opening_fenix.core.db.database import DatabaseManager
+from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
 from opening_fenix.core.utils import is_free_training_profile, get_user_dir
 from opening_fenix.core.logger import logger
 from opening_fenix.core.services.navigator_service import RepertoireNavigator
@@ -134,6 +134,22 @@ class TrainingManager:
             "leadup_show_once_per_session": True,
             "leadup_new_moves_mode": "always_from_start",
             "leadup_skip_style": "instant",
+            # Online Games Review (Lichess & Chess.com) — per-profile settings
+            "profile_session_count": 0,
+            "game_sync_enabled": False,
+            "game_sync_prompt_state": "unseen",
+            "game_sync_prompt_after_session": 3,
+            "game_sync_lichess_usernames": [],
+            "game_sync_lichess_use_token": True,
+            "game_sync_chesscom_usernames": [],
+            "game_sync_time_controls": ["classical", "rapid", "blitz"],
+            "game_sync_since_date": "",
+            "game_sync_repo_since_dates": {},
+            "game_sync_min_book_plies": 2,
+            "game_sync_srs_enabled": False,
+            "game_sync_srs_mode": "move_to_box_2_after_correct",
+            "game_sync_srs_step_down": 1,
+            "game_sync_srs_target_box": 2,
         }
         
         # Optimization Caches
@@ -2090,6 +2106,133 @@ class TrainingManager:
         norm_fen = " ".join(fen.split()[:4]) if fen else ""
         norm_td = getattr(self, '_norm_td_cache', {}) or {}
         return (fen, move.uci) not in self._td_cache and (norm_fen, move.uci) not in norm_td
+
+    def increment_profile_session_count(self) -> int:
+        """Increments the launch counter for real profiles (no-op for Free Training)."""
+        if is_free_training_profile(self.profile_name):
+            return 0
+        count = int(self.settings.get("profile_session_count") or 0) + 1
+        self.settings["profile_session_count"] = count
+        self.save_settings()
+        return count
+
+    def should_show_game_sync_prompt(self) -> bool:
+        """Returns True when the non-intrusive Online Games discovery banner should appear."""
+        if is_free_training_profile(self.profile_name):
+            return False
+        if bool(self.settings.get("game_sync_enabled", False)):
+            return False
+        state = str(self.settings.get("game_sync_prompt_state") or "unseen")
+        if state in ("dismissed", "configured"):
+            return False
+        count = int(self.settings.get("profile_session_count") or 0)
+        threshold = int(self.settings.get("game_sync_prompt_after_session") or 3)
+        return count >= threshold
+
+    def format_box_interval_label(self, box: int) -> str:
+        """Formats the configured interval for a Leitner box into a localized label."""
+        from opening_fenix.core.translation import tr_ui
+        delta = self.get_box_interval(max(1, min(7, int(box))))
+        total_seconds = int(delta.total_seconds())
+        if total_seconds < 3600:
+            mins = max(1, round(total_seconds / 60))
+            unit = tr_ui("common.unit_minute", "Minute") if mins == 1 else tr_ui("common.unit_minutes", "Minuten")
+            return f"{mins} {unit}"
+        if total_seconds < 86400:
+            hrs = max(1, round(total_seconds / 3600))
+            unit = tr_ui("common.unit_hour", "Stunde") if hrs == 1 else tr_ui("common.unit_hours", "Stunden")
+            return f"{hrs} {unit}"
+        days = max(1, round(total_seconds / 86400))
+        unit = tr_ui("common.unit_day", "Tag") if days == 1 else tr_ui("common.unit_days", "Tage")
+        return f"{days} {unit}"
+
+    def apply_game_deviation_srs(self, repertoire_name: str, fen: str, move_uci: str) -> Optional[Dict[str, Any]]:
+        """
+        Optionally adjusts Leitner SRS data after a user correctly solves a game deviation.
+        Does nothing unless `game_sync_srs_enabled` is True and profile is not Free Training.
+        """
+        if is_free_training_profile(self.profile_name) or not self.user_session:
+            return None
+        if not bool(self.get_setting("game_sync_srs_enabled")):
+            return None
+
+        target_norm = _norm_fen4(fen)
+        active_repo = self.repertoire_manager.active_repertoire_name if self.repertoire_manager else None
+        entry = None
+        if active_repo == repertoire_name and self._td_cache is not None:
+            entry = self._td_cache.get((fen, move_uci))
+            if entry is None and getattr(self, '_norm_td_cache', None) is not None:
+                entry = self._norm_td_cache.get((target_norm, move_uci))
+
+        if entry is None:
+            candidates = (
+                self.user_session.query(TrainingData)
+                .filter_by(repertoire_name=repertoire_name, move_uci=move_uci)
+                .all()
+            )
+            for c in candidates:
+                if c.fen == fen or _norm_fen4(c.fen) == target_norm:
+                    entry = c
+                    break
+
+        old_box = int(entry.box) if (entry is not None and entry.box is not None) else 0
+        mode = str(self.get_setting("game_sync_srs_mode") or "move_to_box_2_after_correct")
+
+        if mode == "step_down_by":
+            step = max(1, min(6, int(self.get_setting("game_sync_srs_step_down") or 1)))
+            new_box = max(1, old_box - step) if old_box > 0 else 1
+        elif mode == "set_to_box":
+            target = max(1, min(7, int(self.get_setting("game_sync_srs_target_box") or 2)))
+            new_box = min(old_box, target) if old_box > 0 else target
+        else:
+            # "move_to_box_2_after_correct"
+            new_box = 2
+
+        now = datetime.datetime.now()
+        if entry is None:
+            canonical_fen = fen
+            if active_repo == repertoire_name:
+                self._ensure_forward_cache()
+                if self._move_by_fen_uci_cache is not None:
+                    m_obj = self._move_by_fen_uci_cache.get((fen, move_uci))
+                    if m_obj is None and self._pos_cache:
+                        for pid, p_obj in self._pos_cache.items():
+                            if _norm_fen4(p_obj.fen) == target_norm:
+                                canonical_fen = p_obj.fen
+                                break
+                    elif m_obj is not None and self._pos_cache and m_obj.from_position_id in self._pos_cache:
+                        canonical_fen = self._pos_cache[m_obj.from_position_id].fen
+            entry = TrainingData(
+                repertoire_name=repertoire_name,
+                fen=canonical_fen,
+                move_uci=move_uci,
+                box=new_box,
+                streak=1 if new_box >= old_box else 0,
+                next_due=now,
+            )
+            self.user_session.add(entry)
+        else:
+            entry.box = new_box
+            if new_box < old_box:
+                entry.streak = 0
+
+        interval = self.get_box_interval(new_box)
+        entry.next_due = self._compute_aligned_next_due(now, interval)
+        entry.last_review = now
+
+        if active_repo == repertoire_name and self._td_cache is not None:
+            self._td_cache[(entry.fen, move_uci)] = entry
+            if getattr(self, '_norm_td_cache', None) is not None:
+                self._norm_td_cache[(target_norm, move_uci)] = entry
+
+        self._cached_elo = None
+        self._last_stats_cache = None
+        settings = self._get_repo_user_settings(repertoire_name)
+        if settings:
+            settings.stats_updated_at = None
+
+        commit_with_retry(self.user_session)
+        return {"old_box": old_box, "new_box": new_box, "next_due": entry.next_due}
     
     def get_box_distribution(self):
         dist = {i: 0 for i in range(8)}

@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.14] - 2026-12-23
+
+### Added & Improved
+- **Online Games Review (Lichess & Chess.com)**: Added a non-intrusive, fully disableable per-profile Online Games sync & deviation quiz system (`game_fetch_service.py`, `game_deviation_service.py`, `game_review_dialog.py`, `page_online_games.py`) supporting multiple usernames per platform, automatic Lichess `until`-pagination past the 300-game cap, global and per-repertoire start dates (defaulting to the last 6 months), smart settings-diff rescanning, live loading progress bars, 3-launch delayed discovery banner, and configurable Leitner SRS impact modes.
+- **In-Place Game Deviation Quiz Mode**: Added interactive deviation quizzing directly on the main Trainer board with warm Opening Fenix banner styling, **Auto-Weiter (`⚡`)** and board-click advancing, dimmed mode-incompatible buttons with switch confirmation, and **✓ Accept Move** to permanently accept intentional deviations.
+- **Bundled Repertoire Updates**: Added automatic detection and update dialog for bundled repertoires (`bundled_repertoire_update_service.py`, `bundled_repertoire_update_dialog.py`).
+- **Release Pipeline & Docs**: Added GitHub Pages landing page (`docs/index.html`), polished README, and per-PC release ETA tracking (`release_timer.py`).
+
+### Fixed
+- **Deviation Matching & Concurrent Sync Safety**: Fixed engine `good_moves` outside the repertoire from suppressing real user deviations, added per-profile sync locking to prevent concurrent SQLite `UNIQUE` constraint errors, fixed Qt `&` mnemonic rendering in checkboxes, and fixed `QDateEdit` dropdown chevron rendering.
+
 ## [1.4.13] - 2026-12-21
 
 ### Added & Improved

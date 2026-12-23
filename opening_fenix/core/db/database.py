@@ -13,7 +13,7 @@ from opening_fenix.core.db.models import Base, UserBase
 _db_init_lock = threading.RLock()
 _verified_db_keys: set[tuple[str, int]] = set()
 _REPO_SCHEMA_VERSION = 3
-_USER_SCHEMA_VERSION = 3
+_USER_SCHEMA_VERSION = 4
 
 def commit_with_retry(session: Session, max_retries: int = 15, initial_delay: float = 0.1) -> None:
     """
@@ -363,6 +363,8 @@ class DatabaseManager:
 
                     # Ensure composite index on TrainingData(repertoire_name, next_due) for existing user databases
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_training_data_repo_due ON training_data (repertoire_name, next_due)"))
+                    # Ensure online game review tables exist on existing user databases
+                    UserBase.metadata.create_all(bind=conn)
                     conn.execute(text(f"PRAGMA user_version = {_USER_SCHEMA_VERSION}"))
                     conn.commit()
 

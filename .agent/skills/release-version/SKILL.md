@@ -16,12 +16,27 @@ This skill executes the release pipeline for Opening Fenix. It bumps the patch v
 - **Read-Only Cloud Repertoire Sync (Warn, Don't Abort)**: Before building installers, run a strictly one-way, read-only sync from `C:\Users\Felix\Meine Ablage (felix.brunner12@gmail.com)\Schach\Programme\Opening Fenix\cloud_sync\repertoires` into local `repertoires/`. **NEVER** write, rename, move, or delete anything inside the cloud folder. Local-only repertoires are left untouched. If the cloud folder is unavailable, empty, or partially fails, **do not abort the release** — continue with local `repertoires/` and prominently alert the user in the final summary.
 - **Clean Previous Installer Builds**: Before building new packages, delete any previous `Output\OpeningFenix_Setup_*.exe` and `Output\OpeningFenixChess_v*_Store*.msix` builds (leaving other subdirectories like `display_audit` intact).
 - **No Test Downgrades**: Run all 900+ tests without skipping any, utilizing multi-core parallelism (`pytest-xdist`) across available CPU cores with headless Qt.
+- **Per-PC Progress & ETA Tracking**: Use `.agent/skills/release-version/scripts/release_timer.py` throughout the release so the user gets live progress (`%` done + estimated remaining time) based on this specific PC's previous releases (stored locally in gitignored `timings.local.json`, keyed by machine hostname). Also keep `update_steps` and `update_focus` updated as each phase completes.
 
 ---
 
 ## Execution Workflow
 
-All commands must be executed from the project root where `.git`, `scripts/`, and `main.py` reside (i.e. `Opening-Fenix/Opening-Fenix`).
+All commands must be executed from the project root where `.git`, `scripts/`, and `main.py` reside.
+
+### Step 0: Initialize Progress & ETA Tracker
+After determining the target version `X.Y.Z` (see Step 1), initialize the per-PC timer and checklist:
+
+```powershell
+py .agent/skills/release-version/scripts/release_timer.py start --version X.Y.Z
+```
+
+- Immediately share the initial ETA with the user (e.g., *"Starting release vX.Y.Z — estimated total: ~4m 10s based on the last N releases on this PC"*, or note that this is the first baseline run on this PC).
+- Call `update_steps` with the release steps (`Bump version & changelog`, `Sync cloud repertoires`, `Build installers & Store MSIX`, `Run release audit & test suite`, `Commit, tag & push`, `Publish to GitHub & Store`).
+- Wrap each step with `release_timer.py step-start <step>` and `release_timer.py step-end <step>` (step names: `version_bump`, `cloud_sync`, `build`, `quality_gate`, `git_commit_push`, `publish_github`, `publish_msstore`). After each `step-end`, report the actual duration, `%` progress, and remaining ETA to the user.
+- If the release is aborted at any point, run `py .agent/skills/release-version/scripts/release_timer.py finish --aborted` so failed runs do not skew future estimates.
+
+---
 
 ### Step 1: Version Bumping (Patch Increment)
 *First update version files so all packages embed the correct new version:*
@@ -29,7 +44,8 @@ All commands must be executed from the project root where `.git`, `scripts/`, an
 1. Read the current version from `opening_fenix/core/version.py` (`APP_VERSION`).
 2. Compute the next patch version by incrementing the third digit by 1:
    - Example: `1.3.1` $\to$ `1.3.2`.
-3. Update the version in the following files:
+3. Run `Step 0` (`release_timer.py start --version X.Y.Z` and `release_timer.py step-start version_bump`).
+4. Update the version in the following files:
    - **`opening_fenix/core/version.py`**:
      ```python
      APP_VERSION = "X.Y.Z"
@@ -38,7 +54,7 @@ All commands must be executed from the project root where `.git`, `scripts/`, an
      ```iss
      #define MyAppVersion "X.Y.Z"
      ```
-4. Update **`CHANGELOG.md`**:
+5. Update **`CHANGELOG.md`**:
    - Add a new section at the top (under `# Changelog`) with today's date:
      ```markdown
      ## [X.Y.Z] - YYYY-MM-DD
@@ -50,6 +66,7 @@ All commands must be executed from the project root where `.git`, `scripts/`, an
      - <Summary of bug fixes>
      ```
    - If the user hasn't provided a summary, prompt them or inspect recent git commit history / changes to generate concise notes.
+6. Run `py .agent/skills/release-version/scripts/release_timer.py step-end version_bump`.
 
 ---
 
@@ -57,8 +74,10 @@ All commands must be executed from the project root where `.git`, `scripts/`, an
 *Before building the installers, pull the latest `.fenixsync.zip` repertoires from Google Drive into local `repertoires/` so `Private.exe` includes the freshest repertoires:*
 
 ```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start cloud_sync
 py scripts/sync_cloud_repertoires.py
 $cloudSyncExitCode = $LASTEXITCODE
+py .agent/skills/release-version/scripts/release_timer.py step-end cloud_sync
 ```
 
 - **Strictly read-only on Cloud**: The script only reads `*.fenixsync.zip` files from `C:\Users\Felix\Meine Ablage (felix.brunner12@gmail.com)\Schach\Programme\Opening Fenix\cloud_sync\repertoires` and never modifies the cloud folder.
@@ -68,85 +87,66 @@ $cloudSyncExitCode = $LASTEXITCODE
 ---
 
 ### Step 2: Concurrent Build (Installers + Store MSIX) & Quality Gate
-First remove any previous installer and MSIX builds from `Output\`, then launch Job 1 (building Private + Public installers followed by the Store MSIX) and Job 2 (audit + all tests) simultaneously:
+First remove any previous installer and MSIX builds from `Output\`, then launch **Build** and **Audit + Tests** as **two separate parallel background `run_command` calls** (with `WaitMsBeforeAsync: 500` and `NotificationTimeoutSeconds: 90`) instead of a single `Wait-Job` block. This ensures you wake up and give the user a live progress & ETA update as soon as the faster job finishes (and if a job runs long, you can call `release_timer.py status` to give a mid-run update):
 
+**Pre-clean (synchronous):**
 ```powershell
-# Remove previous installer and MSIX builds
 Remove-Item -Force "Output\OpeningFenix_Setup_*.exe" -ErrorAction SilentlyContinue
 Remove-Item -Force "Output\OpeningFenixChess_v*_Store*.msix" -ErrorAction SilentlyContinue
-
-# In PowerShell, run both jobs concurrently:
-$buildJob = Start-Job -ScriptBlock {
-    Set-Location $args[0]
-    # Build BOTH Private and Public installers
-    py scripts/build_installer.py
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-    # Build unsigned Microsoft Store MSIX reusing the PyInstaller bundle
-    py scripts/build_msix.py --skip-build
-    exit $LASTEXITCODE
-} -ArgumentList (Get-Location).Path
-
-$testJob = Start-Job -ScriptBlock {
-    Set-Location $args[0]
-    # Headless Qt (avoids desktop window compositor overhead and focus stealing)
-    $env:QT_QPA_PLATFORM = "offscreen"
-    
-    # Run release audit first (translations, asset paths, hygiene)
-    py scripts/run_release_audit.py
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-    
-    # Run all tests using all CPU cores with file isolation and clean console output
-    py -m pytest -n auto --dist=loadfile -q --tb=short
-    exit $LASTEXITCODE
-} -ArgumentList (Get-Location).Path
-
-# Wait for both background jobs to finish
-Wait-Job $buildJob, $testJob | Out-Null
-
-$buildResult = Receive-Job $buildJob
-$testResult  = Receive-Job $testJob
-
-$buildSuccess = ($buildJob.State -eq 'Completed' -and $buildJob.ChildJobs[0].ExitCode -eq 0)
-$testSuccess  = ($testJob.State -eq 'Completed' -and $testJob.ChildJobs[0].ExitCode -eq 0)
-
-Remove-Job $buildJob, $testJob
 ```
+
+**Parallel Task A — Build (`Private.exe`, `Public.exe`, `Store.msix`):**
+```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start build
+py scripts/build_installer.py
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+py scripts/build_msix.py --skip-build
+$buildExit = $LASTEXITCODE
+py .agent/skills/release-version/scripts/release_timer.py step-end build
+exit $buildExit
+```
+
+**Parallel Task B — Audit & Full Test Suite:**
+```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start quality_gate
+$env:QT_QPA_PLATFORM = "offscreen"
+py scripts/run_release_audit.py
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+py -m pytest -n auto --dist=loadfile -q --tb=short
+$testExit = $LASTEXITCODE
+py .agent/skills/release-version/scripts/release_timer.py step-end quality_gate
+exit $testExit
+```
+
+- When the first parallel task completes, immediately tell the user its duration, updated `%` progress, and revised remaining ETA for the still-running task (the timer automatically adjusts the remaining ETA if this run is noticeably faster/slower than this PC's usual pace).
+- Mark each task done in `update_steps` as it finishes.
 
 #### Verification & Abort Gate:
 1. **Audit & Test Validation**:
    - Confirm localization parity (`de.json` vs `en.json`), valid asset paths, and zero test failures across all tests.
-   - If tests or audit failed, display output and **abort immediately**.
+   - If tests or audit failed, run `release_timer.py finish --aborted`, display output, and **abort immediately**.
 2. **Release Artifacts Validation**:
    - Confirm that `build_installer.py` and `build_msix.py` finished with exit code 0.
    - Verify that all **three** packages exist in `Output/` and are >10 MB:
      - `Output\OpeningFenix_Setup_vX.Y.Z_Private.exe` (>10 MB)
      - `Output\OpeningFenix_Setup_vX.Y.Z_Public.exe` (>10 MB)
      - `Output\OpeningFenixChess_vX.Y.Z_Store.msix` (>10 MB)
-   - If any artifact is missing or corrupt, display output and **abort immediately**.
+   - If any artifact is missing or corrupt, run `release_timer.py finish --aborted`, display output, and **abort immediately**.
 
 ---
 
 ### Step 3: Git Commit and Tag
-Once both Job 1 and Job 2 have passed with flying colors:
+Once both Build and Quality Gate have passed with flying colors:
 
-1. Stage all pending changes, updated version files, and changelog:
-   ```powershell
-   git add .
-   ```
-2. Commit with a standardized release message:
-   ```powershell
-   git commit -m "Release vX.Y.Z"
-   ```
-3. Create an annotated Git tag:
-   ```powershell
-   git tag -a vX.Y.Z -m "Release vX.Y.Z"
-   ```
-4. Push both the commit and tag to the remote repository:
-   ```powershell
-   git push origin main
-   git push origin vX.Y.Z
-   ```
+```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start git_commit_push
+git add .
+git commit -m "Release vX.Y.Z"
+git tag -a vX.Y.Z -m "Release vX.Y.Z"
+git push origin main
+git push origin vX.Y.Z
+py .agent/skills/release-version/scripts/release_timer.py step-end git_commit_push
+```
 
 ---
 
@@ -154,7 +154,9 @@ Once both Job 1 and Job 2 have passed with flying colors:
 Execute the project release publisher:
 
 ```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start publish_github
 py scripts/publish_release.py
+py .agent/skills/release-version/scripts/release_timer.py step-end publish_github
 ```
 
 *This script will:*
@@ -169,8 +171,10 @@ py scripts/publish_release.py
 Execute the Microsoft Store publisher script:
 
 ```powershell
+py .agent/skills/release-version/scripts/release_timer.py step-start publish_msstore
 py scripts/publish_msstore.py
 $msStoreExitCode = $LASTEXITCODE
+py .agent/skills/release-version/scripts/release_timer.py step-end publish_msstore
 ```
 
 - **Exit code `0`**: Uploaded and submitted `Output\OpeningFenixChess_vX.Y.Z_Store.msix` automatically via `msstore` CLI.
@@ -179,9 +183,16 @@ $msStoreExitCode = $LASTEXITCODE
 
 ---
 
-### Step 5: Summary & Confirmation
+### Step 5: Finish Timer, Summary & Confirmation
+Save the completed release timings for this PC:
+
+```powershell
+py .agent/skills/release-version/scripts/release_timer.py finish
+```
+
 Provide the user with a final summary containing:
 - New released version (e.g. `v1.3.2`)
+- Total release duration vs. estimated time (and note that timings were saved for this PC)
 - Local paths to all generated packages:
   - Private: `Output\OpeningFenix_Setup_vX.Y.Z_Private.exe`
   - Public: `Output\OpeningFenix_Setup_vX.Y.Z_Public.exe`

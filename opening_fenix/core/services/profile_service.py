@@ -35,6 +35,21 @@ def update_repertoire_name_globally(old_name: str, new_name: str):
             )
             settings_rows = cursor.rowcount
 
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('imported_games', 'user_deviation_items')"
+            )
+            existing_tables = {row[0] for row in cursor.fetchall()}
+            if "imported_games" in existing_tables:
+                cursor.execute(
+                    "UPDATE imported_games SET matched_repertoire = ? WHERE matched_repertoire = ?",
+                    (new_name, old_name)
+                )
+            if "user_deviation_items" in existing_tables:
+                cursor.execute(
+                    "UPDATE user_deviation_items SET repertoire_name = ? WHERE repertoire_name = ?",
+                    (new_name, old_name)
+                )
+
             conn.commit()
 
             if training_rows > 0 or settings_rows > 0:
@@ -88,6 +103,21 @@ def delete_repertoire_from_profiles_globally(repo_name: str) -> int:
                 (repo_name,)
             )
             td_count = cursor.rowcount
+
+            cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('imported_games', 'user_deviation_items')"
+            )
+            existing_tables = {row[0] for row in cursor.fetchall()}
+            if "user_deviation_items" in existing_tables:
+                cursor.execute(
+                    "DELETE FROM user_deviation_items WHERE repertoire_name = ?",
+                    (repo_name,)
+                )
+            if "imported_games" in existing_tables:
+                cursor.execute(
+                    "UPDATE imported_games SET matched_repertoire = NULL WHERE matched_repertoire = ?",
+                    (repo_name,)
+                )
 
             conn.commit()
 
