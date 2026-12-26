@@ -7,7 +7,11 @@ from opening_fenix.core.utils import get_user_dir, get_repertoire_db_path
 from opening_fenix.core.db.database import DatabaseManager
 from opening_fenix.core.db.meta_utils import get_meta
 from opening_fenix.core.services.analysis_service import run_db_analysis
-from opening_fenix.core.services.lichess_service import run_lichess_import, run_lichess_orphan_cleanup
+from opening_fenix.core.services.lichess_service import (
+    _count_missing_positions_by_elo,
+    run_lichess_import,
+    run_lichess_orphan_cleanup,
+)
 from opening_fenix.core.services.priority_service import calculate_priority_scores
 from opening_fenix.core.services.hole_finder_service import find_repertoire_transpositions, save_cached_transpositions
 from opening_fenix.core.logger import logger
@@ -239,21 +243,12 @@ class MaintenanceOrchestrator:
                 if self.repo_status_cb:
                     self.repo_status_cb(name, "lichess", 0, "Lichess...")
 
-                def on_lichess_progress(pct, *args):
-                    if not self.repo_status_cb: return
-                    if len(args) >= 2 and isinstance(args[0], int) and isinstance(args[1], int):
-                        cur, total = args[0], args[1]
-                        status_text = f"{cur}/{total}"
-                    elif len(args) == 1 and isinstance(args[0], str):
-                        status_text = args[0]
-                    else:
-                        status_text = f"{pct}%"
-                    self.repo_status_cb(name, "lichess", pct, status_text)
-
                 reuse_courses = bool(self.tasks.get('lichess_reuse_courses', False))
                 max_age = self.tasks.get('lichess_max_age_days', 180)
                 primary_elo, elo_list = self._resolve_repo_elos(cfg)
                 total_elos = len(elo_list)
+                elo_totals = _count_missing_positions_by_elo(name, elo_list) if total_elos > 1 else {}
+                done_before = 0
                 overall_success = True
 
                 for idx, curr_elo in enumerate(elo_list):
@@ -262,20 +257,39 @@ class MaintenanceOrchestrator:
                         break
                     slice_start = idx * 100.0 / total_elos
                     slice_span = 100.0 / total_elos
+                    elo_state = {"saw_counts": False, "last_cur": 0}
 
-                    def _make_progress_cb(s_start=slice_start, s_span=slice_span, i=idx, tot_e=total_elos):
+                    def _make_progress_cb(
+                        s_start=slice_start, s_span=slice_span,
+                        elo_key=curr_elo, st=elo_state
+                    ):
                         def _cb(pct, *args):
                             if not self.repo_status_cb:
                                 return
                             if len(args) >= 2 and isinstance(args[0], int) and isinstance(args[1], int):
-                                status_text = f"{args[0]}/{args[1]}"
-                            elif len(args) == 1 and isinstance(args[0], str):
-                                status_text = args[0]
+                                if total_elos > 1:
+                                    cur, tot = args[0], args[1]
+                                    st["saw_counts"] = True
+                                    st["last_cur"] = cur
+                                    elo_totals[elo_key] = tot
+                                    combined_total = sum(elo_totals.values())
+                                    combined_cur = done_before + cur
+                                    scaled_pct = int(combined_cur * 100 / combined_total) if combined_total > 0 else pct
+                                    status_text = f"{combined_cur}/{combined_total}"
+                                else:
+                                    scaled_pct = int(args[0] * 100 / args[1]) if args[1] > 0 else pct
+                                    status_text = f"{args[0]}/{args[1]}"
                             else:
-                                status_text = f"{pct}%"
-                            if tot_e > 1:
-                                status_text = f"[{i + 1}/{tot_e}] {status_text}"
-                            scaled_pct = int(s_start + pct * (s_span / 100.0))
+                                if total_elos > 1:
+                                    combined_total = sum(elo_totals.values())
+                                    if combined_total > 0:
+                                        cur_for_elo = st["last_cur"] if st["saw_counts"] else int(pct * elo_totals.get(elo_key, 0) / 100.0)
+                                        scaled_pct = int((done_before + cur_for_elo) * 100 / combined_total)
+                                    else:
+                                        scaled_pct = int(s_start + pct * (s_span / 100.0))
+                                else:
+                                    scaled_pct = pct
+                                status_text = args[0] if (len(args) == 1 and isinstance(args[0], str)) else f"{scaled_pct}%"
                             self.repo_status_cb(name, "lichess", scaled_pct, status_text)
                         return _cb
 
@@ -288,6 +302,11 @@ class MaintenanceOrchestrator:
                     if curr_elo != primary_elo:
                         kwargs["preserve_primary_elo"] = True
                     ok, _msg = run_lichess_import(name, curr_elo, **kwargs)
+                    if total_elos > 1:
+                        if elo_state["saw_counts"]:
+                            done_before += elo_state["last_cur"]
+                        else:
+                            elo_totals[curr_elo] = 0
                     if not ok:
                         overall_success = False
                         if self.check_cancel and self.check_cancel():

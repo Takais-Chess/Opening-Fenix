@@ -26,7 +26,7 @@ from opening_fenix.core.services.bundled_repertoire_update_service import (
 )
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, set_consistent_icon
+from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon
 
 
 def format_diff_lines(diff: RepertoireDiffSummary) -> List[str]:
@@ -148,8 +148,9 @@ class BundledRepertoireUpdateDialog(QDialog):
         self.setWindowTitle(
             tr_ui("bundle_update.window_title", "Opening Fenix – Kurs-Updates verfügbar")
         )
-        self.setMinimumSize(scale(740), scale(560))
-        self.resize(scale(800), scale(640))
+        self.setMinimumSize(scale(860), scale(580))
+        self.resize(scale(940), scale(660))
+        self.setStyleSheet(get_bw_glass_style())
         set_consistent_icon(self)
 
         self._init_ui()
@@ -218,14 +219,20 @@ class BundledRepertoireUpdateDialog(QDialog):
         bulk_row.addWidget(lbl_bulk)
 
         btn_keep_all = QPushButton(tr_ui("bundle_update.bulk_keep_all", "Alle behalten"))
+        btn_keep_all.setProperty("class", "SmallBtn")
+        btn_keep_all.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_keep_all.clicked.connect(lambda: self._set_all_actions(ACTION_KEEP))
         bulk_row.addWidget(btn_keep_all)
 
         btn_merge_all = QPushButton(tr_ui("bundle_update.bulk_merge_all", "Alle zusammenführen"))
+        btn_merge_all.setProperty("class", "SmallBtn")
+        btn_merge_all.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_merge_all.clicked.connect(lambda: self._set_all_actions(ACTION_MERGE))
         bulk_row.addWidget(btn_merge_all)
 
         btn_replace_all = QPushButton(tr_ui("bundle_update.bulk_replace_all", "Alle ersetzen"))
+        btn_replace_all.setProperty("class", "SmallBtn")
+        btn_replace_all.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_replace_all.clicked.connect(lambda: self._set_all_actions(ACTION_REPLACE))
         bulk_row.addWidget(btn_replace_all)
 
@@ -291,6 +298,8 @@ class BundledRepertoireUpdateDialog(QDialog):
         btn_preset_protect = QPushButton(
             tr_ui("bundle_update.preset_protect_mine", "Eigene Änderungen schützen")
         )
+        btn_preset_protect.setProperty("class", "SmallBtn")
+        btn_preset_protect.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_preset_protect.setToolTip(
             tr_ui(
                 "bundle_update.preset_protect_mine_tip",
@@ -303,6 +312,8 @@ class BundledRepertoireUpdateDialog(QDialog):
         btn_preset_take = QPushButton(
             tr_ui("bundle_update.preset_take_updates", "Kurs-Updates übernehmen")
         )
+        btn_preset_take.setProperty("class", "SmallBtn")
+        btn_preset_take.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_preset_take.setToolTip(
             tr_ui(
                 "bundle_update.preset_take_updates_tip",
@@ -381,6 +392,15 @@ class BundledRepertoireUpdateDialog(QDialog):
         )
         grid.addWidget(self.combo_extra_files, 1, 3)
 
+        for opt_combo in (
+            self.combo_comments,
+            self.combo_levels,
+            self.combo_annotations,
+            self.combo_extra_files,
+        ):
+            opt_combo.setMinimumWidth(scale(220))
+            opt_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
         m_lay.addLayout(grid)
@@ -391,6 +411,7 @@ class BundledRepertoireUpdateDialog(QDialog):
         footer.setSpacing(scale(10))
 
         btn_later = QPushButton(tr_ui("bundle_update.btn_later", "Später entscheiden"))
+        btn_later.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_later.clicked.connect(self.reject)
         footer.addWidget(btn_later)
 
@@ -457,7 +478,8 @@ class BundledRepertoireUpdateDialog(QDialog):
             ACTION_REPLACE,
         )
         combo.setCurrentIndex(0)  # Safe default: Keep current
-        combo.setMinimumWidth(scale(230))
+        combo.setMinimumWidth(scale(275))
+        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         combo.currentIndexChanged.connect(self._update_merge_panel_visibility)
         self._action_combos[diff.repo_name] = combo
         top_row.addWidget(combo)

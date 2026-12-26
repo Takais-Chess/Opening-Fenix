@@ -2,10 +2,13 @@ from PyQt6.QtWidgets import QWidget, QSizePolicy
 from PyQt6.QtGui import QPainter, QColor, QPen, QPixmap
 from PyQt6.QtCore import Qt, QRectF
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.styles import is_dark_mode
 
 _COL_TRACK = QColor("#e0e0e0")
+_COL_TRACK_DARK = QColor("#2c323e")
 _COL_NEW = QColor("#a1a1aa")
 _COL_DUE = QColor("#f59e0b")
+_COL_DUE_DARK = QColor("#d49434")
 _COL_LEARNED = QColor("#2e7d32")
 
 
@@ -39,6 +42,7 @@ class PieChartWidget(QWidget):
         new_c = self.data.get("new", 0)
         due_c = self.data.get("due", 0)
         learned_c = self.data.get("learned", 0)
+        dark = is_dark_mode()
         cache_key = (
             w,
             h,
@@ -49,6 +53,7 @@ class PieChartWidget(QWidget):
             self.show_text,
             self.show_due_dot,
             self.font().key(),
+            dark,
         )
 
         if self._cached_key != cache_key or self._cached_pixmap is None:
@@ -66,7 +71,7 @@ class PieChartWidget(QWidget):
             thickness = side * 0.20
             arc_rect = outer_rect.adjusted(thickness / 2, thickness / 2, -thickness / 2, -thickness / 2)
 
-            pen_track = QPen(_COL_TRACK, thickness)
+            pen_track = QPen(_COL_TRACK_DARK if dark else _COL_TRACK, thickness)
             pen_track.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen_track)
             p.drawArc(arc_rect, 0, 360 * 16)
@@ -82,9 +87,10 @@ class PieChartWidget(QWidget):
                     p.drawArc(arc_rect, int(start_angle), int(new_angle * 16))
                     start_angle += new_angle * 16
 
+                due_col = _COL_DUE_DARK if dark else _COL_DUE
                 due_angle = (due_c / total) * 360
                 if due_angle > 0:
-                    pen = QPen(_COL_DUE, thickness)
+                    pen = QPen(due_col, thickness)
                     pen.setCapStyle(Qt.PenCapStyle.FlatCap)
                     p.setPen(pen)
                     p.drawArc(arc_rect, int(start_angle), int(due_angle * 16))
@@ -107,7 +113,7 @@ class PieChartWidget(QWidget):
                         dot_diameter,
                     )
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(_COL_DUE)
+                    p.setBrush(due_col)
                     p.drawEllipse(dot_rect)
 
                 if self.show_text:
@@ -126,7 +132,7 @@ class PieChartWidget(QWidget):
                     font.setPointSize(int(side * 0.35) if side < 100 else int(side * font_factor))
                     font.setBold(True)
                     p.setFont(font)
-                    p.setPen(_COL_DUE)
+                    p.setPen(due_col)
                     p.drawText(outer_rect, Qt.AlignmentFlag.AlignCenter, due_str)
 
                     if side >= 100:

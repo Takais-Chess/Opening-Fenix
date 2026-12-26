@@ -174,7 +174,7 @@ def _resolve_variation_allowed_pids(session: Session, variation_filter) -> Optio
 def run_hole_finder_task(repo_name, is_test, threshold, elo_range, mode="holes", level=None, find_rare=False,
                         engine_path=None, threads_count=1, item_callback=None, cancel_check=None, engine=None,
                         depth=18, progress_callback=None, recheck_unadded: bool = False, hash_size: Optional[int] = None,
-                        variation_filter=None, max_ply: Optional[int] = None):
+                        variation_filter=None, max_ply: Optional[int] = None, max_results: Optional[int] = None):
     """
     Stand-alone task to find repertoire holes or priority mismatches.
     Creates its own DB session for thread safety.
@@ -196,6 +196,7 @@ def run_hole_finder_task(repo_name, is_test, threshold, elo_range, mode="holes",
                 hash_size=hash_size,
                 variation_filter=variation_filter,
                 max_ply=max_ply,
+                max_results=max_results,
             )
         elif mode == "unanswered":
             return find_unanswered_moves(
@@ -253,14 +254,15 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                           cache_service: Optional[EngineCacheService] = None,
                           hash_size: Optional[int] = None,
                           variation_filter=None,
-                          max_ply: Optional[int] = None):
+                          max_ply: Optional[int] = None,
+                          max_results: Optional[int] = None):
     """Ported logic from CreatorBackend.find_repertoire_holes"""
     threshold_val = threshold / 100.0
     allowed_pids = _resolve_variation_allowed_pids(session, variation_filter)
     
     # Get Repertoire Color
     m = session.query(Metadata).filter_by(key="color").first()
-    user_turn_char = m.value if m else 'w'
+    user_turn_char = m.value[0].lower() if (m and m.value) else 'w'
 
     # 1. Pre-fetch
     all_moves_db = session.query(Move).all()
@@ -372,7 +374,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                         "ply_depth": d,
                     })
 
-            if p_reach < threshold_val:
+            if p_reach <= 0.0 or p_reach < threshold_val:
                 continue
 
             if is_user:
@@ -436,7 +438,8 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                                     reach_probs[m.to_position_id] = max(reach_probs.get(m.to_position_id, 0.0), p_total)
                                 break
                     else:
-                        if p_total >= threshold_val and not is_exempt and pos_matches_filter:
+                        meets_threshold = (p_total > 0.0) if threshold_val <= 0.0 else (p_total >= threshold_val)
+                        if meets_threshold and not is_exempt and pos_matches_filter:
                             move_san = stats.get('san')
                             if not move_san:
                                 try:
@@ -459,6 +462,8 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                             })
 
     holes.sort(key=lambda x: x['popularity'], reverse=True)
+    if max_results is not None and max_results > 0 and len(holes) > max_results:
+        holes = holes[:max_results]
 
     # Engine loss evaluation & live streaming
     if (engine or (engine_path and os.path.exists(engine_path))) and holes:
@@ -741,7 +746,7 @@ def find_unanswered_moves(session: Session, threshold: float = 0.0,
             rep_moves = rep_moves_from.get(pid, [])
             p_reach = reach_probs.get(pid, 0.0)
 
-            if p_reach < threshold_val:
+            if p_reach <= 0.0 or p_reach < threshold_val:
                 continue
 
             if not rep_moves:

@@ -57,7 +57,8 @@ class CreatorPagesMixin:
 
         layout.addWidget(self._make_page_header(
             tr_ui("settings.nav_creator_identity", "📋 Repertoire-Identität & Level"),
-            tr_ui("settings.creator_identity_page_sub", "Verwalte Kurs-Metadaten, Spielerfarbe, Prio-Elo, Cover-Bild und die mehrstufige Level-Struktur.")
+            tr_ui("settings.creator_identity_page_sub", "Verwalte Kurs-Metadaten, Spielerfarbe, Prio-Elo, Cover-Bild und die mehrstufige Level-Struktur."),
+            help_topic_id="levels",
         ))
 
         # Identity Card
@@ -1422,7 +1423,8 @@ class CreatorPagesMixin:
         layout.addWidget(self._make_page_header(
             tr_ui("settings.page_cr_imex_title", "Import & Export"),
             tr_ui("settings.page_cr_imex_sub", "Importiere PGN-Dateien oder Chessable-Kurse und exportiere dein Repertoire in verschiedenen Formaten."),
-            tr_ui("settings.badge_cr_imex", "🛠️ Creator · Datenaustausch")
+            tr_ui("settings.badge_cr_imex", "🛠️ Creator · Datenaustausch"),
+            help_topic_id="imports_exports",
         ))
 
         g_imp = QGroupBox(tr_widget("repo_settings.import_title", "📥 Import"))
@@ -1746,7 +1748,8 @@ class CreatorPagesMixin:
         layout.addWidget(self._make_page_header(
             tr_ui("repo_settings.backups_title", "Repertoire-Backups & Wiederherstellung"),
             tr_ui("repo_settings.backups_sub", "Automatische und manuelle Sicherungspunkte deines Repertoires inklusive aller Partien, Kommentare und PGN-Ressourcen."),
-            tr_ui("settings.badge_cr_backups", "🛠️ Creator · Backups")
+            tr_ui("settings.badge_cr_backups", "🛠️ Creator · Backups"),
+            help_topic_id="cloud_sync",
         ))
 
         h_bar = QHBoxLayout()
@@ -2054,7 +2057,8 @@ class CreatorPagesMixin:
         layout.addWidget(self._make_page_header(
             tr_ui("settings.page_cr_tools_title", "Verschiedene Tools & Level-Optimierung"),
             tr_ui("settings.page_cr_tools_sub", "Bereinige Kommentare, stufe wichtige Züge intelligent hoch oder bereinige seltene Nebenvarianten."),
-            tr_ui("settings.badge_cr_tools", "🛠️ Creator · Werkzeuge")
+            tr_ui("settings.badge_cr_tools", "🛠️ Creator · Werkzeuge"),
+            help_topic_id="priorities",
         ))
 
         # 🧹 Comments Cleaning & Translation

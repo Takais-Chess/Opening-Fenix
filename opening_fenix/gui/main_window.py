@@ -39,7 +39,7 @@ from opening_fenix.gui.widgets.tour_overlay import GuidedTourOverlay
 CreatorWindow = None
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_main_window_style, COLORS, set_consistent_icon, get_settings_gear_icon, bring_window_to_front
+from opening_fenix.gui.styles import get_main_window_style, COLORS, set_consistent_icon, get_settings_gear_icon, get_theme_adapted_icon, bring_window_to_front, install_global_no_wheel_filter
 
 from opening_fenix.gui.widgets.title_bar import CustomTitleBar
 from opening_fenix.gui.scaling import scale
@@ -167,6 +167,7 @@ class MainWindow(QMainWindow):
     _preload_stats_ready_signal = pyqtSignal(str, int)
     def __init__(self, profile_name):
         super().__init__()
+        install_global_no_wheel_filter()
         self.profile_name = profile_name
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
         
@@ -251,8 +252,10 @@ class MainWindow(QMainWindow):
 
         self.setStyleSheet(get_main_window_style())
         self.init_ui()
+        from opening_fenix.core.keybindings import get_keybindings
+        self._keybindings = get_keybindings(get_config_dict().get("keybindings"))
         self._arrow_key_filter = WindowArrowKeyFilter(
-            self, self._handle_arrow_key, watch_window=True
+            self, self._handle_arrow_key, watch_window=True, intercept_all_keys=True
         )
         # Lazy load sounds to ensure audio system is initialized within the event loop
         QTimer.singleShot(200, self.init_sounds)
@@ -513,6 +516,14 @@ class MainWindow(QMainWindow):
             self.change_repertoire(active_repo, refresh_buttons=False)
         self.refresh_online_games_ui()
 
+    def apply_theme_stylesheet(self):
+        self.setStyleSheet(get_main_window_style())
+        if hasattr(self, "btn_lichess") and self.btn_lichess is not None:
+            lichess_icon_path = os.path.join(get_base_path(), "assets", "Icons", "lichess.png")
+            if os.path.exists(lichess_icon_path):
+                self.btn_lichess.setIcon(get_theme_adapted_icon(lichess_icon_path, 24))
+        self.apply_theme()
+
     def init_ui(self):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
@@ -525,6 +536,11 @@ class MainWindow(QMainWindow):
         self.custom_title_bar = CustomTitleBar(self, title=f" {display_profile_name}")
         self.custom_title_bar.setFixedHeight(scale(65))
         main_layout.addWidget(self.custom_title_bar)
+
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        from opening_fenix.gui.dialogs.help_dialog import open_help_handbook
+        self.help_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F1), self)
+        self.help_shortcut.activated.connect(lambda: open_help_handbook(self))
 
 
         top_layout = QHBoxLayout()
@@ -742,7 +758,7 @@ class MainWindow(QMainWindow):
         self.btn_lichess.setObjectName("ActionButton")
         lichess_icon_path = os.path.join(get_base_path(), "assets", "Icons", "lichess.png")
         if os.path.exists(lichess_icon_path):
-            self.btn_lichess.setIcon(QIcon(lichess_icon_path))
+            self.btn_lichess.setIcon(get_theme_adapted_icon(lichess_icon_path, 24))
             self.btn_lichess.setIconSize(QSize(scale(24), scale(24)))
         else:
 
@@ -2829,23 +2845,29 @@ class MainWindow(QMainWindow):
         self.btn_auto_continue.setChecked(not self.training_manager.get_setting("stop_at_variation_end"))
 
     def apply_theme(self):
+        from opening_fenix.gui.styles import get_effective_design_setting
         cfg = get_config_dict()
-        t_name = self.training_manager.get_setting("theme") or cfg.get("theme") or "Braun (Klassisch)"
-        c_light = self.training_manager.get_setting("custom_board_light") or cfg.get("custom_board_light")
-        c_dark = self.training_manager.get_setting("custom_board_dark") or cfg.get("custom_board_dark")
+
+        def _eff(k, fallback=None):
+            raw = self.training_manager.get_setting(k)
+            if raw is None:
+                raw = cfg.get(k, fallback)
+            return get_effective_design_setting(k, raw, cfg)
+
+        t_name = _eff("theme", "Braun (Klassisch)") or "Braun (Klassisch)"
+        c_light = _eff("custom_board_light")
+        c_dark = _eff("custom_board_dark")
         c_themes = self.training_manager.get_setting("custom_board_themes")
         if not isinstance(c_themes, dict):
             c_themes = cfg.get("custom_board_themes")
         self.board_widget.set_theme(t_name, custom_light=c_light, custom_dark=c_dark, custom_themes=c_themes)
 
-        hl_color = self.training_manager.get_setting("highlight_color") or cfg.get("highlight_color") or "Gelb (Standard)"
-        c_hl_hex = self.training_manager.get_setting("custom_highlight_color") or cfg.get("custom_highlight_color")
-        c_hl_op = self.training_manager.get_setting("custom_highlight_opacity")
-        if c_hl_op is None:
-            c_hl_op = cfg.get("custom_highlight_opacity")
+        hl_color = _eff("highlight_color", "Gelb (Standard)") or "Gelb (Standard)"
+        c_hl_hex = _eff("custom_highlight_color")
+        c_hl_op = _eff("custom_highlight_opacity")
         self.board_widget.set_highlight_color(hl_color, custom_hex=c_hl_hex, custom_opacity_pct=c_hl_op)
 
-        p_set = self.training_manager.get_setting("piece_set") or cfg.get("piece_set") or "merida"
+        p_set = _eff("piece_set", "merida") or "merida"
         p_scale = self.training_manager.get_setting("piece_scale")
         if p_scale is None:
             p_scale = cfg.get("piece_scale", 100)
@@ -2857,22 +2879,12 @@ class MainWindow(QMainWindow):
             show_legal = cfg.get("show_legal_moves", True)
         self.board_widget.set_show_legal_moves(bool(show_legal))
 
-        sol_color = self.training_manager.get_setting("solution_arrow_color")
-        if not sol_color:
-            sol_color = cfg.get("solution_arrow_color", "#81CDFF")
-        sol_opacity = self.training_manager.get_setting("solution_arrow_opacity")
-        if sol_opacity is None:
-            sol_opacity = cfg.get("solution_arrow_opacity", 90)
-        sol_outline = self.training_manager.get_setting("solution_arrow_outline")
-        if sol_outline is None:
-            sol_outline = cfg.get("solution_arrow_outline", True)
-        sol_outline_width = self.training_manager.get_setting("solution_arrow_outline_width")
-        if sol_outline_width is None:
-            sol_outline_width = cfg.get("solution_arrow_outline_width", 100)
-        sol_thickness = self.training_manager.get_setting("solution_arrow_thickness")
-        if sol_thickness is None:
-            sol_thickness = cfg.get("solution_arrow_thickness", 50)
-        sol_style = self.training_manager.get_setting("solution_arrow_style") or cfg.get("solution_arrow_style", "lichess")
+        sol_color = _eff("solution_arrow_color", "#81CDFF") or "#81CDFF"
+        sol_opacity = _eff("solution_arrow_opacity", 90)
+        sol_outline = _eff("solution_arrow_outline", True)
+        sol_outline_width = _eff("solution_arrow_outline_width", 100)
+        sol_thickness = _eff("solution_arrow_thickness", 50)
+        sol_style = _eff("solution_arrow_style", "lichess") or "lichess"
         self.board_widget.set_solution_arrow_style(
             color=sol_color,
             opacity=sol_opacity,
@@ -2882,25 +2894,15 @@ class MainWindow(QMainWindow):
             style=sol_style,
         )
 
-        draw_palette = self.training_manager.get_setting("drawing_palette") or cfg.get("drawing_palette", "modern")
-        draw_custom = self.training_manager.get_setting("drawing_custom_colors") or cfg.get("drawing_custom_colors")
-        draw_hl_style = self.training_manager.get_setting("drawing_highlight_style") or cfg.get("drawing_highlight_style", "frame")
-        draw_frame_fill = self.training_manager.get_setting("drawing_frame_fill_enabled")
-        if draw_frame_fill is None:
-            draw_frame_fill = cfg.get("drawing_frame_fill_enabled", False)
-        draw_frame_op = self.training_manager.get_setting("drawing_frame_fill_opacity")
-        if draw_frame_op is None:
-            draw_frame_op = cfg.get("drawing_frame_fill_opacity", 15)
-        draw_arr_op = self.training_manager.get_setting("drawing_arrow_opacity")
-        if draw_arr_op is None:
-            draw_arr_op = cfg.get("drawing_arrow_opacity", 100)
-        draw_hl_op = self.training_manager.get_setting("drawing_highlight_opacity")
-        if draw_hl_op is None:
-            draw_hl_op = cfg.get("drawing_highlight_opacity", 100)
-        draw_thick = self.training_manager.get_setting("drawing_arrow_thickness")
-        if draw_thick is None:
-            draw_thick = cfg.get("drawing_arrow_thickness", 7)
-        draw_arr_style = self.training_manager.get_setting("drawing_arrow_style") or cfg.get("drawing_arrow_style", "lichess")
+        draw_palette = _eff("drawing_palette", "modern") or "modern"
+        draw_custom = _eff("drawing_custom_colors")
+        draw_hl_style = _eff("drawing_highlight_style", "frame") or "frame"
+        draw_frame_fill = _eff("drawing_frame_fill_enabled", False)
+        draw_frame_op = _eff("drawing_frame_fill_opacity", 15)
+        draw_arr_op = _eff("drawing_arrow_opacity", 100)
+        draw_hl_op = _eff("drawing_highlight_opacity", 100)
+        draw_thick = _eff("drawing_arrow_thickness", 7)
+        draw_arr_style = _eff("drawing_arrow_style", "lichess") or "lichess"
         self.board_widget.set_drawing_style(
             palette=draw_palette,
             custom_colors=draw_custom,
@@ -2912,6 +2914,11 @@ class MainWindow(QMainWindow):
             arrow_thickness=draw_thick,
             arrow_style=draw_arr_style,
         )
+        if hasattr(self.board_widget, "set_drawing_keybindings"):
+            draw_kb = self.training_manager.get_setting("drawing_keybindings")
+            if draw_kb is None:
+                draw_kb = cfg.get("drawing_keybindings")
+            self.board_widget.set_drawing_keybindings(draw_kb)
 
     def set_master_volume(self, volume):
         if hasattr(self, 'sounds'):
@@ -3314,9 +3321,74 @@ class MainWindow(QMainWindow):
                 self.board_widget.update_animation_metrics()
             self._fit_board_splitter()
 
+    def reload_keybindings(self):
+        """Reloads keyboard shortcuts and drawing modifiers from active config."""
+        from opening_fenix.core.keybindings import get_keybindings
+        cfg = get_config_dict()
+        raw_kb = cfg.get("keybindings")
+        self._keybindings = get_keybindings(raw_kb)
+        if hasattr(self, "board_widget") and self.board_widget and hasattr(self.board_widget, "set_drawing_keybindings"):
+            self.board_widget.set_drawing_keybindings(cfg.get("drawing_keybindings"))
+
     def _handle_arrow_key(self, obj, event) -> bool:
-        """Disable arrow-key widget navigation/scrolling inside the Trainer window."""
-        return True
+        """Handles configured Trainer shortcuts while preserving arrow-key scroll suppression."""
+        tour = getattr(self, "tour", None)
+        if tour is not None and not sip.isdeleted(tour):
+            try:
+                if tour.isVisible():
+                    return False
+            except RuntimeError:
+                pass
+
+        from opening_fenix.core.keybindings import get_keybindings
+        from opening_fenix.gui.widgets.common import key_event_to_sequence_str
+
+        bindings = getattr(self, "_keybindings", None)
+        if not isinstance(bindings, dict):
+            bindings = get_keybindings(get_config_dict().get("keybindings"))
+            self._keybindings = bindings
+
+        seq = key_event_to_sequence_str(event)
+        if seq:
+            if seq == bindings.get("trainer.primary_action"):
+                btn = getattr(self, "btn_smart", None)
+                if btn is not None and btn.isEnabled():
+                    self.on_smart_click()
+                    return True
+            elif seq == bindings.get("trainer.mouse_slip_undo"):
+                btn = getattr(self, "btn_mouse_slip", None)
+                if btn is not None and btn.isVisible() and btn.isEnabled():
+                    self.on_mouse_slip_undo()
+                    return True
+            elif seq == bindings.get("trainer.toggle_learn_mode"):
+                btn = getattr(self, "btn_learn_new", None)
+                if btn is not None and btn.isEnabled():
+                    btn.click()
+                    return True
+            elif seq == bindings.get("trainer.toggle_auto_continue"):
+                btn = getattr(self, "btn_auto_continue", None)
+                if btn is not None and btn.isEnabled():
+                    btn.click()
+                    return True
+            elif seq == bindings.get("trainer.flip_board"):
+                if hasattr(self, "board_widget") and self.board_widget:
+                    self.board_widget.flipped = not self.board_widget.flipped
+                    self.board_widget.update()
+                    return True
+            elif seq == bindings.get("trainer.open_lichess"):
+                if hasattr(self, "open_lichess_analysis"):
+                    self.open_lichess_analysis()
+                    return True
+            elif seq == bindings.get("trainer.open_creator"):
+                if hasattr(self, "open_creator_at_current_position"):
+                    self.open_creator_at_current_position(chess.STARTING_FEN)
+                    return True
+            elif seq == bindings.get("global.open_settings"):
+                if hasattr(self, "open_settings"):
+                    self.open_settings()
+                    return True
+
+        return event.key() in WindowArrowKeyFilter.ARROW_KEYS
 
     def closeEvent(self, event):
         """Clean up resources before closing."""

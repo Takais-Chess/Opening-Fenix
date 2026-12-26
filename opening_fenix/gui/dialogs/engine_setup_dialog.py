@@ -136,12 +136,13 @@ class EngineActionDialog(QDialog):
 
         btn_cancel = QPushButton(tr_ui("common.cancel", "Abbrechen"))
         btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.setMinimumHeight(scale(32))
         btn_cancel.setStyleSheet(f"""
             QPushButton {{
                 background-color: transparent;
                 color: #666;
                 border: 1px solid rgba(0,0,0,0.15);
-                border-radius: {scale(14)}px;
+                border-radius: {scale(10)}px;
                 padding: {scale(6)}px {scale(16)}px;
                 font-size: {scale(12)}px;
             }}

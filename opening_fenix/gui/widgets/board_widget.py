@@ -289,38 +289,13 @@ def drawing_thickness_to_scale(value) -> float:
     curved = 0.65 * t + 0.35 * (t ** 3)
     return float(2.0 ** (0.65 * curved))  # ~0.64x at 0, 1.00x at 50, ~1.57x at 100
 
-# Centralized drawing keybinding definitions (designed to be overridden by a future Keybindings Settings menu)
-DEFAULT_DRAWING_KEYBINDINGS = {
-    "green": [],
-    "red": ["Alt"],
-    "yellow": ["Ctrl"],
-    "blue": ["Shift"],
-    "orange": ["Ctrl", "Alt"],
-}
-
-
-def get_drawing_keybindings(custom_bindings=None) -> dict:
-    """Returns active modifier keybindings for each drawing color slot (green/red/yellow/blue/orange)."""
-    result = {k: list(v) for k, v in DEFAULT_DRAWING_KEYBINDINGS.items()}
-    if isinstance(custom_bindings, dict):
-        for k, v in custom_bindings.items():
-            if k in result and isinstance(v, (list, tuple)):
-                result[k] = [str(m) for m in v]
-    return result
-
-
-def format_drawing_shortcut(modifiers: list, lang: str = "de") -> str:
-    """Formats a modifier list + Right-Click into a localized human-readable shortcut label."""
-    is_de = str(lang or "de").lower().startswith("de")
-    rmb = "Rechtsklick" if is_de else "Right-Click"
-    mod_map = {
-        "Ctrl": "Strg" if is_de else "Ctrl",
-        "Alt": "Alt",
-        "Shift": "Shift",
-    }
-    parts = [mod_map.get(m, m) for m in (modifiers or [])]
-    parts.append(rmb)
-    return " + ".join(parts)
+# Centralized drawing keybinding definitions (re-exported from core.keybindings)
+from opening_fenix.core.keybindings import (  # noqa: E402, F401
+    DEFAULT_DRAWING_KEYBINDINGS,
+    get_drawing_keybindings,
+    format_drawing_shortcut,
+    resolve_drawing_color_for_modifiers,
+)
 
 
 ARROW_STYLE_CHOICES = ("lichess", "chessbase", "chevron", "hollow")
@@ -909,6 +884,7 @@ class ChessBoardWidget(QWidget):
         self.drawing_highlight_opacity = 100     # 0-100
         self.drawing_arrow_thickness = 7         # 0-100 non-linear slider (7 -> 70%)
         self.drawing_arrow_style = "lichess"     # 'lichess' | 'chessbase' | 'chevron' | 'hollow'
+        self.drawing_keybindings = get_drawing_keybindings()
         self.clear_drawings_on_left_click = True
         self.is_drawing = False
         self.drawing_start_sq = None
@@ -1170,20 +1146,22 @@ class ChessBoardWidget(QWidget):
         file = 7 - col if self.flipped else col
         return chess.square(file, rank)
 
+    def set_drawing_keybindings(self, custom_bindings=None):
+        """Updates active modifier bindings for right-click drawing colors."""
+        self.drawing_keybindings = get_drawing_keybindings(custom_bindings)
+
     def _get_draw_color_name(self, modifiers):
-        """Maps keyboard modifiers to ChessBase standard arrow/highlight colors."""
-        has_ctrl = bool(modifiers & Qt.KeyboardModifier.ControlModifier)
-        has_alt = bool(modifiers & Qt.KeyboardModifier.AltModifier)
-        has_shift = bool(modifiers & Qt.KeyboardModifier.ShiftModifier)
-        if (has_ctrl and has_alt) or (has_shift and has_alt):
-            return "orange"
-        if has_alt:
-            return "red"
-        if has_ctrl:
-            return "yellow"
-        if has_shift:
-            return "blue"
-        return "green"
+        """Maps keyboard modifiers to arrow/highlight color using configured drawing_keybindings."""
+        pressed = []
+        if modifiers & Qt.KeyboardModifier.ControlModifier:
+            pressed.append("Ctrl")
+        if modifiers & Qt.KeyboardModifier.AltModifier:
+            pressed.append("Alt")
+        if modifiers & Qt.KeyboardModifier.ShiftModifier:
+            pressed.append("Shift")
+        return resolve_drawing_color_for_modifiers(
+            pressed, getattr(self, "drawing_keybindings", None)
+        )
 
     def clear_user_drawings(self, emit_signal=True):
         """Clears all user-drawn arrows and square highlights."""

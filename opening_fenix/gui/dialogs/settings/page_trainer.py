@@ -38,7 +38,8 @@ class TrainerPagesMixin:
         layout.addWidget(self._make_page_header(
             tr_ui("settings.nav_trainer_repos", "📚 Repertoire-Konfiguration"),
             tr_ui("settings.trainer_repos_page_sub", "Aktiviere deine Trainings-Kurse, wähle das aktive Ziel-Level pro Kurs und prüfe detaillierte Repertoire-Statistiken."),
-            badge_text=tr_ui("settings.badge_trainer_repos", "🎯 Trainer · Kurse")
+            badge_text=tr_ui("settings.badge_trainer_repos", "🎯 Trainer · Kurse"),
+            help_topic_id="levels",
         ))
 
         # Repertoire-Cards Bereich mit weißem Hintergrund
@@ -668,7 +669,8 @@ class TrainerPagesMixin:
         layout.addWidget(self._make_page_header(
             tr_ui("settings.nav_trainer_behavior", "🎯 Trainingsverhalten"),
             tr_ui("settings.trainer_behavior_page_sub", "Konfiguriere Leitner Spaced-Repetition Intervalle, Alternativ-Zug-Wertung und Sitzungs-Limits."),
-            badge_text=tr_ui("settings.badge_trainer_srs", "🎯 Trainer · SRS")
+            badge_text=tr_ui("settings.badge_trainer_srs", "🎯 Trainer · SRS"),
+            help_topic_id="srs_leitner",
         ))
 
         # 1. Spaced Repetition Intervals Card

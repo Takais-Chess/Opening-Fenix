@@ -2140,6 +2140,19 @@ def test_add_all_1move_transpositions_button_and_batch_add(creator_window, qapp,
     assert len(creator_window._global_transpos_results) == 1
     assert creator_window._global_transpos_results[0]["depth"] == 2
 
+    # Verify the rendered table was rebuilt and no longer shows the added 1-move rows
+    # in the global section (only the 1 remaining 2-move transposition below the separator)
+    sep_row = creator_window._find_transpos_separator_row()
+    assert sep_row != -1
+    global_rows = [
+        creator_window.table_transpositions.item(r, 0).data(256 + 10)  # Qt.ItemDataRole.UserRole + 10
+        for r in range(sep_row + 1, creator_window.table_transpositions.rowCount())
+    ]
+    assert len(global_rows) == 1
+    assert global_rows[0] is not None
+    assert global_rows[0].get("depth") == 2
+    assert "1" in creator_window.table_transpositions.item(sep_row, 0).text()
+
     # Verify DB now has both moves in the repertoire at their suggested levels
     clean_orig = " ".join(f_orig.split()[:4])
     pos_orig_db = session.query(Position).filter_by(fen=clean_orig).first()

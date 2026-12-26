@@ -44,7 +44,8 @@ class GeneralPagesMixin:
 
         layout.addWidget(self._make_page_header(
             tr_ui("settings.nav_engine_apis", "🤖 Schach-Engine, Lichess APIs & Fairplay"),
-            tr_ui("settings.engine_page_sub", "Verbinde Stockfish für lokale Stellungsanalysen und verwalte deinen Lichess API-Zugang sowie den Fairplay-Schutz.")
+            tr_ui("settings.engine_page_sub", "Verbinde Stockfish für lokale Stellungsanalysen und verwalte deinen Lichess API-Zugang sowie den Fairplay-Schutz."),
+            help_topic_id="mistakes_lichess",
         ))
 
         # 🤖 Stockfish Engine Card
@@ -153,8 +154,8 @@ class GeneralPagesMixin:
 
         layout.addWidget(g_engine)
 
-        # 🌐 Lichess API & Fairplay Lockout
-        g_lich = QGroupBox(tr_widget("settings.lichess_fairplay_title", "🌐 Lichess API & Fairplay Lockout"))
+        # 🌐 Lichess API & Fairplay Protection
+        g_lich = QGroupBox(tr_widget("settings.lichess_fairplay_title", "🌐 Lichess API & Fairplay-Schutz"))
         v_lich = QVBoxLayout(g_lich)
         v_lich.setSpacing(scale(10))
 
@@ -220,7 +221,7 @@ class GeneralPagesMixin:
         lbl_fairplay.setStyleSheet(f"color: #334155; font-size: {scale(12)}px; border: none; background: transparent;")
         v_fp.addWidget(lbl_fairplay)
 
-        self.chk_lockout_enabled = QCheckBox(tr_widget("settings.lockout_enabled", "Fairplay Lockout-Schutz aktivieren"))
+        self.chk_lockout_enabled = QCheckBox(tr_widget("settings.lockout_enabled", "Fairplay-Schutz aktivieren"))
         self.chk_lockout_enabled.setChecked(self.get_config().get("lichess_lockout_enabled", False))
         self.chk_lockout_enabled.toggled.connect(lambda c: self.set_setting("lichess_lockout_enabled", c))
         v_fp.addWidget(self.chk_lockout_enabled)
@@ -341,7 +342,8 @@ class GeneralPagesMixin:
 
         layout.addWidget(self._make_page_header(
             tr_ui("settings.nav_storage", "💾 Speicherort & Daten"),
-            tr_ui("settings.storage_page_sub", "Lege fest, wie Repertoires, Profile und Backups gespeichert und zwischen PC & Laptop synchronisiert werden.")
+            tr_ui("settings.storage_page_sub", "Lege fest, wie Repertoires, Profile und Backups gespeichert und zwischen PC & Laptop synchronisiert werden."),
+            help_topic_id="cloud_sync",
         ))
 
         # ── Card 1: Cloud Synchronization (Google Drive / OneDrive) ──
@@ -1161,6 +1163,24 @@ class GeneralPagesMixin:
             tr_ui("settings_faq.title", "📖 Häufig gestellte Fragen (FAQ)"),
             tr_ui("settings_faq.subtitle", "Antworten auf die wichtigsten Fragen zu Spaced Repetition, Leveln, Engine-Analyse und Lichess-Import.")
         ))
+
+        handbook_row = QHBoxLayout()
+        btn_handbook = QPushButton(
+            tr_ui("help.btn_open_handbook", "📖 Vollständiges Nachschlagewerk öffnen (F1)")
+        )
+        btn_handbook.setObjectName("OpenHelpHandbookButton")
+        btn_handbook.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_handbook.setStyleSheet(
+            f"QPushButton#OpenHelpHandbookButton {{ "
+            f"background-color: {COLORS['burnt_orange']}; color: #ffffff; "
+            f"border: none; border-radius: {scale(8)}px; "
+            f"padding: {scale(8)}px {scale(16)}px; font-weight: 700; font-size: {scale(13)}px; }}"
+        )
+        from opening_fenix.gui.dialogs.help_dialog import open_help_handbook
+        btn_handbook.clicked.connect(lambda: open_help_handbook(self))
+        handbook_row.addWidget(btn_handbook)
+        handbook_row.addStretch()
+        layout.addLayout(handbook_row)
 
         from opening_fenix.gui.dialogs.faq_dialog import FAQItem, get_faq_items
         scroll = QScrollArea()

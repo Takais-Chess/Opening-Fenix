@@ -513,6 +513,7 @@ class DatabaseMovesCard(QWidget):
 
         chevron_path = get_chevron_icon_path()
         self.combo_db = QComboBox()
+        self.combo_db.setProperty("allow_wheel", True)
         self.combo_db.setProperty("class", "SmallCombo")
         self.combo_db.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_db.setMinimumContentsLength(10)
@@ -931,7 +932,7 @@ class DatabaseMovesCard(QWidget):
                 pop_text = f"{share_pct}%  {games_str}"
                 item_games = QTableWidgetItem(pop_text)
                 item_games.setData(ROLE_POPULARITY, (share_pct, games_str))
-                item_games.setForeground(QColor("#4A4A4A"))
+                item_games.setForeground(QColor(COLORS['light_text']))
                 item_games.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 item_games.setToolTip(tooltip)
                 self.table.setItem(r, 1, item_games)

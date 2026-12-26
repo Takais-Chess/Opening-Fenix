@@ -48,6 +48,8 @@ class RepoLifecycleMixin:
             if db_path and os.path.exists(db_path):
                 try:
                     self.backend.load_repertoire(active_repo, self.is_test)
+                    if hasattr(self, 'hole_thread') and self.hole_thread and getattr(self.hole_thread, 'repo_name', None) != active_repo:
+                        self.clear_search_tab()
                 except DatabaseCorruptedException as e:
                     logger.error(f"CreatorWindow: Failed to reload corrupted repertoire '{active_repo}': {e}")
                     QMessageBox.critical(
@@ -817,6 +819,10 @@ class RepoLifecycleMixin:
         self.init_management_slots(preserve_current=False)
         self.update_hole_variation_combo()
         self.update_hole_data_warning()
+        if hasattr(self, '_refresh_hole_hub_level_availability'):
+            self._refresh_hole_hub_level_availability()
+        if hasattr(self, '_refresh_hole_exemption_ui'):
+            self._refresh_hole_exemption_ui()
         self.setWindowTitle(f"Creator - {repo_name}")
         self.board_widget.flipped = (self.backend.get_repertoire_color() == 'b')
         self.board_widget.update()
@@ -1062,52 +1068,104 @@ class RepoLifecycleMixin:
                 return True
         return False
 
+    def reload_keybindings(self):
+        """Reloads keyboard shortcuts and drawing modifiers from active config."""
+        from opening_fenix.core.keybindings import get_keybindings
+        raw_kb = self.get_setting("keybindings") if hasattr(self, "get_setting") else None
+        self._keybindings = get_keybindings(raw_kb)
+        if hasattr(self, "board_widget") and self.board_widget and hasattr(self.board_widget, "set_drawing_keybindings"):
+            raw_draw = self.get_setting("drawing_keybindings") if hasattr(self, "get_setting") else None
+            self.board_widget.set_drawing_keybindings(raw_draw)
+
+    def _trigger_tree_arrow(self, obj, event, is_down: bool) -> bool:
+        from PyQt6.QtGui import QKeyEvent
+        if is_down:
+            count = self.tree_widget.topLevelItemCount()
+            has_selection = (
+                self.tree_widget.currentItem() is not None
+                and bool(self.tree_widget.selectedItems())
+            )
+            if count >= 2 and not has_selection:
+                target = self.tree_widget.topLevelItem(1)
+                if target is not None:
+                    if self.focusWidget() != self.tree_widget:
+                        self.tree_widget.setFocus()
+                    self.tree_widget.setCurrentItem(target)
+                    target.setSelected(True)
+                    self.tree_widget.scrollToItem(target)
+                    return True
+
+        target_key = Qt.Key.Key_Down if is_down else Qt.Key.Key_Up
+        send_ev = event if event.key() == target_key else QKeyEvent(
+            QEvent.Type.KeyPress, target_key, Qt.KeyboardModifier.NoModifier
+        )
+        if obj == self.tree_widget and event.key() == target_key:
+            return False
+        if self.focusWidget() == self.tree_widget and event.key() == target_key:
+            return True
+
+        self.tree_widget.setFocus()
+        self._processing_event = True
+        arrow_flt = getattr(self, '_arrow_key_filter', None)
+        if arrow_flt is not None:
+            arrow_flt._dispatching = True
+        try:
+            QApplication.sendEvent(self.tree_widget, send_ev)
+        finally:
+            if arrow_flt is not None:
+                arrow_flt._dispatching = False
+            self._processing_event = False
+        return True
+
     def _handle_arrow_key(self, obj, event) -> bool:
         if self._has_blocking_overlay():
-            return True
+            return event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down)
 
-        key = event.key()
-        if key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
-            if key == Qt.Key.Key_Down:
-                count = self.tree_widget.topLevelItemCount()
-                has_selection = (
-                    self.tree_widget.currentItem() is not None
-                    and bool(self.tree_widget.selectedItems())
-                )
-                if count >= 2 and not has_selection:
-                    target = self.tree_widget.topLevelItem(1)
-                    if target is not None:
-                        if self.focusWidget() != self.tree_widget:
-                            self.tree_widget.setFocus()
-                        self.tree_widget.setCurrentItem(target)
-                        target.setSelected(True)
-                        self.tree_widget.scrollToItem(target)
-                        return True
+        from opening_fenix.core.keybindings import get_keybindings
+        from opening_fenix.gui.widgets.common import key_event_to_sequence_str
 
-            if obj == self.tree_widget:
-                return False
-            if self.focusWidget() == self.tree_widget:
+        bindings = getattr(self, "_keybindings", None)
+        if not isinstance(bindings, dict):
+            bindings = get_keybindings(self.get_setting("keybindings") if hasattr(self, "get_setting") else None)
+            self._keybindings = bindings
+
+        seq = key_event_to_sequence_str(event)
+        if seq:
+            if seq == bindings.get("creator.next_variation"):
+                return self._trigger_tree_arrow(obj, event, is_down=True)
+            if seq == bindings.get("creator.prev_variation"):
+                return self._trigger_tree_arrow(obj, event, is_down=False)
+            if seq == bindings.get("creator.prev_move"):
+                self.go_back()
                 return True
-
-            self.tree_widget.setFocus()
-            self._processing_event = True
-            arrow_flt = getattr(self, '_arrow_key_filter', None)
-            if arrow_flt is not None:
-                arrow_flt._dispatching = True
-            try:
-                QApplication.sendEvent(self.tree_widget, event)
-            finally:
-                if arrow_flt is not None:
-                    arrow_flt._dispatching = False
-                self._processing_event = False
-            return True
-
-        if key == Qt.Key.Key_Left:
-            self.go_back()
-            return True
-        if key == Qt.Key.Key_Right:
-            self.go_forward()
-            return True
+            if seq == bindings.get("creator.next_move"):
+                self.go_forward()
+                return True
+            if seq == bindings.get("creator.toggle_engine"):
+                if hasattr(self, "toggle_engine_click"):
+                    self.toggle_engine_click()
+                    return True
+            if seq == bindings.get("creator.flip_board"):
+                if hasattr(self, "board_widget") and self.board_widget:
+                    self.board_widget.flipped = not self.board_widget.flipped
+                    self.board_widget.update()
+                    return True
+            if seq == bindings.get("creator.variation_tree"):
+                if hasattr(self, "open_structure_popover"):
+                    self.open_structure_popover()
+                    return True
+            if seq == bindings.get("creator.open_lichess"):
+                if hasattr(self, "open_lichess_analysis"):
+                    self.open_lichess_analysis()
+                    return True
+            if seq == bindings.get("creator.clear_drawings"):
+                if hasattr(self, "board_widget") and self.board_widget:
+                    self.board_widget.clear_user_drawings()
+                    return True
+            if seq == bindings.get("global.open_settings"):
+                if hasattr(self, "open_repo_settings"):
+                    self.open_repo_settings()
+                    return True
         return False
 
     def eventFilter(self, obj, event):

@@ -121,13 +121,19 @@ class OpenTrainingSetupDialog(QDialog):
         layout.setSpacing(18)
 
         # Header Title
+        header_row = QHBoxLayout()
         lbl_header = QLabel(tr_ui("open_training.header", "🎯 Freies Training Setup"))
         font_header = QFont()
         font_header.setPointSize(scale(18))
         font_header.setBold(True)
         lbl_header.setFont(font_header)
         lbl_header.setStyleSheet(f"color: {COLORS['burnt_orange']};")
-        layout.addWidget(lbl_header)
+        header_row.addWidget(lbl_header)
+        header_row.addStretch()
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_help = create_help_topic_button("training_modes", parent=self, size=26)
+        header_row.addWidget(self.btn_help)
+        layout.addLayout(header_row)
 
         # Subtitle prompt
         lbl_prompt = QLabel(tr_ui("open_training.prompt", "Was möchtest du trainieren?"))

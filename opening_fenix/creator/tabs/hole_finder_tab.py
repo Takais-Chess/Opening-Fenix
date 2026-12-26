@@ -176,6 +176,10 @@ class HoleFinderTabMixin:
         self.combo_hub_max_ply.setStyleSheet(self._hole_combo_style(font_size=12, height=28))
         self.combo_hub_max_ply.currentIndexChanged.connect(lambda idx: self._sync_max_ply_combos(source="hub"))
         hdr_scope.addWidget(self.combo_hub_max_ply)
+
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_hole_hub_info = create_help_topic_button("hole_finder", parent=self, size=28)
+        hdr_scope.addWidget(self.btn_hole_hub_info)
         hub_layout.addLayout(hdr_scope)
 
         # ── Tier 1: Two Hero Audit Cards (Responsive Grid) ──
@@ -227,11 +231,13 @@ class HoleFinderTabMixin:
         c1_btm = QHBoxLayout()
         c1_btm.setSpacing(scale(8))
         self.combo_hub_threshold = QComboBox()
-        self.combo_hub_threshold.setMinimumWidth(scale(86))
+        self.combo_hub_threshold.setMinimumWidth(scale(96))
+        self.combo_hub_threshold.addItem(tr_ui("creator.hole_pop_top50", "Alle (Top 50)"), 0.0)
         for val in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0):
             pct_str = f"{val:.1f}%"
             self.combo_hub_threshold.addItem(tr_ui("creator.hole_hub_pop_prefix", "Ab {pct}", pct=pct_str), val)
-        self.combo_hub_threshold.setCurrentIndex(2)  # 1.0%
+        idx_default_hub = self.combo_hub_threshold.findData(1.0)
+        self.combo_hub_threshold.setCurrentIndex(idx_default_hub if idx_default_hub >= 0 else 0)
         self.combo_hub_threshold.setStyleSheet(self._hole_combo_style(font_size=11, height=26))
         self.combo_hub_threshold.currentIndexChanged.connect(lambda idx: self._sync_threshold_combos(source="hub"))
         c1_btm.addWidget(self.combo_hub_threshold)
@@ -473,6 +479,10 @@ class HoleFinderTabMixin:
 
         hdr_row.addStretch(1)
 
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_hole_info = create_help_topic_button("hole_finder", parent=self, size=30)
+        hdr_row.addWidget(self.btn_hole_info)
+
         self.btn_hole_settings = QPushButton()
         self.btn_hole_settings.setIcon(get_settings_gear_icon(16, color="#5d4037"))
         self.btn_hole_settings.setIconSize(QSize(scale(16), scale(16)))
@@ -541,7 +551,8 @@ class HoleFinderTabMixin:
         self.lbl_hole_threshold = QLabel(tr_ui("creator.hole_label_popularity", "Min. Pop:"))
         self.lbl_hole_threshold.setWordWrap(False)
         self.combo_hole_threshold = QComboBox()
-        self.combo_hole_threshold.setMinimumWidth(scale(78))
+        self.combo_hole_threshold.setMinimumWidth(scale(92))
+        self.combo_hole_threshold.addItem(tr_ui("creator.hole_pop_top50", "Alle (Top 50)"), 0.0)
         for val in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0):
             self.combo_hole_threshold.addItem(f"{val:.1f}%", val)
         self.combo_hole_threshold.setCurrentText("1.0%")
@@ -1190,6 +1201,29 @@ class HoleFinderTabMixin:
         """Saves user-selected Stockfish engine depth for hole finder."""
         self.set_setting("hole_engine_depth", text)
 
+    def _populate_hole_threshold_combo(self, mode: Optional[str]):
+        """Ensures the 'All (Top 50)' (0.0%) option is available only in Missing Opponent Moves mode."""
+        combo = getattr(self, "combo_hole_threshold", None)
+        if not combo:
+            return
+        include_top50 = (mode == "holes")
+        has_top50 = (combo.findData(0.0) != -1)
+        if include_top50 == has_top50:
+            return
+        prev_val = combo.currentData()
+        combo.blockSignals(True)
+        combo.clear()
+        if include_top50:
+            combo.addItem(tr_ui("creator.hole_pop_top50", "Alle (Top 50)"), 0.0)
+        for val in (0.1, 0.5, 1.0, 2.0, 5.0, 10.0):
+            combo.addItem(f"{val:.1f}%", val)
+        idx = combo.findData(prev_val)
+        if idx == -1:
+            idx = combo.findData(1.0)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+        combo.blockSignals(False)
+
     def on_hole_mode_change(self):
         mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
         prev_mode = getattr(self, "_active_hole_mode", None)
@@ -1216,6 +1250,7 @@ class HoleFinderTabMixin:
             else:
                 self.lbl_hole_threshold.setText(tr_ui("creator.hole_label_popularity", "Min. Pop:"))
         if hasattr(self, "combo_hole_threshold") and self.combo_hole_threshold:
+            self._populate_hole_threshold_combo(mode)
             self.combo_hole_threshold.setVisible(has_threshold)
 
         if hasattr(self, "lbl_hole_level") and self.lbl_hole_level:
@@ -1394,6 +1429,7 @@ class HoleFinderTabMixin:
         """Clears search results, stops active scan threads, and resets search tab UI state."""
         self.stop_hole_scan(silent=True)
         self._active_hole_mode = None
+        self._hole_scan_repo_name = None
         self._hole_filters_dirty = False
         self._hole_session_counts = {}
         self._last_ignored_hole = None
@@ -2118,7 +2154,8 @@ class HoleFinderTabMixin:
             self.stop_hole_scan()
             return
             
-        if not self.backend.active_repo_name:
+        target_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
+        if not target_repo:
             QMessageBox.warning(self, tr_ui("creator.dlg_error", "Fehler"), "Bitte lade zuerst ein Repertoire.")
             return
             
@@ -2192,8 +2229,10 @@ class HoleFinderTabMixin:
         max_ply = self.combo_hole_max_ply.currentData() if hasattr(self, "combo_hole_max_ply") and self.combo_hole_max_ply else None
 
         hash_val = resolve_engine_hash(self.config.get("engine_hash"))
+        max_results = 50 if (mode == "holes" and threshold == 0.0) else None
+        self._hole_scan_repo_name = target_repo
         self.hole_thread = HoleFinderThread(
-            self.backend.active_repo_name,
+            target_repo,
             self.backend.is_test,
             threshold,
             elo,
@@ -2207,6 +2246,7 @@ class HoleFinderTabMixin:
             hash_size=hash_val,
             variation_filter=var_filter,
             max_ply=max_ply,
+            max_results=max_results,
         )
         self.hole_thread.item_found_signal.connect(self._on_hole_item_found)
         self.hole_thread.finished_signal.connect(self._on_hole_scan_finished)
@@ -2230,7 +2270,13 @@ class HoleFinderTabMixin:
 
         if mode == "holes":
             pop_val = h.get('popularity', 0)
-            item_pop = QTableWidgetItem(f"{pop_val:.1f}%")
+            if 0 < pop_val < 0.01:
+                pop_text = f"{pop_val:.3f}%"
+            elif 0 < pop_val < 0.1:
+                pop_text = f"{pop_val:.2f}%"
+            else:
+                pop_text = f"{pop_val:.1f}%"
+            item_pop = QTableWidgetItem(pop_text)
             item_pop.setData(Qt.ItemDataRole.UserRole, h.get('fen'))
             item_pop.setData(Qt.ItemDataRole.UserRole + 10, h)
             if 'move_san' in h:
@@ -2444,6 +2490,10 @@ class HoleFinderTabMixin:
                 self.table_holes.setCellWidget(row, 3, cell_action)
 
     def _on_hole_item_found(self, h, mode):
+        scan_repo = getattr(self, "_hole_scan_repo_name", None)
+        current_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
+        if scan_repo and current_repo and scan_repo != current_repo:
+            return
         if hasattr(self, "combo_hole_mode") and self.combo_hole_mode:
             current_mode = self.combo_hole_mode.currentData()
             if current_mode != mode:
@@ -2463,12 +2513,16 @@ class HoleFinderTabMixin:
         elif mode == "unanswered":
             self.lbl_hole_scan_res.setText(tr_ui("creator.unanswered_streaming_status", f"Scan läuft... {count} unbeantwortete Stellung(en) gefunden.", count=count))
         else:
-            self.lbl_hole_scan_res.setText(f"Scan läuft... {count} Ergebnisse gefunden.")
+            self.lbl_hole_scan_res.setText(tr_ui("creator.hole_streaming_status", "Scan läuft... {count} Ergebnisse gefunden.", count=count))
 
     def _on_hole_scan_finished(self, holes, mode):
         self.hole_thread = None
         self.hole_anim_timer.stop()
         try:
+            scan_repo = getattr(self, "_hole_scan_repo_name", None)
+            current_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
+            if scan_repo and current_repo and scan_repo != current_repo:
+                return
             if hasattr(self, "combo_hole_mode") and self.combo_hole_mode:
                 current_mode = self.combo_hole_mode.currentData()
                 if current_mode != mode and mode != "transpositions":

@@ -30,9 +30,12 @@ def fetch_repertoire_levels(session: Session) -> List[Dict[str, Any]]:
     lvls = session.query(RepertoireLevel).order_by(RepertoireLevel.order).all()
     return [{"id": l.id, "name": l.name, "order": l.order, "target_elo": l.target_elo} for l in lvls]
 
+MIN_MULTI_ELO_COVERAGE_RATIO = 0.10
+
 _levels_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], List[Dict[str, Any]]]] = {}
 _meta_fast_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Dict[str, str]]] = {}
 _lichess_elos_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Tuple[Optional[str], List[str]]]] = {}
+_elo_coverages_cache: Dict[Tuple[str, str], Tuple[Tuple[int, int, int, int], Dict[str, float]]] = {}
 _cached_all_repos: Optional[List[str]] = None
 _cached_all_repos_mtime: Optional[tuple] = None
 _UNSET = object()
@@ -151,7 +154,7 @@ def clear_repertoire_comment_languages_meta(session: Optional[Session], repo_nam
 
 def invalidate_repertoire_meta_cache(repo_name: Optional[str] = None) -> None:
     """Clears cached fast metadata for a specific repertoire or all repertoires."""
-    for cache_dict in (_meta_fast_cache, _lichess_elos_cache):
+    for cache_dict in (_meta_fast_cache, _lichess_elos_cache, _elo_coverages_cache):
         if repo_name:
             for k in [k for k in cache_dict if (k[0] == repo_name if isinstance(k, tuple) else k == repo_name)]:
                 cache_dict.pop(k, None)
@@ -585,10 +588,62 @@ def get_repertoire_levels_fast(repo_name: str) -> List[Dict[str, Any]]:
     return []
 
 
+def get_repertoire_elo_coverages_fast(repo_name: str) -> Dict[str, float]:
+    """
+    Returns {elo_range: coverage_ratio} (0.0..1.0) for a course using a cached
+    lightweight read-only sqlite3 query over positions joined with lichess_data.
+    """
+    if not repo_name:
+        return {}
+    db_path = get_repertoire_db_path(repo_name)
+    if not os.path.exists(db_path):
+        return {}
+    abs_db_path = os.path.abspath(db_path)
+    cache_key = (repo_name, abs_db_path)
+    sig = _get_db_file_sig(abs_db_path)
+    cached_entry = _elo_coverages_cache.get(cache_key)
+    if cached_entry is not None and cached_entry[0] == sig:
+        return dict(cached_entry[1])
+
+    conn = None
+    try:
+        conn = connect_sqlite_readonly(abs_db_path, timeout=5)
+        cur = conn.cursor()
+        total_pos = cur.execute("SELECT COUNT(id) FROM positions").fetchone()[0] or 0
+        if total_pos <= 0:
+            _elo_coverages_cache[cache_key] = (_get_db_file_sig(abs_db_path), {})
+            return {}
+        rows = cur.execute(
+            "SELECT ld.elo_range, COUNT(DISTINCT p.id) "
+            "FROM positions p "
+            "INNER JOIN lichess_data ld ON p.fen = ld.fen "
+            "GROUP BY ld.elo_range"
+        ).fetchall()
+        coverages: Dict[str, float] = {}
+        for er, covered in rows:
+            if not er:
+                continue
+            key = str(er).strip().lower()
+            if key:
+                coverages[key] = min(1.0, (covered or 0) / total_pos)
+        _elo_coverages_cache[cache_key] = (_get_db_file_sig(abs_db_path), dict(coverages))
+        return coverages
+    except Exception:
+        return {}
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], List[str]]:
     """
     Returns (default_elo, available_elos) for a course using a cached lightweight sqlite3 read.
-    available_elos is derived from metadata 'lichess_elos' plus the primary 'lichess_elo'.
+    available_elos is derived from metadata 'lichess_elos' plus the primary 'lichess_elo',
+    and falls back to discovering unrecorded Elos from lichess_data / move_priorities only
+    when their coverage strictly exceeds MIN_MULTI_ELO_COVERAGE_RATIO (10%).
     """
     from opening_fenix.core.utils import parse_elo_list
     if not repo_name:
@@ -612,15 +667,28 @@ def get_repertoire_lichess_elos_fast(repo_name: str) -> Tuple[Optional[str], Lis
         default_elo = (meta.get("lichess_elo") or "").strip().lower() or None
         raw_elos = list(parse_elo_list(meta.get("lichess_elos") or ""))
         try:
-            for (er,) in cur.execute("SELECT DISTINCT elo_range FROM lichess_data").fetchall():
-                if er:
-                    raw_elos.append(er)
+            total_pos = cur.execute("SELECT COUNT(id) FROM positions").fetchone()[0] or 0
+            if total_pos > 0:
+                for er, covered in cur.execute(
+                    "SELECT ld.elo_range, COUNT(DISTINCT p.id) "
+                    "FROM positions p "
+                    "INNER JOIN lichess_data ld ON p.fen = ld.fen "
+                    "GROUP BY ld.elo_range"
+                ).fetchall():
+                    if er and ((covered or 0) / total_pos) > MIN_MULTI_ELO_COVERAGE_RATIO:
+                        raw_elos.append(er)
         except Exception:
             pass
         try:
-            for (er,) in cur.execute("SELECT DISTINCT elo_range FROM move_priorities").fetchall():
-                if er:
-                    raw_elos.append(er)
+            total_moves = cur.execute("SELECT COUNT(id) FROM moves").fetchone()[0] or 0
+            if total_moves > 0:
+                for er, covered_moves in cur.execute(
+                    "SELECT elo_range, COUNT(DISTINCT move_id) "
+                    "FROM move_priorities "
+                    "GROUP BY elo_range"
+                ).fetchall():
+                    if er and ((covered_moves or 0) / total_moves) > MIN_MULTI_ELO_COVERAGE_RATIO:
+                        raw_elos.append(er)
         except Exception:
             pass
         elos = parse_elo_list(raw_elos)

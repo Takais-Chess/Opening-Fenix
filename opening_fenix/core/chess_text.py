@@ -36,6 +36,13 @@ ELO_DISPLAY_MAP = {
     "masters": "Meister Datenbank"
 }
 
+ELO_SHORT_DISPLAY_MAP = {
+    "low": "Hobby",
+    "mid": "Verein",
+    "high": "Lichess Meister",
+    "masters": "Meister DB"
+}
+
 VALID_ELO_KEYS = tuple(ELO_DISPLAY_MAP.keys())
 
 ELO_INTERNAL_MAP = {v: k for k, v in ELO_DISPLAY_MAP.items()}
@@ -194,6 +201,14 @@ def get_elo_display(internal_key):
     key_lower = internal_key.lower()
     default_val = ELO_DISPLAY_MAP.get(key_lower, internal_key.capitalize())
     return tr_ui(f"elo.{key_lower}", default_val)
+
+def get_elo_short_display(internal_key):
+    if not internal_key:
+        return "N/A"
+    from opening_fenix.core.translation import tr_ui
+    key_lower = internal_key.lower()
+    default_val = ELO_SHORT_DISPLAY_MAP.get(key_lower, get_elo_display(internal_key))
+    return tr_ui(f"elo.short_{key_lower}", default_val)
 
 def get_elo_internal(display_name):
     if not display_name:

@@ -14,6 +14,7 @@ from PyQt6.QtCore import Qt, QSize
 # Import centralized styles
 from opening_fenix.gui.styles import COLORS, get_audit_icon
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.widgets.controls import NoWheelComboBox
 from opening_fenix.core.translation import tr_ui
 
 
@@ -103,6 +104,10 @@ class ControlOverhaulTabMixin:
         self.lbl_overhaul_pct = QLabel("0%")
         self.lbl_overhaul_pct.setStyleSheet(f"font-size: {scale(13)}px; color: {COLORS['brown_text']}; font-weight: 700; background: transparent;")
         top_row.addWidget(self.lbl_overhaul_pct)
+
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_overhaul_help = create_help_topic_button("rep_control", parent=self, size=26)
+        top_row.addWidget(self.btn_overhaul_help)
         sc_layout.addLayout(top_row)
 
         # Slim modern progress bar
@@ -141,7 +146,7 @@ class ControlOverhaulTabMixin:
         lbl_level.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
         settings_grid.addWidget(lbl_level, 0, 0)
 
-        self.combo_overhaul_level = QComboBox()
+        self.combo_overhaul_level = NoWheelComboBox()
         self.combo_overhaul_level.setFixedHeight(scale(30))
         self.combo_overhaul_level.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_overhaul_level.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -153,7 +158,7 @@ class ControlOverhaulTabMixin:
         lbl_variation.setStyleSheet(f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent;")
         settings_grid.addWidget(lbl_variation, 1, 0)
 
-        self.combo_overhaul_variation = QComboBox()
+        self.combo_overhaul_variation = NoWheelComboBox()
         self.combo_overhaul_variation.addItem(tr_ui("creator.overhaul_variation_all", "Alle Varianten"), userData=None)
         self.combo_overhaul_variation.setFixedHeight(scale(30))
         self.combo_overhaul_variation.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)

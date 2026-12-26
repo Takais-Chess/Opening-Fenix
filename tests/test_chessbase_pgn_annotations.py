@@ -441,7 +441,7 @@ def test_creator_drawing_style_options_and_dynamic_keybindings(board_widget):
     assert format_drawing_shortcut(default_kb["green"], lang="en") == "Right-Click"
     assert format_drawing_shortcut(default_kb["yellow"], lang="de") == "Strg + Rechtsklick"
     custom_kb = get_drawing_keybindings({"red": ["Shift", "Ctrl"]})
-    assert format_drawing_shortcut(custom_kb["red"], lang="en") == "Shift + Ctrl + Right-Click"
+    assert format_drawing_shortcut(custom_kb["red"], lang="en") == "Ctrl + Shift + Right-Click"
 
     # 5x3 preview widget renders all 5 colors (arrows + square highlights) cleanly
     preview = CreatorDrawingsPreviewWidget(

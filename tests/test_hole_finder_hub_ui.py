@@ -57,13 +57,24 @@ def test_hub_bidirectional_filter_sync(creator_window, qapp):
     assert creator_window.combo_hub_max_ply.currentIndex() == 0
 
     # Sync threshold Hub -> Page 1 -> Hub
-    creator_window.combo_hub_threshold.setCurrentIndex(4)  # 5.0%
+    idx_5 = creator_window.combo_hub_threshold.findData(5.0)
+    assert idx_5 >= 0
+    creator_window.combo_hub_threshold.setCurrentIndex(idx_5)  # 5.0%
     qapp.processEvents()
     assert creator_window.combo_hole_threshold.currentData() == 5.0
 
-    creator_window.combo_hole_threshold.setCurrentIndex(1)  # 0.5%
+    idx_05 = creator_window.combo_hole_threshold.findData(0.5)
+    assert idx_05 >= 0
+    creator_window.combo_hole_threshold.setCurrentIndex(idx_05)  # 0.5%
     qapp.processEvents()
     assert creator_window.combo_hub_threshold.currentData() == 0.5
+
+    # Sync "All (Top 50)" (0.0%) Hub -> Page 1
+    idx_top50 = creator_window.combo_hub_threshold.findData(0.0)
+    assert idx_top50 == 0
+    creator_window.combo_hub_threshold.setCurrentIndex(idx_top50)
+    qapp.processEvents()
+    assert creator_window.combo_hole_threshold.currentData() == 0.0
 
 
 def test_hub_card_launch_auto_selects_level_and_returns_with_badge(creator_window, qapp, monkeypatch):
@@ -230,4 +241,44 @@ def test_level_up_and_down_filter_changes_do_not_auto_scan(creator_window, qapp,
         time.sleep(0.06)
         qapp.processEvents()
         assert scan_calls == [mode]
+
+
+def test_top50_option_mode_scoping_and_stale_repo_guard(creator_window, qapp):
+    """'All (Top 50)' (0.0%) appears only in 'holes' mode, formats rare pop cleanly, and stale repo items are ignored."""
+    _ensure_holes_tab(creator_window, qapp)
+
+    # In 'holes' mode, 0.0 is available
+    creator_window._open_hole_mode_from_hub("holes", auto_scan=False)
+    qapp.processEvents()
+    assert creator_window.combo_hole_threshold.findData(0.0) == 0
+
+    # In 'priority' and 'level_down' modes, 0.0 is removed
+    for mode in ("priority", "level_down"):
+        creator_window._open_hole_mode_from_hub(mode, auto_scan=False)
+        qapp.processEvents()
+        assert creator_window.combo_hole_threshold.findData(0.0) == -1
+
+    # Back to 'holes' mode: 0.0 is restored
+    creator_window._open_hole_mode_from_hub("holes", auto_scan=False)
+    qapp.processEvents()
+    assert creator_window.combo_hole_threshold.findData(0.0) == 0
+
+    # Stale repo guard: items from a different repo are ignored
+    creator_window.table_holes.setRowCount(0)
+    creator_window._hole_scan_repo_name = "OtherBlackRepo"
+    creator_window._on_hole_item_found(
+        {"fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -", "move_san": "Nge2", "popularity": 0.4, "ply_depth": 8},
+        "holes",
+    )
+    assert creator_window.table_holes.rowCount() == 0
+
+    # Matching repo adds row and formats rare popularity (<0.1%) with 2-3 decimals
+    creator_window._hole_scan_repo_name = creator_window.active_repo_name
+    creator_window._on_hole_item_found(
+        {"fen": "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -", "move_san": "a6", "popularity": 0.042, "ply_depth": 1},
+        "holes",
+    )
+    assert creator_window.table_holes.rowCount() == 1
+    assert creator_window.table_holes.item(0, 0).text() == "0.04%"
+
 

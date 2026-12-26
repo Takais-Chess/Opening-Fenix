@@ -1214,6 +1214,29 @@ def _finalize_multi_elo_primary(repo_name: str, primary_elo: str) -> None:
         db.close()
 
 
+def _count_missing_positions_by_elo(repo_name: str, elo_list: List[str]) -> Dict[str, int]:
+    """Counts how many positions in repo_name are missing LichessData for each Elo key."""
+    counts = {e: 0 for e in elo_list}
+    db_path = get_repertoire_db_path(repo_name)
+    if not os.path.exists(db_path):
+        return counts
+    db = DatabaseManager(db_path)
+    session = db.get_session()
+    try:
+        all_fens = [r[0] for r in session.query(Position.fen).all() if r[0]]
+        for elo in elo_list:
+            existing_fens = {
+                r[0] for r in session.query(LichessData.fen).filter_by(elo_range=elo).all() if r[0]
+            }
+            counts[elo] = sum(1 for f in all_fens if f not in existing_fens)
+    except Exception as e:
+        logger.debug(f"[Lichess Import] Could not pre-count missing positions for '{repo_name}': {e}")
+    finally:
+        session.close()
+        db.close()
+    return counts
+
+
 def run_lichess_import_and_calculate_scores(
     repo_name: str,
     elo_category,
@@ -1242,7 +1265,10 @@ def run_lichess_import_and_calculate_scores(
 
         def import_progress_wrapper(percent, *args):
             if progress_callback:
-                scaled_pct = int(percent * 0.95)
+                if len(args) >= 2 and isinstance(args[0], int) and isinstance(args[1], int) and args[1] > 0:
+                    scaled_pct = int(args[0] * 95 / args[1])
+                else:
+                    scaled_pct = int(percent * 0.95)
                 if args:
                     try:
                         progress_callback(scaled_pct, *args)
@@ -1295,6 +1321,9 @@ def run_lichess_import_and_calculate_scores(
 
     # Multi-Elo sequential import & priority calculation
     total_elos = len(elo_list)
+    elo_totals = _count_missing_positions_by_elo(repo_name, elo_list)
+    done_before = 0
+    completed_prios = 0
     messages = []
     for idx, curr_elo in enumerate(elo_list):
         if check_cancel and check_cancel():
@@ -1303,11 +1332,37 @@ def run_lichess_import_and_calculate_scores(
         elo_label = get_elo_display(curr_elo)
         slice_start = int(idx * 100 / total_elos)
         slice_span = 100.0 / total_elos
+        elo_state = {"saw_counts": False, "last_cur": 0}
 
-        def make_import_cb(s_start=slice_start, s_span=slice_span, lbl=elo_label, i=idx):
+        def make_import_cb(
+            s_start=slice_start, s_span=slice_span, lbl=elo_label, i=idx,
+            elo_key=curr_elo, st=elo_state
+        ):
             def _cb(percent, *args):
-                if progress_callback:
-                    scaled = int(s_start + (percent * 0.95) * (s_span / 100.0))
+                if not progress_callback:
+                    return
+                if len(args) >= 2 and isinstance(args[0], int) and isinstance(args[1], int):
+                    cur, tot = args[0], args[1]
+                    st["saw_counts"] = True
+                    st["last_cur"] = cur
+                    elo_totals[elo_key] = tot
+                    combined_total = sum(elo_totals.values())
+                    combined_done = done_before + cur
+                    if combined_total > 0:
+                        scaled = min(99, int((combined_done / combined_total) * 95.0 + (completed_prios / total_elos) * 5.0))
+                    else:
+                        scaled = int(s_start + (percent * 0.95) * (s_span / 100.0))
+                    try:
+                        progress_callback(scaled, combined_done, combined_total)
+                    except TypeError:
+                        progress_callback(scaled)
+                else:
+                    combined_total = sum(elo_totals.values())
+                    if combined_total > 0:
+                        cur_for_elo = st["last_cur"] if st["saw_counts"] else int(percent * elo_totals.get(elo_key, 0) / 100.0)
+                        scaled = min(99, int(((done_before + cur_for_elo) / combined_total) * 95.0 + (completed_prios / total_elos) * 5.0))
+                    else:
+                        scaled = int(s_start + (percent * 0.95) * (s_span / 100.0))
                     prefix = f"[{lbl} {i + 1}/{total_elos}]"
                     if args:
                         if len(args) == 1 and isinstance(args[0], str):
@@ -1327,10 +1382,14 @@ def run_lichess_import_and_calculate_scores(
                             progress_callback(scaled)
             return _cb
 
-        def make_prio_cb(s_start=slice_start, s_span=slice_span, lbl=elo_label, i=idx):
+        def make_prio_cb(lbl=elo_label, i=idx):
             def _cb(percent):
                 if progress_callback:
-                    scaled = int(s_start + (95.0 + percent * 0.05) * (s_span / 100.0))
+                    combined_total = sum(elo_totals.values())
+                    if combined_total > 0:
+                        scaled = min(100, int((done_before / combined_total) * 95.0 + ((completed_prios + percent / 100.0) / total_elos) * 5.0))
+                    else:
+                        scaled = min(100, int(((completed_prios + percent / 100.0) / total_elos) * 100.0))
                     try:
                         progress_callback(scaled, f"[{lbl} {i + 1}/{total_elos}] Prioritäten...")
                     except TypeError:
@@ -1345,6 +1404,11 @@ def run_lichess_import_and_calculate_scores(
             max_data_age_days=max_data_age_days,
             preserve_primary_elo=True,
         )
+
+        if elo_state["saw_counts"]:
+            done_before += elo_state["last_cur"]
+        else:
+            elo_totals[curr_elo] = 0
 
         if not import_success:
             if "abgebrochen" in import_msg.lower() or "cancel" in import_msg.lower():
@@ -1366,6 +1430,7 @@ def run_lichess_import_and_calculate_scores(
         )
         if not priority_success:
             return False, f"{elo_label}: Lichess import OK, but priority calculation failed: {priority_msg}"
+        completed_prios += 1
         messages.append(elo_label)
 
     _finalize_multi_elo_primary(repo_name, primary_requested)

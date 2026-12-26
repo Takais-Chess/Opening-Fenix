@@ -31,6 +31,7 @@ from opening_fenix.gui.widgets.board_widget import (
     format_drawing_shortcut, drawing_thickness_to_scale, normalize_drawing_thickness_slider,
 )
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.styles import get_chevron_icon_path
 
 
 from opening_fenix.gui.widgets.controls import (
@@ -223,6 +224,74 @@ class AppearancePageMixin:
             tr_ui("settings.nav_appearance", "🎨 Brett & Darstellung"),
             tr_ui("settings.appearance_page_sub", "Passe Schachbrett-Design, Figuren, Zug-Hervorhebung, Hinweis-Pfeile und Kommentar-Zeichnungen mit Live-Vorschau an.")
         ))
+
+        # 🌙 Experimental Dark Mode Card
+        g_app_theme = QGroupBox(tr_widget("settings.app_theme_card_title", "🌙 Anwendungs-Design"))
+        v_app_theme = QVBoxLayout(g_app_theme)
+        v_app_theme.setSpacing(0)
+
+        w_dark_ctrl = QWidget()
+        h_dark_ctrl = QHBoxLayout(w_dark_ctrl)
+        h_dark_ctrl.setContentsMargins(0, 0, 0, 0)
+        h_dark_ctrl.setSpacing(scale(10))
+
+        self.lbl_dark_mode_badge = QLabel(tr_ui("settings.dark_mode_experimental_badge", "🧪 Experimentell"))
+        self.lbl_dark_mode_badge.setStyleSheet(f"""
+            background-color: rgba(245, 158, 11, 0.16);
+            color: #b45309;
+            border: 1px solid rgba(245, 158, 11, 0.45);
+            border-radius: {scale(10)}px;
+            padding: {scale(2)}px {scale(8)}px;
+            font-size: {scale(11)}px;
+            font-weight: 700;
+        """)
+        h_dark_ctrl.addWidget(self.lbl_dark_mode_badge)
+
+        from opening_fenix.gui.styles import load_dark_mode_from_config
+        self._dark_mode_enabled = bool(load_dark_mode_from_config())
+        self.chk_dark_mode = QCheckBox(tr_ui("settings.dark_mode_toggle", "Aktivieren"))
+        self.chk_dark_mode.setChecked(self._dark_mode_enabled)
+        self.chk_dark_mode.toggled.connect(self.on_dark_mode_toggled)
+        h_dark_ctrl.addWidget(self.chk_dark_mode)
+
+        v_app_theme.addWidget(self._make_hairline_row(
+            tr_ui("settings.dark_mode_label", "Dark Mode"),
+            tr_ui("settings.dark_mode_sub", "Dunkles Farbschema für Menüs und Fenster. Experimenteller Modus mit wahrscheinlich mehr visuellen Fehlern – erfordert einen Neustart. Falls dir etwas auffällt, sende bitte einen Fehlerbericht."),
+            w_dark_ctrl,
+            is_last=False,
+        ))
+
+        self.chk_dark_separate_design = QCheckBox(tr_ui("settings.dark_mode_toggle", "Aktivieren"))
+        self.chk_dark_separate_design.setChecked(bool(self.get_setting("dark_mode_separate_design", True)))
+        self.chk_dark_separate_design.toggled.connect(self.on_dark_separate_design_toggled)
+        v_app_theme.addWidget(self._make_hairline_row(
+            tr_ui("settings.dark_mode_separate_design_label", "Separate Design-Einstellungen im Dark Mode"),
+            tr_ui("settings.dark_mode_separate_design_sub", "Speichert Schachbrett, Figuren sowie Hinweis-, Kommentar- und Zug-Pfeile getrennt für den Dark Mode (mit dunklen Standards)."),
+            self.chk_dark_separate_design,
+            is_last=False,
+        ))
+
+        self.dark_design_actions_row = QWidget()
+        h_dd_actions = QHBoxLayout(self.dark_design_actions_row)
+        h_dd_actions.setContentsMargins(scale(14), scale(8), scale(14), scale(10))
+        h_dd_actions.setSpacing(scale(8))
+        h_dd_actions.addStretch()
+
+        self.btn_dark_copy_from_light = QPushButton(tr_ui("settings.dark_mode_copy_from_light", "Aus Hell-Modus übernehmen"))
+        self.btn_dark_copy_from_light.setProperty("class", "SmallBtn")
+        self.btn_dark_copy_from_light.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dark_copy_from_light.clicked.connect(self.on_dark_copy_from_light)
+        h_dd_actions.addWidget(self.btn_dark_copy_from_light)
+
+        self.btn_dark_reset_defaults = QPushButton(tr_ui("settings.dark_mode_reset_defaults", "Dark-Standard zurücksetzen"))
+        self.btn_dark_reset_defaults.setProperty("class", "SmallBtn")
+        self.btn_dark_reset_defaults.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_dark_reset_defaults.clicked.connect(self.on_dark_reset_defaults)
+        h_dd_actions.addWidget(self.btn_dark_reset_defaults)
+
+        v_app_theme.addWidget(self.dark_design_actions_row)
+        self._update_dark_design_actions_visibility()
+        layout.addWidget(g_app_theme)
 
         # ♟️ Chessboard & Pieces Card (Responsive Split Layout: Live Board Preview left + Compact Tooltip Rows right)
         g_design = QGroupBox(tr_widget("settings.optics_title", "♟️ Schachbrett & Figuren"))
@@ -511,7 +580,8 @@ class AppearancePageMixin:
 
         # Piece Set Selector + Import / Delete
         self.combo_piece_set = NoWheelComboBox()
-        self.combo_piece_set.setMinimumWidth(scale(165))
+        self.combo_piece_set.setMinimumWidth(scale(200))
+        self.combo_piece_set.setSizeAdjustPolicy(NoWheelComboBox.SizeAdjustPolicy.AdjustToContents)
         self.combo_piece_set.setIconSize(QSize(scale(20), scale(20)))
         self._populate_piece_set_combo(select_set=self._piece_set)
         self.combo_piece_set.currentIndexChanged.connect(self._on_piece_set_changed)
@@ -525,13 +595,21 @@ class AppearancePageMixin:
                 color: #0f172a;
                 border: 1px solid #cbd5e1;
                 border-radius: {scale(6)}px;
-                padding: {scale(2)}px {scale(10)}px;
+                padding: {scale(2)}px {scale(24)}px {scale(2)}px {scale(10)}px;
                 font-size: {scale(11)}px;
                 font-weight: 600;
             }}
             QPushButton:hover {{
                 background-color: #f1f5f9;
                 border-color: #64748b;
+            }}
+            QPushButton::menu-indicator {{
+                image: url("{get_chevron_icon_path()}");
+                subcontrol-origin: padding;
+                subcontrol-position: center right;
+                right: {scale(8)}px;
+                width: {scale(10)}px;
+                height: {scale(10)}px;
             }}
         """)
         import_menu = QMenu(self.btn_import_piece_set)
@@ -1632,6 +1710,255 @@ class AppearancePageMixin:
         layout.addWidget(g_cma)
 
         layout.addStretch()
+
+    def on_dark_mode_toggled(self, checked: bool):
+        enabled = bool(checked)
+        curr_enabled = bool(getattr(self, "_dark_mode_enabled", self.get_setting("dark_mode", False)))
+        if enabled == curr_enabled:
+            return
+
+        title = tr_ui("settings.dark_mode_change_title", "Dark Mode")
+        msg = tr_ui(
+            "settings.dark_mode_restart_prompt",
+            "Das Umschalten des Dark Mode erfordert einen Neustart des Programms. Möchtest du die Änderung jetzt übernehmen und das Programm neu starten?",
+        )
+
+        reply = QMessageBox.question(
+            self,
+            title,
+            msg,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+
+        if reply == QMessageBox.StandardButton.Yes:
+            self._dark_mode_enabled = enabled
+            self.set_setting("dark_mode", enabled)
+            try:
+                import os
+                import json
+                from opening_fenix.core.data_tools import get_user_dir
+                config_path = os.path.join(get_user_dir(), "config.json")
+                config = {}
+                if os.path.exists(config_path):
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        config = json.load(f)
+                config["dark_mode"] = enabled
+                with open(config_path, "w", encoding="utf-8") as f:
+                    json.dump(config, f, indent=4)
+            except Exception as e:
+                logger.error(f"Failed to update dark_mode in config.json: {e}")
+
+            self.restart_application()
+        else:
+            self.chk_dark_mode.blockSignals(True)
+            self.chk_dark_mode.setChecked(curr_enabled)
+            self.chk_dark_mode.blockSignals(False)
+
+    def _update_dark_design_actions_visibility(self):
+        from opening_fenix.gui.styles import is_dark_mode
+        row = getattr(self, "dark_design_actions_row", None)
+        chk_sep = getattr(self, "chk_dark_separate_design", None)
+        if row is not None and chk_sep is not None:
+            row.setVisible(bool(is_dark_mode() and chk_sep.isChecked()))
+
+    def on_dark_separate_design_toggled(self, checked: bool):
+        enabled = bool(checked)
+        self.set_setting("dark_mode_separate_design", enabled)
+        self._update_dark_design_actions_visibility()
+        self._reload_appearance_controls()
+
+    def on_dark_copy_from_light(self):
+        from opening_fenix.gui.styles import DARK_MODE_DESIGN_KEYS
+        from opening_fenix.core.services.update_service import save_config_dict
+
+        cfg = self.get_config()
+        copied = {}
+        for k in DARK_MODE_DESIGN_KEYS:
+            val = self.get_light_setting(k, None)
+            if val is not None:
+                copied[k] = dict(val) if isinstance(val, dict) else val
+        cfg["dark_mode_design"] = copied
+        save_config_dict(cfg)
+        if self.main_window and hasattr(self.main_window, "config") and isinstance(self.main_window.config, dict):
+            self.main_window.config["dark_mode_design"] = dict(copied)
+        self._reload_appearance_controls()
+
+    def on_dark_reset_defaults(self):
+        from opening_fenix.gui.styles import DARK_MODE_DESIGN_DEFAULTS
+        from opening_fenix.core.services.update_service import save_config_dict
+
+        cfg = self.get_config()
+        cfg["dark_mode_design"] = dict(DARK_MODE_DESIGN_DEFAULTS)
+        save_config_dict(cfg)
+        if self.main_window and hasattr(self.main_window, "config") and isinstance(self.main_window.config, dict):
+            self.main_window.config["dark_mode_design"] = dict(DARK_MODE_DESIGN_DEFAULTS)
+        self._reload_appearance_controls()
+
+    def _reload_appearance_controls(self):
+        """Refreshes the 4 visual design cards from the currently active design profile and applies live."""
+        # Board theme & highlight
+        if hasattr(self, "combo_theme"):
+            self._custom_board_light = str(self.get_setting("custom_board_light", "#F0D9B5") or "#F0D9B5")
+            self._custom_board_dark = str(self.get_setting("custom_board_dark", "#B58863") or "#B58863")
+            t_val = self.get_setting("theme", "Braun (Klassisch)")
+            if isinstance(t_val, str):
+                t_val = normalize_text_encoding(t_val)
+            self.combo_theme.blockSignals(True)
+            idx = self.combo_theme.findData(t_val)
+            if idx < 0:
+                idx = self.combo_theme.findText(str(t_val))
+            if idx >= 0:
+                self.combo_theme.setCurrentIndex(idx)
+            self.combo_theme.blockSignals(False)
+
+        if hasattr(self, "combo_highlight"):
+            self._custom_hl_color = str(self.get_setting("custom_highlight_color", "#FFFF00") or "#FFFF00")
+            raw_hl_op = self.get_setting("custom_highlight_opacity", 39)
+            self._custom_hl_opacity = 39 if raw_hl_op is None else max(15, min(90, int(raw_hl_op)))
+            hl_val = self.get_setting("highlight_color", "Gelb (Standard)")
+            if isinstance(hl_val, str):
+                hl_val = normalize_text_encoding(hl_val)
+            self.combo_highlight.blockSignals(True)
+            idx_hl = self.combo_highlight.findData(hl_val)
+            if idx_hl < 0:
+                idx_hl = self.combo_highlight.findText(str(hl_val))
+            if idx_hl >= 0:
+                self.combo_highlight.setCurrentIndex(idx_hl)
+            self.combo_highlight.blockSignals(False)
+
+        if hasattr(self, "combo_piece_set"):
+            p_val = str(self.get_setting("piece_set", DEFAULT_PIECE_SET) or DEFAULT_PIECE_SET)
+            self._piece_set = p_val
+            self.combo_piece_set.blockSignals(True)
+            idx_p = self.combo_piece_set.findData(p_val)
+            if idx_p >= 0:
+                self.combo_piece_set.setCurrentIndex(idx_p)
+            self.combo_piece_set.blockSignals(False)
+
+        if hasattr(self, "_sync_custom_board_and_piece_controls"):
+            self._sync_custom_board_and_piece_controls()
+        if hasattr(self, "_refresh_custom_board_color_buttons"):
+            self._refresh_custom_board_color_buttons()
+        if hasattr(self, "_refresh_custom_highlight_controls"):
+            self._refresh_custom_highlight_controls()
+        if hasattr(self, "_apply_board_optics_live"):
+            self._apply_board_optics_live()
+
+        # Solution arrow
+        self._solution_arrow_color = str(self.get_setting("solution_arrow_color", "#81CDFF") or "#81CDFF")
+        if hasattr(self, "_update_solution_arrow_color_button"):
+            self._update_solution_arrow_color_button()
+        if hasattr(self, "combo_sol_arrow_style"):
+            self.combo_sol_arrow_style.blockSignals(True)
+            idx_s = self.combo_sol_arrow_style.findData(self.get_setting("solution_arrow_style", "lichess"))
+            if idx_s >= 0:
+                self.combo_sol_arrow_style.setCurrentIndex(idx_s)
+            self.combo_sol_arrow_style.blockSignals(False)
+        for attr, key, default in (
+            ("slider_sol_arrow_thickness", "solution_arrow_thickness", 50),
+            ("slider_sol_arrow_opacity", "solution_arrow_opacity", 90),
+            ("slider_sol_arrow_outline_width", "solution_arrow_outline_width", 100),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                v = self.get_setting(key, default)
+                w.blockSignals(True)
+                w.setValue(int(default if v is None else v))
+                w.blockSignals(False)
+        if hasattr(self, "chk_sol_arrow_outline"):
+            v = self.get_setting("solution_arrow_outline", True)
+            self.chk_sol_arrow_outline.blockSignals(True)
+            self.chk_sol_arrow_outline.setChecked(True if v is None else bool(v))
+            self.chk_sol_arrow_outline.blockSignals(False)
+        if hasattr(self, "_apply_solution_arrow_settings"):
+            self._apply_solution_arrow_settings()
+
+        # Comment drawings
+        raw_dc = self.get_setting("drawing_custom_colors", None)
+        if isinstance(raw_dc, dict):
+            self._drawing_custom_colors = dict(raw_dc)
+        if hasattr(self, "_refresh_custom_drawing_color_buttons"):
+            self._refresh_custom_drawing_color_buttons()
+        for attr, key, default in (
+            ("combo_drawing_palette", "drawing_palette", "modern"),
+            ("combo_drawing_hl_style", "drawing_highlight_style", "frame"),
+            ("combo_drawing_arrow_style", "drawing_arrow_style", "lichess"),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                idx = w.findData(self.get_setting(key, default))
+                if idx >= 0:
+                    w.setCurrentIndex(idx)
+                w.blockSignals(False)
+        if hasattr(self, "chk_drawing_frame_fill"):
+            v = self.get_setting("drawing_frame_fill_enabled", False)
+            self.chk_drawing_frame_fill.blockSignals(True)
+            self.chk_drawing_frame_fill.setChecked(False if v is None else bool(v))
+            self.chk_drawing_frame_fill.blockSignals(False)
+        for attr, key, default in (
+            ("slider_drawing_frame_fill_opacity", "drawing_frame_fill_opacity", 15),
+            ("slider_drawing_thickness", "drawing_arrow_thickness", 7),
+            ("slider_drawing_arrow_opacity", "drawing_arrow_opacity", 100),
+            ("slider_drawing_hl_opacity", "drawing_highlight_opacity", 100),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                v = self.get_setting(key, default)
+                w.blockSignals(True)
+                w.setValue(int(default if v is None else v))
+                w.blockSignals(False)
+        if hasattr(self, "_apply_drawing_style_settings"):
+            self._apply_drawing_style_settings()
+
+        # Creator move arrows
+        self._creator_move_arrow_color = str(self.get_setting("creator_move_arrow_color", "#143C96") or "#143C96")
+        if hasattr(self, "_update_creator_move_arrow_color_button"):
+            self._update_creator_move_arrow_color_button()
+        for attr, key, default in (
+            ("combo_cma_prio_mode", "creator_move_arrow_prio_mode", "opacity"),
+            ("combo_cma_style", "creator_move_arrow_style", "lichess"),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                w.blockSignals(True)
+                idx = w.findData(self.get_setting(key, default))
+                if idx >= 0:
+                    w.setCurrentIndex(idx)
+                w.blockSignals(False)
+        for attr, key, default in (
+            ("slider_cma_prio_opacity_strength", "creator_move_arrow_prio_opacity_strength", 80),
+            ("slider_cma_prio_thickness_strength", "creator_move_arrow_prio_thickness_strength", 55),
+            ("slider_cma_thickness", "creator_move_arrow_thickness", 50),
+            ("slider_cma_opacity", "creator_move_arrow_opacity", 87),
+            ("slider_cma_outline_width", "creator_move_arrow_outline_width", 40),
+        ):
+            w = getattr(self, attr, None)
+            if w is not None:
+                v = self.get_setting(key, default)
+                w.blockSignals(True)
+                w.setValue(int(default if v is None else v))
+                w.blockSignals(False)
+        if hasattr(self, "chk_cma_outline"):
+            v = self.get_setting("creator_move_arrow_outline", True)
+            self.chk_cma_outline.blockSignals(True)
+            self.chk_cma_outline.setChecked(True if v is None else bool(v))
+            self.chk_cma_outline.blockSignals(False)
+        if hasattr(self, "_apply_creator_move_arrow_settings"):
+            self._apply_creator_move_arrow_settings()
+
+        # Also refresh open main/creator windows live
+        if self.main_window and hasattr(self.main_window, "apply_theme"):
+            try:
+                self.main_window.apply_theme()
+            except Exception:
+                pass
+        if self.main_window and hasattr(self.main_window, "apply_visual_settings"):
+            try:
+                self.main_window.apply_visual_settings()
+            except Exception:
+                pass
 
     def on_spellcheck_toggled(self, checked):
         from opening_fenix.core.spellcheck_service import get_spellcheck_service

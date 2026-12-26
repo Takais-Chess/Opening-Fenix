@@ -724,6 +724,9 @@ class CourseImportDialog(QDialog):
             }}
         """)
         title_row.addWidget(self.badge_experimental)
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_help = create_help_topic_button("imports_exports", parent=self, size=26)
+        title_row.addWidget(self.btn_help)
         header_layout.addLayout(title_row)
 
         self.lbl_sub = QLabel(

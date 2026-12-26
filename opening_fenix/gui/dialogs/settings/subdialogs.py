@@ -778,7 +778,7 @@ class DiagnosticDialog(QDialog):
         super().__init__(parent)
         set_consistent_icon(self)
         self.setWindowTitle(tr_ui("repo_settings.diag_title", "Datenbank-Diagnose"))
-        self.setMinimumSize(scale(540), scale(420))
+        self.setMinimumSize(scale(560), scale(470))
         self.backend = backend
         self.setStyleSheet(get_bw_glass_style())
         self.init_ui()
@@ -795,7 +795,7 @@ class DiagnosticDialog(QDialog):
         
         self.txt_results = QTextEdit()
         self.txt_results.setReadOnly(True)
-        self.txt_results.setMinimumHeight(scale(290))
+        self.txt_results.setMinimumHeight(scale(340))
         self.txt_results.setStyleSheet(
             f"QTextEdit {{ background-color: white; border-radius: {scale(8)}px; border: 1px solid rgba(0,0,0,0.1); padding: {scale(10)}px; }}"
         )
@@ -864,11 +864,21 @@ class DiagnosticDialog(QDialog):
         if lvl_issues > 0:
             lvl_iso = self.issues.get('level_isolated', lvl_issues)
             lvl_gaps = self.issues.get('level_gaps', 0)
+            iso_part = (
+                tr_ui("repo_settings.diag_level_isolated_one", "1 isolierter Zug")
+                if lvl_iso == 1
+                else tr_ui("repo_settings.diag_level_isolated_many", "{count} isolierte Züge", count=lvl_iso)
+            )
+            gap_part = (
+                tr_ui("repo_settings.diag_level_gap_one", "1 Level-Lücke")
+                if lvl_gaps == 1
+                else tr_ui("repo_settings.diag_level_gap_many", "{count} Level-Lücken", count=lvl_gaps)
+            )
             msg += tr_ui(
-                "repo_settings.diag_level_health_warn",
-                "<p style='color: #e74c3c;'><b>⚠️ Level-Gesundheit</b><br>{isolated} isolierte Züge und {gaps} Level-Lücken gefunden.</p>",
-                isolated=lvl_iso,
-                gaps=lvl_gaps,
+                "repo_settings.diag_level_health_warn_parts",
+                "<p style='color: #e74c3c;'><b>⚠️ Level-Gesundheit</b><br>{isolated_part} und {gaps_part} gefunden.</p>",
+                isolated_part=iso_part,
+                gaps_part=gap_part,
             )
             has_issues = True
         else:
@@ -909,6 +919,13 @@ class AddLevelDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(scale(14))
         layout.setContentsMargins(scale(22), scale(20), scale(22), scale(20))
+
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        hdr_row = QHBoxLayout()
+        hdr_row.addStretch()
+        self.btn_help = create_help_topic_button("levels", parent=self, size=26)
+        hdr_row.addWidget(self.btn_help)
+        layout.addLayout(hdr_row)
 
         form = QFormLayout()
         form.setSpacing(scale(10))
@@ -1441,6 +1458,11 @@ _PAGE_ATTR_MAP = {
     "chk_legal_moves": "page_appearance",
     "combo_highlight": "page_appearance",
     "combo_theme": "page_appearance",
+    # page_keybindings
+    "combo_drawing_kb_preset": "page_keybindings",
+    "btn_kb_reset_all": "page_keybindings",
+    "lbl_drawing_kb_conflict": "page_keybindings",
+    "lbl_action_kb_conflict": "page_keybindings",
     # page_cr_workspace
     "chk_analysis": "page_cr_workspace",
     "chk_details": "page_cr_workspace",

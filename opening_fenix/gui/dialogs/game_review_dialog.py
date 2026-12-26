@@ -99,6 +99,9 @@ class GameReviewDialog(QDialog):
         self.btn_settings.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_settings.clicked.connect(self._on_settings_clicked)
         hdr.addWidget(self.btn_settings)
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_help = create_help_topic_button("game_review", parent=self, size=28)
+        hdr.addWidget(self.btn_help)
         root.addLayout(hdr)
 
         # Slim indeterminate loading indicator shown while syncing

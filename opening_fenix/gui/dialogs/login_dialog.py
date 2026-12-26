@@ -497,6 +497,10 @@ class LoginDialog(QDialog):
         top_bar = QHBoxLayout()
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.addStretch()
+
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_help = create_help_topic_button("profiles_repertoires", parent=self, size=26)
+        top_bar.addWidget(self.btn_help)
         
         from opening_fenix.core.translation import translator
         current_lang = translator.current_lang

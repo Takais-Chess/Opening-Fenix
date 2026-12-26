@@ -2,6 +2,13 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.15] - 2026-12-26
+
+### Added & Improved
+- **Searchable In-App Handbook & Contextual Help (`?` / `F1`)**: Added a non-modal, bilingual (DE/EN), theme-aware two-pane Handbook (`help_service.py`, `help_dialog.py`, `help_diagrams.py`, `assets/help/{de,en}.json`) with 16 articles, 12 embedded HiDPI SVG diagrams, live in-text search highlighting, sequential page navigation, direct Discord question submission (`AskQuestionDialog`), and contextual `?` deep-link buttons across the title bar, Creator tabs (Transpositions, Search Mode, Rep-Kontrolle, Candidate Moves), Settings headers, and setup/login dialogs.
+- **Experimental Dark Mode & Keybindings**: Added experimental Dark Mode theme support (`page_appearance.py`, `styles.py`) and customizable keyboard shortcuts (`core/keybindings.py`, `page_keybindings.py`).
+- **Search Mode, Lichess & UI Polish**: Improved Search Mode isolation & Top 50 handling, auto-added Lichess token username with auto-sync on add, and upgraded title-bar `?` and bug icons to crisp `2×` HiDPI rendering.
+
 ## [1.4.14] - 2026-12-23
 
 ### Added & Improved

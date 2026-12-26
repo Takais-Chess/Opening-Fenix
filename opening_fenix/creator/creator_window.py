@@ -54,7 +54,7 @@ from opening_fenix.core.logger import logger
 from opening_fenix.core.version import APP_VERSION
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_light_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, bring_window_to_front
+from opening_fenix.gui.styles import get_creator_window_style, get_creator_toolbar_style, COLORS, set_consistent_icon, get_bw_glass_style, setup_app_palette, get_chevron_icon_path, get_tooltip_style, get_settings_gear_icon, get_audit_icon, get_theme_adapted_icon, bring_window_to_front, install_global_no_wheel_filter
 from opening_fenix.gui.widgets.title_bar import CustomTitleBar
 from opening_fenix.gui.scaling import scale, scaler, get_available_geometry
 from opening_fenix.core.translation import tr_ui
@@ -105,6 +105,7 @@ class CreatorWindow(
 
     def __init__(self, repertoire_name=None, initial_fen=None, training_manager=None, is_test=False, target_screen=None):
         super().__init__()
+        install_global_no_wheel_filter()
         self.setWindowTitle(tr_ui("creator.window_title", "Opening Fenix v{version} - Repertoire Creator", version=APP_VERSION))
         set_consistent_icon(self)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -268,6 +269,8 @@ class CreatorWindow(
             arrow_thickness=7 if d_thk is None else d_thk,
             arrow_style=d_ast,
         )
+        if hasattr(self.board_widget, "set_drawing_keybindings"):
+            self.board_widget.set_drawing_keybindings(self.get_setting("drawing_keybindings"))
         cma_col = self.get_setting("creator_move_arrow_color") or "#143C96"
         cma_op = self.get_setting("creator_move_arrow_opacity")
         cma_thk = self.get_setting("creator_move_arrow_thickness")
@@ -290,11 +293,12 @@ class CreatorWindow(
                 prio_thickness_strength=55 if cma_pts is None else cma_pts,
             )
 
-        # Install eventFilter on CreatorWindow and track focused child arrow keys
+        # Install eventFilter on CreatorWindow and track focused child shortcuts
         self.installEventFilter(self)
         self._arrow_key_filter = WindowArrowKeyFilter(
-            self, self._handle_arrow_key, watch_window=False
+            self, self._handle_arrow_key, watch_window=False, intercept_all_keys=True
         )
+        self.reload_keybindings()
 
         rtl = repertoire_name or self.config.get("last_active_repertoire")
         self.is_test = is_test
@@ -486,11 +490,83 @@ class CreatorWindow(
         from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
         StockfishUpdateDialog(release_info, self).exec()
 
+    def apply_visual_settings(self):
+        """Applies effective board theme, highlight, piece set, comment drawings, and Creator move arrow settings."""
+        if not hasattr(self, "board_widget") or self.board_widget is None:
+            return
+        st = self.get_setting("theme")
+        c_light = self.get_setting("custom_board_light")
+        c_dark = self.get_setting("custom_board_dark")
+        c_themes = self.get_setting("custom_board_themes")
+        if st:
+            self.board_widget.set_theme(st, custom_light=c_light, custom_dark=c_dark, custom_themes=c_themes)
+        shl = self.get_setting("highlight_color")
+        c_hl_hex = self.get_setting("custom_highlight_color")
+        c_hl_op = self.get_setting("custom_highlight_opacity")
+        if shl:
+            self.board_widget.set_highlight_color(shl, custom_hex=c_hl_hex, custom_opacity_pct=c_hl_op)
+        p_set = self.get_setting("piece_set") or "merida"
+        p_scale = self.get_setting("piece_scale", 100)
+        if hasattr(self.board_widget, "set_piece_set"):
+            self.board_widget.set_piece_set(p_set, piece_scale=p_scale)
+        slm = self.get_setting("show_legal_moves")
+        self.board_widget.set_show_legal_moves(True if slm is None else bool(slm))
+        d_pal = self.get_setting("drawing_palette") or "modern"
+        d_custom = self.get_setting("drawing_custom_colors")
+        d_hl = self.get_setting("drawing_highlight_style") or "frame"
+        d_ff = self.get_setting("drawing_frame_fill_enabled")
+        d_ffo = self.get_setting("drawing_frame_fill_opacity")
+        d_aop = self.get_setting("drawing_arrow_opacity")
+        d_hop = self.get_setting("drawing_highlight_opacity")
+        d_thk = self.get_setting("drawing_arrow_thickness")
+        d_ast = self.get_setting("drawing_arrow_style") or "lichess"
+        self.board_widget.set_drawing_style(
+            palette=d_pal,
+            custom_colors=d_custom,
+            highlight_style=d_hl,
+            frame_fill_enabled=False if d_ff is None else bool(d_ff),
+            frame_fill_opacity=15 if d_ffo is None else d_ffo,
+            arrow_opacity=100 if d_aop is None else d_aop,
+            highlight_opacity=100 if d_hop is None else d_hop,
+            arrow_thickness=7 if d_thk is None else d_thk,
+            arrow_style=d_ast,
+        )
+        if hasattr(self.board_widget, "set_drawing_keybindings"):
+            self.board_widget.set_drawing_keybindings(self.get_setting("drawing_keybindings"))
+        cma_col = self.get_setting("creator_move_arrow_color") or "#143C96"
+        cma_op = self.get_setting("creator_move_arrow_opacity")
+        cma_thk = self.get_setting("creator_move_arrow_thickness")
+        cma_st = self.get_setting("creator_move_arrow_style") or "lichess"
+        cma_out = self.get_setting("creator_move_arrow_outline")
+        cma_out_w = self.get_setting("creator_move_arrow_outline_width")
+        cma_pm = self.get_setting("creator_move_arrow_prio_mode") or "opacity"
+        cma_pos = self.get_setting("creator_move_arrow_prio_opacity_strength")
+        cma_pts = self.get_setting("creator_move_arrow_prio_thickness_strength")
+        if hasattr(self.board_widget, "set_creator_move_arrow_style"):
+            self.board_widget.set_creator_move_arrow_style(
+                color=cma_col,
+                opacity=87 if cma_op is None else cma_op,
+                thickness=50 if cma_thk is None else cma_thk,
+                style=cma_st,
+                outline=True if cma_out is None else bool(cma_out),
+                outline_width=40 if cma_out_w is None else cma_out_w,
+                prio_mode=cma_pm,
+                prio_opacity_strength=80 if cma_pos is None else cma_pos,
+                prio_thickness_strength=55 if cma_pts is None else cma_pts,
+            )
+
     def get_setting(self, key, default=None):
         if self.training_manager:
             # TrainingManager.get_setting returns the setting value directly
-            return self.training_manager.get_setting(key) or self.config.get(key, default)
-        return self.config.get(key, default)
+            val = self.training_manager.get_setting(key)
+            if val is None:
+                val = self.config.get(key, default)
+        else:
+            val = self.config.get(key, default)
+        from opening_fenix.gui.styles import DARK_MODE_DESIGN_KEYS, get_effective_design_setting
+        if key in DARK_MODE_DESIGN_KEYS:
+            return get_effective_design_setting(key, val, self.config)
+        return val
 
     def set_setting(self, key, value):
         if self.training_manager:
@@ -508,6 +584,21 @@ class CreatorWindow(
                 json.dump(self.config, f, indent=4, ensure_ascii=False)
         except Exception: pass
 
+    def apply_theme_stylesheet(self):
+        self.setStyleSheet(get_creator_window_style())
+        if hasattr(self, "toolbar") and self.toolbar is not None:
+            self.toolbar.setStyleSheet(get_creator_toolbar_style())
+        if hasattr(self, "btn_structure") and self.btn_structure is not None:
+            tree_icon_path = os.path.join(get_base_path(), "assets", "Icons", "decision_tree.svg")
+            if os.path.exists(tree_icon_path):
+                self._tree_structure_icon = get_theme_adapted_icon(tree_icon_path, 18)
+                self.btn_structure.setIcon(self._tree_structure_icon)
+        if hasattr(self, "btn_lichess") and self.btn_lichess is not None:
+            lichess_icon_path = os.path.join(get_base_path(), "assets", "Icons", "lichess.png")
+            if os.path.exists(lichess_icon_path):
+                self.btn_lichess.setIcon(get_theme_adapted_icon(lichess_icon_path, 26))
+        self.apply_visual_settings()
+
     def init_ui(self):
         self.setStyleSheet(get_creator_window_style())
 
@@ -522,6 +613,11 @@ class CreatorWindow(
         self.custom_title_bar = CustomTitleBar(self, title=f" {rtl}" if rtl else " Kein Rep")
         self.custom_title_bar.setFixedHeight(scale(65))
         main_layout_v.addWidget(self.custom_title_bar)
+
+        from PyQt6.QtGui import QKeySequence, QShortcut
+        from opening_fenix.gui.dialogs.help_dialog import open_help_handbook
+        self.help_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F1), self)
+        self.help_shortcut.activated.connect(lambda: open_help_handbook(self, topic_id="creator_overview"))
 
 
         top_layout = QHBoxLayout()
@@ -558,7 +654,7 @@ class CreatorWindow(
         self.btn_structure.setFixedHeight(scale(40))
         tree_icon_path = os.path.join(get_base_path(), "assets", "Icons", "decision_tree.svg")
         if os.path.exists(tree_icon_path):
-            self._tree_structure_icon = QIcon(tree_icon_path)
+            self._tree_structure_icon = get_theme_adapted_icon(tree_icon_path, 18)
             self.btn_structure.setIcon(self._tree_structure_icon)
             self.btn_structure.setIconSize(QSize(scale(18), scale(18)))
         else:
@@ -575,7 +671,7 @@ class CreatorWindow(
         self.btn_lichess.setMinimumWidth(scale(50))
         lichess_icon_path = os.path.join(get_base_path(), "assets", "Icons", "lichess.png")
         if os.path.exists(lichess_icon_path):
-            self.btn_lichess.setIcon(QIcon(lichess_icon_path))
+            self.btn_lichess.setIcon(get_theme_adapted_icon(lichess_icon_path, 26))
             self.btn_lichess.setIconSize(QSize(scale(26), scale(26)))
         else:
             self.btn_lichess.setText("🔬")
@@ -684,6 +780,9 @@ class CreatorWindow(
         h_header.addWidget(self.btn_back)
         h_header.addStretch()
         h_header.addWidget(self.chk_a)
+        from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+        self.btn_tree_prio_help = create_help_topic_button("priorities", parent=self, size=26)
+        h_header.addWidget(self.btn_tree_prio_help)
         t_layout.addLayout(h_header)
 
         self.tree_widget = QTreeWidget()
@@ -1051,6 +1150,7 @@ class CreatorWindow(
 
         # Engine Settings (Dropdowns — housed in clean Lichess-style Settings page toggled by ⚙)
         self.combo_depth = QComboBox()
+        self.combo_depth.setProperty("allow_wheel", True)
         self.combo_depth.setEditable(True)
         self.combo_depth.lineEdit().setReadOnly(True)
         self.combo_depth.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1069,6 +1169,7 @@ class CreatorWindow(
         self.combo_depth.lineEdit().installEventFilter(self)
 
         self.combo_threads = QComboBox()
+        self.combo_threads.setProperty("allow_wheel", True)
         self.combo_threads.setEditable(True)
         self.combo_threads.lineEdit().setReadOnly(True)
         self.combo_threads.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1087,6 +1188,7 @@ class CreatorWindow(
         self.combo_threads.lineEdit().installEventFilter(self)
 
         self.combo_hash = QComboBox()
+        self.combo_hash.setProperty("allow_wheel", True)
         self.combo_hash.setEditable(True)
         self.combo_hash.lineEdit().setReadOnly(True)
         self.combo_hash.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1107,6 +1209,7 @@ class CreatorWindow(
         self.combo_hash.lineEdit().installEventFilter(self)
 
         self.combo_lines = QComboBox()
+        self.combo_lines.setProperty("allow_wheel", True)
         self.combo_lines.setEditable(True)
         self.combo_lines.lineEdit().setReadOnly(True)
         self.combo_lines.lineEdit().setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -1263,6 +1366,7 @@ class CreatorWindow(
         self.lbl_lichess_cat_display.hide()
 
         self.combo_lichess_cat = QComboBox()
+        self.combo_lichess_cat.setProperty("allow_wheel", True)
         self.combo_lichess_cat.addItems(["low", "mid", "high", "masters"])
         self.combo_lichess_cat.setCurrentText("high")
         self.combo_lichess_cat.currentTextChanged.connect(self.update_ui_from_fen)
@@ -1556,7 +1660,7 @@ class CreatorWindow(
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
-    setup_light_palette(app)
+    setup_app_palette(app)
     window = CreatorWindow()
     window.show()
     sys.exit(app.exec())

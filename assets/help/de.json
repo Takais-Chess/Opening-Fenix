@@ -1,0 +1,1152 @@
+{
+  "categories": [
+    {
+      "id": "getting_started",
+      "title": "Erste Schritte",
+      "icon": "🚀"
+    },
+    {
+      "id": "levels_priority",
+      "title": "Level & Prioritäten",
+      "icon": "📈"
+    },
+    {
+      "id": "training_srs",
+      "title": "Training & SRS",
+      "icon": "🎯"
+    },
+    {
+      "id": "creator",
+      "title": "Repertoire-Creator",
+      "icon": "✏️"
+    },
+    {
+      "id": "imports_sync",
+      "title": "Imports & Sync",
+      "icon": "📦"
+    },
+    {
+      "id": "faq",
+      "title": "FAQ & Hilfe",
+      "icon": "❓"
+    }
+  ],
+  "articles": [
+    {
+      "id": "quick_start",
+      "category": "getting_started",
+      "title": "Schnellstart & empfohlene Trainingsroutine",
+      "summary": "Lerne zuerst alle fälligen Züge und füge danach bei Bedarf 20–50 neue Züge hinzu, die du direkt anschließend festigst.",
+      "keywords": [
+        "start",
+        "schnellstart",
+        "routine",
+        "anleitung",
+        "anfänger",
+        "trainer",
+        "creator",
+        "training",
+        "getting started"
+      ],
+      "sections": [
+        {
+          "heading": "So funktioniert Opening Fenix",
+          "paragraphs": [
+            "Opening Fenix besteht aus zwei eng verzahnten Bereichen: dem Trainer für tägliches Spaced-Repetition-Lernen und dem Repertoire-Creator zum Bearbeiten, Erweitern und Analysieren deiner Eröffnungen.",
+            "Statt lange Varianten blind auswendig zu lernen, führt dich das Programm Schritt für Schritt über Prioritäten und Level zu den Zügen, die auf deinem Niveau wirklich häufig auf dem Brett erscheinen."
+          ],
+          "bullets": [
+            "Trainer: Übe fällige Züge, lerne neue Varianten und prüfe deinen Fortschritt.",
+            "Creator (✏️-Button): Bearbeite Züge, schreibe Kommentare, zeichne Pfeile, verwalte Level und finde Lücken im Repertoire."
+          ]
+        },
+        {
+          "heading": "Empfohlener Ablauf pro Session",
+          "paragraphs": [
+            "Eine kurze, regelmäßige Routine schlägt lange Marathon-Sessions:"
+          ],
+          "bullets": [
+            "1. Fällige Züge zuerst abarbeiten, damit bestehende Varianten im Langzeitgedächtnis bleiben.",
+            "2. Wenn danach noch Zeit ist: ca. 20–50 neue Züge lernen (gerne gezielt über den Variantenfilter).",
+            "3. Die neu gelernten Züge direkt einmal aktiv im Training wiederholen.",
+            "4. Nach ein paar intensiven Wochen genügt es, regelmäßig die fälligen Züge zu erledigen."
+          ],
+          "diagram": "training_loop"
+        }
+      ],
+      "related": [
+        "profiles_repertoires",
+        "levels",
+        "srs_leitner"
+      ],
+      "public_only": false,
+      "sidebar_title": "Schnellstart & Routine"
+    },
+    {
+      "id": "profiles_repertoires",
+      "category": "getting_started",
+      "title": "Profile & Repertoires verwalten",
+      "summary": "Profile trennen deinen persönlichen Lernfortschritt sauber, während du in den Einstellungen festlegst, welche Repertoires und Level aktiv trainiert werden.",
+      "keywords": [
+        "profil",
+        "profile",
+        "repertoire",
+        "kurs",
+        "freies training",
+        "aktivieren",
+        "wechseln",
+        "einführung",
+        "course intro"
+      ],
+      "sections": [
+        {
+          "heading": "Profile & Freies Training",
+          "paragraphs": [
+            "Beim Start wählst du ein Profil aus. Jedes Profil speichert seinen eigenen Leitner-Fortschritt, Statistiken und Trainingseinstellungen – ideal, wenn du separate Lernstände oder mehrere Spieler auf einem PC trennen möchtest.",
+            "Im Modus „Freies Training“ kannst du jederzeit Positionen ausprobieren und Repertoires ansehen, ohne deinen regulären Lernstand zu beeinflussen."
+          ],
+          "bullets": [
+            "Profile kannst du jederzeit beim Login anlegen oder wechseln.",
+            "Das aktive Profil findest du oben in der Benutzeroberfläche."
+          ],
+          "diagram": "profiles_isolation"
+        },
+        {
+          "heading": "Repertoires aktivieren & wechseln",
+          "paragraphs": [
+            "In den Einstellungen unter „Repertoire-Auswahl“ legst du fest, welche Repertoires in deinem Trainer angezeigt werden und welches Trainingslevel für jedes Repertoire aktiv ist.",
+            "Wenn ein Kurs eine Einführung mitbringt, wird diese beim ersten Öffnen des Repertoires automatisch angezeigt."
+          ],
+          "bullets": [
+            "Deaktiviere Repertoires, die du gerade nicht trainieren möchtest, um die Tabs übersichtlich zu halten.",
+            "Für jedes aktive Repertoire kannst du ein eigenes Ziel-Level einstellen."
+          ]
+        }
+      ],
+      "related": [
+        "quick_start",
+        "levels",
+        "cloud_sync"
+      ],
+      "public_only": false,
+      "sidebar_title": "Profile & Repertoires"
+    },
+    {
+      "id": "levels",
+      "category": "levels_priority",
+      "title": "Level erklärt – Was sie sind & wann du wechselst",
+      "summary": "Level teilen ein großes Repertoire in aufeinander aufbauende Schwierigkeitsstufen (z. B. Grundlagen → Tiefe Theorie), damit du nicht sofort von seltenen Nebenvarianten überfordert wirst.",
+      "keywords": [
+        "level",
+        "stufen",
+        "elo",
+        "schwierigkeit",
+        "difficulty",
+        "basics",
+        "grundlagen",
+        "deep theory",
+        "tiefe theorie",
+        "reference",
+        "referenz",
+        "trainingslevel",
+        "aufsteigen",
+        "wechseln",
+        "zug hinzufügen",
+        "add move",
+        "sibling",
+        "geschwisterzug",
+        "automatisches level",
+        "default level",
+        "lückenschutz"
+      ],
+      "sections": [
+        {
+          "heading": "Warum gibt es Level in Opening Fenix?",
+          "paragraphs": [
+            "Viele andere Schachprogramme werfen dir ein komplettes Repertoire auf einmal vor – inklusive tiefer Großmeister-Nebenvarianten, die in normalen Partien kaum vorkommen.",
+            "Opening Fenix geht einen anderen Weg: Ein einziges Repertoire kann in mehrere kumulative Level aufgeteilt werden. Jedes höhere Level baut auf dem vorherigen auf und ergänzt tiefere Theorie oder seltenere Antworten."
+          ],
+          "bullets": [
+            "Du konzentrierst dich auf das, was für deine aktuelle Spielstärke den größten Effekt hat.",
+            "Kein unnötiges Auswendiglernen seltener Nebenvarianten zu Beginn.",
+            "Alle Level leben im selben Repertoire – du brauchst keine doppelten Kurse zu pflegen."
+          ]
+        },
+        {
+          "heading": "Typische Level-Struktur (Beispiel)",
+          "paragraphs": [
+            "Die genauen Namen und Ziel-Elo-Werte können je nach Kurs variieren. Eine typische Aufteilung sieht so aus:"
+          ],
+          "table": {
+            "headers": [
+              "Level",
+              "Typischer Inhalt",
+              "Ziel-Elo / Einsatz"
+            ],
+            "rows": [
+              [
+                "Level 1: Grundlagen",
+                "Wichtigste Hauptvarianten und häufigste Gegnerzüge auf Club-Niveau.",
+                "Einstieg & schnelles solides Fundament."
+              ],
+              [
+                "Level 2: Tiefe Theorie",
+                "Alle Züge aus Level 1 plus tiefere Haupt- und Nebenvarianten.",
+                "Sobald Level 1 sicher sitzt und deine Elo steigt."
+              ],
+              [
+                "Level 3: Referenz & Erklärungen",
+                "Seltene Überraschungen, Randvarianten und Hintergrundideen.",
+                "Zum gezielten Nachschlagen oder für ambitionierte Spieler."
+              ]
+            ]
+          },
+          "diagram": "levels_cumulative"
+        },
+        {
+          "heading": "Wie ändere ich das Level – und wann sollte ich aufsteigen?",
+          "paragraphs": [
+            "Du kannst das aktive Trainingslevel jederzeit in den Einstellungen des Trainers unter „Repertoire-Auswahl“ umstellen.",
+            "Wechsle erst dann in das nächste Level, wenn zwei Bedingungen erfüllt sind:"
+          ],
+          "bullets": [
+            "1. Das vorherige Level sitzt zuverlässig (wenige Fehler bei den fälligen Zügen).",
+            "2. Deine eigene Spielstärke (Elo) hat die angegebene Ziel-Elo des nächsten Levels erreicht oder überschritten."
+          ]
+        },
+        {
+          "heading": "Welches Level bekommt ein neu hinzugefügter Zug?",
+          "paragraphs": [
+            "Wenn du im Creator einen neuen Zug hinzufügst, ohne manuell ein Level vorzugeben, entscheidet Opening Fenix automatisch anhand der aktuellen Stellung:"
+          ],
+          "bullets": [
+            "Position hat bereits aktive Geschwisterzüge (Alternative/Nebenvariante): Der neue Zug erhält automatisch die höchste Level-Nummer im Repertoire (z. B. Level 3 – niedrigste Priorität). So landen neu ergänzte Nebenvarianten nicht versehentlich in deinen wichtigsten Basis-Leveln.",
+            "Noch keine Geschwisterzüge (Fortsetzung einer Variante): Der neue Zug erbt das kleinste erreichbare Level der aktuellen Stellung (oder Level 1 ab der Grundstellung).",
+            "Manuell gewähltes Level: Es wird auf mindestens das erreichbare Level der Ausgangsstellung begrenzt (max(gewähltes Level, Eltern-Level)), damit keine isolierten oder unerreichbaren Züge entstehen. Existiert der Zug bereits in einem tieferen Level und wird er in einem wichtigeren Level erneut hinzugefügt, wird er automatisch hochgestuft.",
+            "Automatischer Lückenschutz beim Verknüpfen: Führt der neue Zug in eine Stellung, in der du am Zug bist, und liegen dort alle vorhandenen Antworten in tieferen Leveln, stuft Opening Fenix automatisch die Antwort mit der höchsten Priorität auf das neue erreichbare Level hoch, damit keine Level-Lücke entsteht."
+          ]
+        }
+      ],
+      "related": [
+        "priorities",
+        "creator_overview",
+        "faq_common"
+      ],
+      "public_only": false,
+      "sidebar_title": "Level erklärt"
+    },
+    {
+      "id": "priorities",
+      "category": "levels_priority",
+      "title": "Zug-Prioritäten & Ziel-Elo",
+      "summary": "Prioritäten berechnen per Wahrscheinlichkeits-Propagation anhand echter Lichess-Partiehäufigkeiten, mit welcher Wahrscheinlichkeit jede Stellung und jeder Zug in deinem Elo-Bereich auf dem Brett erscheint.",
+      "keywords": [
+        "priorität",
+        "priority",
+        "prio",
+        "elo",
+        "ziel-elo",
+        "häufigkeit",
+        "lichess",
+        "reihenfolge",
+        "queue",
+        "box",
+        "wichtigkeit",
+        "berechnung",
+        "wahrscheinlichkeit",
+        "probability",
+        "formel",
+        "propagation",
+        "multi-elo",
+        "topologisch",
+        "transposition"
+      ],
+      "sections": [
+        {
+          "heading": "Schritt-für-Schritt: Wie jede Stellung ihren Priority Score bekommt",
+          "paragraphs": [
+            "Opening Fenix durchläuft deinen gesamten Repertoire-Graphen in topologischer Tiefenordnung von der Grundstellung nach außen und berechnet für jede Stellung eine Erreichbarkeitswahrscheinlichkeit (0 bis 1 bzw. 0% bis 100%)."
+          ],
+          "bullets": [
+            "1. Startwert 100% (1,0): Die Grundstellung beginnt mit einer Wahrscheinlichkeit von 100%.",
+            "2. Wenn DU am Zug bist: Jeder aktive Repertoire-Zug erbt 100% der Wahrscheinlichkeit der aktuellen Stellung und gibt sie weiter. Wird eine Stellung über mehrere Zugfolgen (Transpositionen) erreicht, behält sie immer die höchste eingehende Wahrscheinlichkeit.",
+            "3. Wenn dein GEGNER am Zug ist: Die Wahrscheinlichkeit wird anhand der echten Lichess-Partiezahlen für dein gewähltes Elo-Band aufgeteilt: Bekannte Züge erhalten aktuelle_Wahrscheinlichkeit × (Zug_Partien / effektive_Gesamtzahl).",
+            "4. Seltene Züge ohne Lichess-Daten: Erhalten ein kleines Fallback-Gewicht (Standard 1 bzw. die Partiezahlen der Folgestellung, falls vorhanden) – nach oben gedeckelt auf die kleinste bekannte Geschwister-Partiezahl, damit unbelegte Züge niemals statistisch häufige Züge überholen.",
+            "5. Kompletter Mangel an Lichess-Daten: Ist für eine gegnerische Stellung überhaupt nichts bekannt, wird die Wahrscheinlichkeit gleichmäßig auf alle aktiven Gegnerzüge verteilt."
+          ]
+        },
+        {
+          "heading": "Rechenbeispiel",
+          "paragraphs": [
+            "So pflanzt sich die Wahrscheinlichkeit in der Praxis Zug für Zug durch eine Eröffnung fort:"
+          ],
+          "table": {
+            "headers": [
+              "Stellung / Zug",
+              "Wer ist dran?",
+              "Berechnung",
+              "Priority Score"
+            ],
+            "rows": [
+              [
+                "Grundstellung",
+                "—",
+                "Startwert",
+                "100%"
+              ],
+              [
+                "1. e4",
+                "Du (Weiß)",
+                "Erbt volle Wahrscheinlichkeit",
+                "100%"
+              ],
+              [
+                "1... c5",
+                "Gegner (Schwarz)",
+                "45% der Lichess-Partien nach 1. e4",
+                "45%"
+              ],
+              [
+                "2. Sf3",
+                "Du (Weiß)",
+                "Erbt volle Wahrscheinlichkeit",
+                "45%"
+              ],
+              [
+                "2... d6",
+                "Gegner (Schwarz)",
+                "50% der Partien nach 2. Sf3 → 45% × 0,50",
+                "22,5%"
+              ]
+            ]
+          },
+          "diagram": "priority_propagation"
+        },
+        {
+          "heading": "Multi-Elo-Speicherung",
+          "paragraphs": [
+            "Alle berechneten Scores werden separat pro Elo-Bereich gespeichert. Wenn du im Trainer eine andere Ziel-Elo wählst, wird deine Warteschlange sofort ohne Neuberechnung umsortiert."
+          ],
+          "bullets": [
+            "Prio (Zug-Priorität): Gibt an, wie häufig genau dieser Zug in deinem Elo-Bereich vorkommt.",
+            "Pos-Prio (Positions-Priorität): Gibt an, wie wahrscheinlich die erreichte Zielstellung insgesamt ist (inkl. möglicher Transpositionen)."
+          ]
+        },
+        {
+          "heading": "Warteschlangen-Reihenfolge im Training",
+          "paragraphs": [
+            "In den Einstellungen kannst du wählen, in welcher Reihenfolge fällige Testkarten abgefragt werden:"
+          ],
+          "table": {
+            "headers": [
+              "Einstellung",
+              "Reihenfolge",
+              "Wann sinnvoll?"
+            ],
+            "rows": [
+              [
+                "Niedrigste Box zuerst",
+                "Schwächste Züge (kleinste Leitner-Box) zuerst, danach Repertoire-Priorität.",
+                "Wenn du zuerst gezielt deine größten Wissenslücken schließen willst."
+              ],
+              [
+                "Repertoire-Priorität zuerst",
+                "Wichtigste / häufigste Züge zuerst, danach Leitner-Box.",
+                "Wenn du vor allem die Partiepraxis-relevantesten Stellungen absichern willst."
+              ]
+            ]
+          }
+        }
+      ],
+      "related": [
+        "levels",
+        "srs_leitner",
+        "hole_finder"
+      ],
+      "public_only": false,
+      "sidebar_title": "Prioritäten & Ziel-Elo"
+    },
+    {
+      "id": "srs_leitner",
+      "category": "training_srs",
+      "title": "Spaced Repetition (Leitner-Boxen) & fällige Züge",
+      "summary": "Das Leitner-System wiederholt Züge in wachsenden Zeitabständen: Was du sicher beherrschst, kommt seltener; was du vergisst, wird sofort wieder enger geübt.",
+      "keywords": [
+        "srs",
+        "spaced repetition",
+        "leitner",
+        "box",
+        "boxen",
+        "fällig",
+        "fällige züge",
+        "due",
+        "intervall",
+        "wiederholen",
+        "limit"
+      ],
+      "sections": [
+        {
+          "heading": "So arbeiten die Leitner-Boxen",
+          "paragraphs": [
+            "Jeder gelernte Zug liegt in einer Leitner-Box. Beantwortest du einen Zug richtig, wandert er eine Box nach oben und wird erst nach einem längeren Intervall wieder fällig.",
+            "Unterläuft dir ein Fehler, fällt der Zug zurück, damit du ihn bald erneut festigst."
+          ],
+          "bullets": [
+            "Das Balken-/Fortschrittsdiagramm im Trainer zeigt, wie viele Züge in welcher Box liegen.",
+            "Fällige Züge sind der wichtigste Teil des Trainings, weil sie genau vor dem Vergessen abgefragt werden."
+          ],
+          "diagram": "leitner_boxes"
+        },
+        {
+          "heading": "Tägliches Limit für fällige Wiederholungen",
+          "paragraphs": [
+            "Falls nach einer längeren Pause sehr viele Züge fällig sind, kannst du in den Einstellungen ein Maximum pro Trainingssession festlegen (0 = unbegrenzt).",
+            "So bleibt jede Session machbar, ohne dass du dich überfordert fühlst."
+          ]
+        },
+        {
+          "heading": "Intervall-Presets & Alternativzüge",
+          "paragraphs": [
+            "In den Trainer-Einstellungen unter „Trainingsverhalten“ kannst du das Leitner-Verhalten an deinen Lernstil anpassen:"
+          ],
+          "bullets": [
+            "Intervall-Preset: Wähle zwischen Standard (Leitner 7-Box), Relaxed (längere Abstände) oder Benutzerdefiniert.",
+            "Umgang mit Alternativzügen: Wenn eine Stellung mehrere gültige Repertoire-Züge erlaubt, kannst du festlegen, ob ein anderer gültiger Zug keine Auswirkung hat (empfohlen), die Box beibehält oder als Fehler gewertet wird."
+          ]
+        }
+      ],
+      "related": [
+        "quick_start",
+        "priorities",
+        "training_modes"
+      ],
+      "public_only": false,
+      "sidebar_title": "Spaced Repetition (SRS)"
+    },
+    {
+      "id": "training_modes",
+      "category": "training_srs",
+      "title": "Trainingsmodi & Variantenfilter",
+      "summary": "Nutze fällige Züge für die Routine, „Neue Züge lernen“ für frischen Stoff, Offenes Training für freies Üben und den Variantenfilter für gezielte Vorbereitung.",
+      "keywords": [
+        "modus",
+        "training",
+        "trainingsmodus",
+        "neue züge",
+        "learn",
+        "offenes training",
+        "open training",
+        "filter",
+        "variantenfilter",
+        "auto-next",
+        "automatisch",
+        "intro",
+        "lead-up",
+        "hinführung",
+        "überspringen",
+        "skip intro",
+        "turbo",
+        "sofort-sprung",
+        "session"
+      ],
+      "sections": [
+        {
+          "heading": "Die wichtigsten Modi im Überblick",
+          "table": {
+            "headers": [
+              "Modus",
+              "Wofür gedacht?"
+            ],
+            "rows": [
+              [
+                "Fällige Züge",
+                "Regelmäßige Spaced-Repetition-Wiederholung aller Züge, die heute dran sind."
+              ],
+              [
+                "Neue Züge lernen",
+                "Schrittweises Einführen noch unbekannter Züge mit Lösungspfeil und Kommentaren."
+              ],
+              [
+                "Offenes Training",
+                "Freies Durchspielen von Varianten ohne deinen regulären SRS-Fortschritt zu verändern."
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Variantenfilter & Auto-Next",
+          "paragraphs": [
+            "Über den Variantenfilter oben im Trainer schränkst du das Lernen und Wiederholen auf einen bestimmten Teilbaum ein.",
+            "Das ist ideal, wenn du eine neue Variante komplett am Stück lernen oder dich vor einer Turnierpartie gezielt auf eine Eröffnung vorbereiten willst."
+          ],
+          "bullets": [
+            "Aktiviere „Auto-Next“, damit die App nach einer Aufgabe automatisch zur nächsten fälligen Aufgabe springt.",
+            "Vergiss nicht, den Filter nach der fokussierten Vorbereitung wieder zurückzusetzen."
+          ]
+        },
+        {
+          "heading": "Intro überspringen (Lead-up-Modi im Trainer)",
+          "paragraphs": [
+            "In den Trainer-Einstellungen kannst du steuern, wann die einleitenden Züge bis zum Start einer Variante automatisch übersprungen werden:"
+          ],
+          "table": {
+            "headers": [
+              "Modus",
+              "Verhalten"
+            ],
+            "rows": [
+              [
+                "Aus (Immer ab Zug 1)",
+                "Du spielst jede Aufgabe komplett von der Grundstellung aus."
+              ],
+              [
+                "Nach Leitner-Box der Hinführung",
+                "Sobald du die hinführenden Züge sicher beherrschst, werden sie übersprungen."
+              ],
+              [
+                "Einmal pro aktiver Session",
+                "Die Hinführung wird pro Session nur einmal abgefragt und danach übersprungen."
+              ],
+              [
+                "Nach N-mal pro aktiver Session",
+                "Erst nachdem du die Hinführung N-mal gespielt hast, springt der Trainer direkt zur Variante."
+              ],
+              [
+                "Immer am Varianten-Start beginnen",
+                "Überspringt die Einleitung dauerhaft für maximales Tempo."
+              ]
+            ]
+          },
+          "bullets": [
+            "Animationsstil: Wähle zwischen „Sofort-Sprung zum Varianten-Start“ und „Turbo-Animation (Schnelldurchlauf)“."
+          ],
+          "diagram": "skip_intro_flow"
+        }
+      ],
+      "related": [
+        "srs_leitner",
+        "quick_start",
+        "mistakes_lichess"
+      ],
+      "public_only": false,
+      "sidebar_title": "Modi & Variantenfilter"
+    },
+    {
+      "id": "mistakes_lichess",
+      "category": "training_srs",
+      "title": "Umgang mit Fehlern, Stockfish & Lichess-Analyse",
+      "summary": "Wenn ein Zug falsch ist, halte kurz inne, überlege nach dem Warum und öffne die Stellung über den Lichess-Button oder mit der integrierten Stockfish-Analyse.",
+      "keywords": [
+        "fehler",
+        "falsch",
+        "mistake",
+        "lichess",
+        "stockfish",
+        "engine",
+        "analyse",
+        "analysis",
+        "pfeile",
+        "arrows"
+      ],
+      "sections": [
+        {
+          "heading": "Was tun bei einem falschen Zug?",
+          "paragraphs": [
+            "Denke zuerst kurz selbst darüber nach, warum dein Zug hier schwächer ist als der Repertoire-Zug – genau dieser kleine Denkschritt verankert die Idee im Gedächtnis.",
+            "Danach kannst du direkt auf den Lichess-Button klicken, um die Stellung in der Analyse zu prüfen und zu sehen, wie der Gegner deinen Zug widerlegt."
+          ],
+          "bullets": [
+            "Vermeide es, einfach nur sofort zu raten, bis der richtige Zug akzeptiert wird.",
+            "Lies eventuell vorhandene Repertoire-Kommentare und gezeichnete Pfeile aufmerksam mit."
+          ]
+        },
+        {
+          "heading": "Stockfish & Lichess-Token",
+          "paragraphs": [
+            "Opening Fenix unterstützt eine lokale Stockfish-Engine für sofortige Stellungsbewertungen sowie optionale Lichess-Verknüpfung für erweiterte Abfragen und Online-Partien."
+          ],
+          "bullets": [
+            "Die Engine kannst du bequem über die Einstellungen einrichten und aktualisieren.",
+            "Ein Lichess-API-Token kann in den Einstellungen hinterlegt werden, falls du höhere Komfort-Funktionen nutzt.",
+            "Fairplay-Schutz: In den Einstellungen unter „Schach-Engine, Lichess APIs & Fairplay“ kannst du Schutzregeln für Engine-Nutzung konfigurieren."
+          ]
+        }
+      ],
+      "related": [
+        "training_modes",
+        "game_review",
+        "faq_common"
+      ],
+      "public_only": false,
+      "sidebar_title": "Fehler, Stockfish & Lichess"
+    },
+    {
+      "id": "game_review",
+      "category": "training_srs",
+      "title": "Online-Partien überprüfen (Game Review)",
+      "summary": "Verknüpfe deine Lichess- oder Chess.com-Partien, um sofort zu erkennen, wo deine echten Partien von deinem Repertoire abgewichen sind.",
+      "keywords": [
+        "game review",
+        "partien",
+        "online",
+        "lichess",
+        "chess.com",
+        "abweichung",
+        "analyse",
+        "review"
+      ],
+      "sections": [
+        {
+          "heading": "Vom echten Spiel direkt ins Repertoire",
+          "paragraphs": [
+            "Mit dem Game Review gleicht Opening Fenix deine gespielten Lichess- und Chess.com-Partien mit deinen aktiven Repertoires ab.",
+            "So erkennst du sofort, ob du selbst einen gelernten Zug vergessen hast oder ob dein Gegner früh eine noch fehlende Antwort gespielt hat."
+          ],
+          "diagram": "game_review_flow"
+        },
+        {
+          "heading": "Die 3 Tabs im Game Review",
+          "table": {
+            "headers": [
+              "Tab",
+              "Was wird angezeigt?"
+            ],
+            "rows": [
+              [
+                "Eigene Abweichungen",
+                "Interaktive Quiz-Liste der Stellungen, in denen du selbst vom Repertoire abgewichen bist – direkt zum Nachüben."
+              ],
+              [
+                "Gegner-Nebenvarianten",
+                "Übersicht für zukünftige Erweiterungen, wenn Gegner früh aus dem Repertoire ausbrechen."
+              ],
+              [
+                "Letzte Partien",
+                "Statusübersicht deiner synchronisierten Online-Partien und wo sie vom Repertoire abwichen."
+              ]
+            ]
+          },
+          "bullets": [
+            "Über „Jetzt synchronisieren“ oben rechts lädst du neue Partien herunter.",
+            "Fehlende Gegnerzüge kannst du direkt im Creator ergänzen."
+          ]
+        }
+      ],
+      "related": [
+        "hole_finder",
+        "mistakes_lichess",
+        "creator_overview"
+      ],
+      "public_only": false,
+      "sidebar_title": "Online-Partien (Review)"
+    },
+    {
+      "id": "creator_overview",
+      "category": "creator",
+      "title": "Repertoire-Creator & Level bearbeiten",
+      "summary": "Im Creator pflegst du Züge, Kommentare, Pfeile, Deckblätter und die gesamte Level-Struktur deines Repertoires.",
+      "keywords": [
+        "creator",
+        "editor",
+        "bearbeiten",
+        "kommentar",
+        "pfeile",
+        "level erstellen",
+        "level bearbeiten",
+        "identität",
+        "identity"
+      ],
+      "sections": [
+        {
+          "heading": "Was du im Creator tun kannst",
+          "paragraphs": [
+            "Über den Creator-Button (✏️) wechselst du aus dem Trainer direkt in den Editor. Dort siehst du den gesamten Variantenbaum deines Repertoires und kannst ihn frei gestalten."
+          ],
+          "bullets": [
+            "Züge hinzufügen, löschen, umbenennen oder umsortieren.",
+            "Kommentare verfassen und farbige Pfeile/Felder zur Erklärung einzeichnen.",
+            "Unter „Repertoire-Identität & Level“ Kursname, Farbe, Prioritäts-Elo, Cover und die Level-Struktur verwalten.",
+            "Im Creator kannst du jederzeit F1 drücken, um direkt diese Seite nachzuschlagen.",
+            "Kandidatenzüge-Tabelle (Zug, Prio, Pos-Prio, Kommentar, Level, Aktiv) und die 3 Prüf-Tabs: Suchmodus, Überleitungen und Rep-Kontrolle."
+          ]
+        },
+        {
+          "heading": "Level hinzufügen oder anpassen",
+          "paragraphs": [
+            "Beim Hinzufügen eines neuen Levels wählst du einen Namen (z. B. „Hauptvarianten“), eine Ziel-Elo für den Trainer sowie die Position innerhalb der Level-Reihenfolge.",
+            "Optional kann das neue Level bestehende Züge übernehmen, damit sich die Hierarchie sauber einordnet."
+          ]
+        }
+      ],
+      "related": [
+        "levels",
+        "hole_finder",
+        "imports_exports",
+        "transpositions"
+      ],
+      "public_only": false,
+      "sidebar_title": "Creator & Level bearbeiten"
+    },
+    {
+      "id": "hole_finder",
+      "category": "creator",
+      "title": "Suchmodus (Hole Finder) – Alle 5 Modi erklärt",
+      "summary": "Der Suchmodus prüft dein Repertoire in fünf spezialisierten Modi: auf fehlende Gegnerzüge, unbeantwortete Endpunkte, sinnvolle Level-Auf-/Abstiege sowie Level-Lücken.",
+      "keywords": [
+        "hole",
+        "hole finder",
+        "lücke",
+        "lücken",
+        "abdeckung",
+        "coverage",
+        "repair",
+        "reparieren",
+        "fehlende züge",
+        "empfehlung",
+        "suchmodus",
+        "search mode",
+        "fehlende gegnerzüge",
+        "unbeantwortete züge",
+        "level-aufstieg",
+        "level-abstieg",
+        "level-gesundheit",
+        "schwellenwert",
+        "tiefe",
+        "ignoriert"
+      ],
+      "sections": [
+        {
+          "heading": "Alle 5 Suchmodi im Überblick",
+          "table": {
+            "headers": [
+              "Suchmodus",
+              "Was wird gesucht?",
+              "Wann nutzen?"
+            ],
+            "rows": [
+              [
+                "Fehlende Gegnerzüge",
+                "Häufige Gegnerzüge aus den Lichess-Daten, die noch gar nicht im Repertoire stehen.",
+                "Um praktische Hauptlücken ab einem gewählten Häufigkeits-Schwellenwert (z. B. ≥ 1% oder Top 50) zu schließen."
+              ],
+              [
+                "Unbeantwortete Züge",
+                "Sackgassen, in denen dein Repertoire direkt nach einem Gegnerzug endet, ohne dass eine eigene Antwort hinterlegt ist.",
+                "Wenn du eigene oder importierte Varianten vervollständigen willst."
+              ],
+              [
+                "Level-Aufstieg",
+                "Züge in tieferen Leveln, deren Priorität so hoch ist, dass sie in ein wichtigeres Level hochgestuft werden sollten.",
+                "Wenn häufige Varianten versehentlich in Level 2 oder 3 liegen."
+              ],
+              [
+                "Level-Abstieg",
+                "Seltene Züge mit niedriger Priorität in einem wichtigen Level, die in ein tieferes/Referenz-Level verschoben werden können.",
+                "Um Level 1 schlank und praxistauglich zu halten."
+              ],
+              [
+                "Level-Gesundheit",
+                "Strukturelle Lücken und isolierte Züge im Level-Baum (eine Stellung ist in Level X erreichbar, hat aber keine Antwort in Level ≤ X).",
+                "Nach größeren Änderungen, Imports oder manuellen Level-Anpassungen."
+              ]
+            ]
+          },
+          "diagram": "search_modes_map"
+        },
+        {
+          "heading": "Filter & Einstellungen",
+          "bullets": [
+            "Variante & Zugtiefe (Max Ply): Begrenzen die Suche auf einen bestimmten Teilbaum oder die ersten N Halbzüge.",
+            "Häufigkeits-Schwellenwert: Steuert bei „Fehlende Gegnerzüge“, ab welcher Lichess-Wahrscheinlichkeit ein Zug gemeldet wird (z. B. Alle Top 50 oder ab 1%).",
+            "Zahnrad-Einstellungen: Konfiguriert Engine-Tiefe, Empfehlungsregeln und ignorierte Stellungen."
+          ]
+        }
+      ],
+      "related": [
+        "creator_overview",
+        "transpositions",
+        "priorities",
+        "levels"
+      ],
+      "public_only": false,
+      "sidebar_title": "Suchmodus (Hole Finder)"
+    },
+    {
+      "id": "transpositions",
+      "category": "creator",
+      "sidebar_title": "Überleitungen (Transpositions)",
+      "title": "Überleitungen-Tab (Transpositions) & Suchmodi",
+      "summary": "Eine Überleitung entsteht, wenn eine andere Zugfolge in eine bereits vorbereitete Repertoire-Stellung zurückführt. Der Tab bietet dafür vier Ansichten/Suchmodi.",
+      "keywords": [
+        "transposition",
+        "transpositions",
+        "überleitung",
+        "überleitungen",
+        "zugumstellung",
+        "tiefensuche",
+        "deep search",
+        "2-zug-scan",
+        "2-move scan",
+        "gespeichert",
+        "saved",
+        "pos-prio",
+        "qualität",
+        "engine-tiefe"
+      ],
+      "sections": [
+        {
+          "heading": "Was ist eine Überleitung (Transposition)?",
+          "paragraphs": [
+            "Viele Eröffnungen lassen sich über unterschiedliche Zugfolgen erreichen. Statt dieselbe Idee doppelt zu lernen, erkennt der Überleitungen-Tab automatisch Wege zurück in bereits vorbereitete Stellungen deines Repertoires."
+          ],
+          "diagram": "transposition_paths"
+        },
+        {
+          "heading": "Alle 4 Such- & Ansichtsmodi im Überblick",
+          "table": {
+            "headers": [
+              "Modus / Button",
+              "Umfang",
+              "Was wird gefunden?"
+            ],
+            "rows": [
+              [
+                "Direkte 1-Zug-Überleitung",
+                "Aktuelle Stellung (automatisch)",
+                "Ein einziger Zug führt direkt in eine bereits vorhandene Repertoire-Stellung."
+              ],
+              [
+                "Tiefensuche",
+                "Aktuelle Stellung (lokal)",
+                "Sucht nach 3-, 4- oder mehrzügigen Zugfolgen, die aus dieser Stellung zurück ins Repertoire führen."
+              ],
+              [
+                "2-Zug-Scan",
+                "Gesamtes Repertoire (global)",
+                "Scannt das komplette Repertoire nach allen 1- und 2-Zug-Überleitungen (Gegner weicht ab, deine Antwort leitet zurück) – sortiert nach Häufigkeit."
+              ],
+              [
+                "Gespeichert",
+                "Zwischenspeicher",
+                "Zeigt zuvor gefundene, bisher noch nicht übernommene Überleitungen sofort an, ohne erneut scannen zu müssen."
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Spalten & Engine-Tiefe",
+          "bullets": [
+            "Zug / Zugfolge: Der Zug bzw. die mehrzügige Sequenz, die zurück ins Repertoire führt.",
+            "Prio & Pos-Prio: Zeigen die Zughäufigkeit und die Priorität der Zielstellung.",
+            "Qualität (ab Tiefe ≥ 2): Stockfish-Bewertung, ob eine 2- oder mehrzügige Überleitung taktisch solide ist.",
+            "Zu Level: Direktwahl, in welchem Level die Überleitung hinzugefügt werden soll.",
+            "Zahnrad (Engine-Tiefe 15–30): Legt fest, wie gründlich Stockfish 2-zügige Überleitungen überprüft."
+          ]
+        }
+      ],
+      "related": [
+        "creator_overview",
+        "hole_finder",
+        "priorities",
+        "levels"
+      ],
+      "public_only": false
+    },
+    {
+      "id": "rep_control",
+      "category": "creator",
+      "sidebar_title": "Rep-Kontrolle (Prüfen)",
+      "title": "Rep-Kontrolle – Repertoire systematisch prüfen",
+      "summary": "Mit der Rep-Kontrolle gehst du jede Stellung eines gewählten Levels und einer Variante systematisch durch, prüfst Ideen oder Engine-Bewertungen und hakst geprüfte Stellungen mit gespeichertem Fortschritt ab.",
+      "keywords": [
+        "rep-kontrolle",
+        "kontrolle",
+        "overhaul",
+        "prüfen",
+        "review",
+        "session",
+        "fortschritt",
+        "check",
+        "abgehakt",
+        "überholen"
+      ],
+      "sections": [
+        {
+          "heading": "So funktioniert eine Kontroll-Session",
+          "paragraphs": [
+            "Statt ziellos im Variantenbaum zu klicken, führt dich die Rep-Kontrolle geordnet durch alle Stellungen deines gewählten Prüfbereichs."
+          ],
+          "bullets": [
+            "1. Wähle das Prüf-Level und optional eine bestimmte Variante aus.",
+            "2. Starte die Session – die App zeigt dir Position für Position an und misst deinen Fortschritt oben im Balken (geprüfte / gesamte Stellungen und %).",
+            "3. Prüfe deine Züge, Kommentare oder Engine-Werte und hake fertige Stellungen ab.",
+            "4. Du kannst die Session jederzeit pausieren und später exakt dort fortsetzen, wo du aufgehört hast."
+          ],
+          "diagram": "rep_control_flow"
+        },
+        {
+          "heading": "Wann ist die Rep-Kontrolle sinnvoll?",
+          "bullets": [
+            "Nach dem Import eines neuen Kurses, um alle Varianten einmal sauber durchzusehen.",
+            "Bei regelmäßigen Repertoire-Checks (z. B. ein- bis zweimal im Jahr).",
+            "Vor einem wichtigen Turnier, um gezielt eine bestimmte Eröffnungsvariante komplett zu überprüfen."
+          ]
+        }
+      ],
+      "related": [
+        "creator_overview",
+        "hole_finder",
+        "transpositions",
+        "levels"
+      ],
+      "public_only": false
+    },
+    {
+      "id": "imports_exports",
+      "category": "imports_sync",
+      "title": "PGN- / Kurs-Imports & Exporte",
+      "summary": "Importiere PGN-Dateien oder ganze Kurse direkt in dein Repertoire – und erfahre, warum die Lichess-Anreicherung bei großen Kursen etwas Zeit benötigt.",
+      "keywords": [
+        "import",
+        "export",
+        "pgn",
+        "kurs",
+        "course",
+        "lichess",
+        "langsam",
+        "dauer",
+        "rate limit",
+        "geschwindigkeit",
+        "download"
+      ],
+      "sections": [
+        {
+          "heading": "Dateien importieren & exportieren",
+          "paragraphs": [
+            "Opening Fenix unterstützt den Import von PGN-Dateien und Kursen sowie den Export deines Repertoires für Backups, Bücher oder andere Schachprogramme."
+          ],
+          "bullets": [
+            "Achte beim Import auf die richtige Spielerfarbe (Weiß/Schwarz).",
+            "Exportierte PGNs lassen sich jederzeit in Lichess oder anderen Tools öffnen."
+          ]
+        },
+        {
+          "heading": "Kategorien im Kurs-Import-Assistenten",
+          "paragraphs": [
+            "Beim Import von Kurs-PGNs (z. B. Chessable) sortiert der Assistent Kapitel automatisch in sinnvolle Ziel-Kategorien, die du vor dem Import anpassen kannst:"
+          ],
+          "table": {
+            "headers": [
+              "Kategorie",
+              "Bedeutung"
+            ],
+            "rows": [
+              [
+                "Quickstarter (Level 1)",
+                "Wichtigste Hauptlinien und schneller Einstieg."
+              ],
+              [
+                "Tiefe Theorie (Level 2)",
+                "Vertiefende Haupt- und Nebenvarianten."
+              ],
+              [
+                "Motive / Muster",
+                "Typische Ideen, Strukturen und Musterpartien."
+              ],
+              [
+                "Puzzles",
+                "Taktikaufgaben aus dem Kurs."
+              ],
+              [
+                "Einleitung / Ignoriert",
+                "Erklärende Einführungstexte oder übersprungene Kapitel."
+              ]
+            ]
+          },
+          "diagram": "course_import_pipeline"
+        },
+        {
+          "heading": "Warum dauert der Lichess-Import bei großen Kursen länger?",
+          "paragraphs": [
+            "Die Lichess-Server stellen ihre Daten kostenlos bereit, begrenzen aber die Anzahl der Stellungen, die pro Minute abgefragt werden dürfen (Rate Limit).",
+            "Bei sehr großen Kursen empfiehlt es sich daher, Opening Fenix nach dem Import einfach eine Weile im Hintergrund laufen zu lassen, bis alle Prioritäts- und Statistikdaten geladen sind."
+          ]
+        }
+      ],
+      "related": [
+        "creator_overview",
+        "priorities",
+        "faq_common"
+      ],
+      "public_only": false,
+      "sidebar_title": "PGN-Imports & Exporte"
+    },
+    {
+      "id": "cloud_sync",
+      "category": "imports_sync",
+      "title": "Cloud Sync & Backups",
+      "summary": "Synchronisiere deine Repertoires sicher zwischen mehreren Geräten – ein lokaler Arbeitsbereich schützt deine SQLite-Datenbanken vor Sync-Konflikten.",
+      "keywords": [
+        "cloud",
+        "sync",
+        "synchronisation",
+        "backup",
+        "sicherung",
+        "onedrive",
+        "dropbox",
+        "google drive",
+        "datenbank",
+        "sqlite",
+        "local_workspace"
+      ],
+      "sections": [
+        {
+          "heading": "Sicherer lokaler Arbeitsbereich (local_workspace)",
+          "paragraphs": [
+            "Wenn Cloud Sync aktiviert ist, arbeitet Opening Fenix im laufenden Betrieb mit lokalen Kopien der SQLite-Datenbanken im Ordner local_workspace.",
+            "Dadurch können Cloud-Clients keine geöffneten WAL-Datenbankdateien beschädigen oder Dateikonflikte erzeugen."
+          ],
+          "bullets": [
+            "Verwende automatische Backups, um jederzeit auf frühere Stände zurückgreifen zu können.",
+            "Schließe die App sauber, damit alle Änderungen zuverlässig zurückgeschrieben werden."
+          ],
+          "diagram": "cloud_sync_workspace"
+        }
+      ],
+      "related": [
+        "profiles_repertoires",
+        "imports_exports",
+        "shortcuts_support"
+      ],
+      "public_only": false,
+      "sidebar_title": "Cloud Sync & Backups"
+    },
+    {
+      "id": "faq_common",
+      "category": "faq",
+      "title": "Häufig gestellte Fragen (FAQ)",
+      "summary": "Die wichtigsten Antworten auf einen Blick – von Trainingsaufbau und Level-Wechsel bis zu Lichess-Importen und Feedback.",
+      "keywords": [
+        "faq",
+        "fragen",
+        "antworten",
+        "hilfe",
+        "discord",
+        "feedback",
+        "fehler",
+        "routine",
+        "level",
+        "lichess"
+      ],
+      "sections": [
+        {
+          "heading": "Wie soll ich mein Training gestalten?",
+          "paragraphs": [
+            "Ich empfehle immer, zuerst die fälligen Züge zu üben und falls danach noch Zeit ist, ein paar Varianten auf einen Schlag zu lernen (ca. 20–50 Züge) und diese direkt zu üben.",
+            "Diesem Muster ein paar Mal pro Woche folgen, bis das Repertoire sitzt, und danach alle paar Wochen die fälligen Züge erledigen."
+          ]
+        },
+        {
+          "heading": "Wie soll ich reagieren, wenn ich einen Zug falsch habe?",
+          "paragraphs": [
+            "Denke kurz darüber nach, warum der Zug falsch ist, und schaue dann mithilfe des Lichess-Buttons nach, warum dein gewählter Zug schlecht ist."
+          ]
+        },
+        {
+          "heading": "Wie ändere ich das Trainingslevel und wann soll ich das machen?",
+          "paragraphs": [
+            "Das Level kannst du in den Einstellungen des Trainers bei der Repertoire-Auswahl ändern. Man sollte das Level erhöhen, sobald das vorherige Level sitzt und auch die eigene Elo die Ziel-Elo für dieses Repertoire-Level überschritten hat."
+          ]
+        },
+        {
+          "heading": "Wird der Lichess-Import für große Kurse jemals schneller werden?",
+          "paragraphs": [
+            "Wir sind durch die Lichess-Server limitiert (die absolute Helden dafür sind, dass sie die Daten kostenlos bereitstellen), da es ein Limit dafür gibt, wie viele Stellungen wir pro Minute abfragen dürfen.",
+            "Falls das Programm jemals richtig groß wird, könnte ich einen Server aufsetzen und die gesamte Lichess-Datenbank dorthin herunterladen – dann würde der Import nur noch Sekunden statt Stunden dauern. Allerdings würde das dauerhaft Geld kosten und ich müsste über eine Monetarisierung oder ein Abonnement nachdenken, woran ich aktuell kein Interesse habe.",
+            "Vorerst müssen wir uns also damit begnügen, das Programm nach dem Import eines großen Kurses eine Weile im Hintergrund laufen zu lassen."
+          ]
+        },
+        {
+          "heading": "Möchtest du Fehler melden oder Änderungen am Programm vorschlagen?",
+          "paragraphs": [
+            "Am schnellsten geht das direkt in der App über das kleine Käfer-Symbol oben rechts in der Titelleiste (neben Minimieren/Schließen) — dort kannst du den Fehler beschreiben und mit einem Klick inklusive bereinigtem Diagnose-Paket absenden.",
+            "Für Feature-Wünsche, Fragen oder den Austausch mit anderen Nutzern kannst du auch unserem Discord beitreten: https://discord.gg/TevW5Wfkc"
+          ]
+        }
+      ],
+      "related": [
+        "levels",
+        "quick_start",
+        "shortcuts_support"
+      ],
+      "public_only": false,
+      "sidebar_title": "Häufige Fragen (FAQ)"
+    },
+    {
+      "id": "shortcuts_support",
+      "category": "faq",
+      "title": "Tastenkürzel & Fehler melden",
+      "summary": "Mit F1 öffnest du jederzeit dieses Nachschlagewerk. Über das Käfer-Symbol oben rechts kannst du Fehler inkl. bereinigtem Diagnose-Paket melden.",
+      "keywords": [
+        "tastenkürzel",
+        "shortcut",
+        "hotkey",
+        "f1",
+        "bug",
+        "fehler",
+        "melden",
+        "support",
+        "diagnose",
+        "discord",
+        "hilfe"
+      ],
+      "sections": [
+        {
+          "heading": "Nützliche Schnellzugriffe",
+          "table": {
+            "headers": [
+              "Aktion",
+              "Zugriff"
+            ],
+            "rows": [
+              [
+                "Nachschlagewerk öffnen",
+                "Taste F1 oder ?-Symbol oben rechts in der Titelleiste"
+              ],
+              [
+                "Fehler melden / Diagnose",
+                "Käfer-Symbol oben rechts in der Titelleiste"
+              ],
+              [
+                "Einstellungen & FAQ",
+                "Zahnrad-Symbol (Einstellungen) im Trainer"
+              ],
+              [
+                "Tastenbelegung anpassen",
+                "Einstellungen → Tastenbelegung"
+              ],
+              [
+                "Frage direkt senden",
+                "Button „Frage stellen“ unten im Nachschlagewerk"
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Fehler melden & Community",
+          "paragraphs": [
+            "Falls dir ein Fehler auffällt, klicke auf das kleine Käfer-Symbol oben rechts. Du kannst das Problem kurz beschreiben und mit einem Klick inklusive bereinigtem Diagnose-Paket absenden.",
+            "Für Feature-Wünsche oder Fragen findest du in den öffentlichen Versionen außerdem unseren Discord-Link in der FAQ."
+          ]
+        }
+      ],
+      "related": [
+        "faq_common",
+        "quick_start",
+        "cloud_sync"
+      ],
+      "public_only": false,
+      "sidebar_title": "Tastenkürzel & Support"
+    }
+  ]
+}

@@ -9,8 +9,8 @@ from opening_fenix.gui.styles import COLORS
 from opening_fenix.gui.scaling import scale
 
 
-def _create_subtle_bug_icon(color_hex: str, size_px: int = 14, stroke_opacity: float = 0.58) -> QIcon:
-    """Creates a crisp monochrome SVG bug icon for the subtle title-bar button."""
+def _create_subtle_bug_icon(color_hex: str, size_px: int = 16, stroke_opacity: float = 0.80) -> QIcon:
+    """Creates a crisp HiDPI monochrome SVG bug icon for the subtle title-bar button."""
     svg = f"""
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
          stroke="{color_hex}" stroke-opacity="{stroke_opacity}" stroke-width="1.9"
@@ -29,17 +29,44 @@ def _create_subtle_bug_icon(color_hex: str, size_px: int = 14, stroke_opacity: f
     </svg>
     """.strip()
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
-    px = max(12, scale(size_px))
-    pm = QPixmap(px, px)
+    px = max(14, scale(size_px))
+    dpr = 2.0
+    pm = QPixmap(int(px * dpr), int(px * dpr))
     pm.fill(Qt.GlobalColor.transparent)
     painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
     renderer.render(painter)
     painter.end()
+    pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
+
+
+def _create_subtle_help_icon(color_hex: str, size_px: int = 16, stroke_opacity: float = 0.82) -> QIcon:
+    """Creates a crisp HiDPI monochrome SVG '?' circle icon for the title-bar help button."""
+    svg = f"""
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"
+         stroke="{color_hex}" stroke-opacity="{stroke_opacity}" stroke-width="2.1"
+         stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9.5"/>
+        <path d="M9.1 9.1a3 3 0 0 1 5.8 1c0 1.9-2.9 2.3-2.9 4.1"/>
+        <circle cx="12" cy="17.2" r="1.35" fill="{color_hex}" fill-opacity="{stroke_opacity}" stroke="none"/>
+    </svg>
+    """.strip()
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    px = max(14, scale(size_px))
+    dpr = 2.0
+    pm = QPixmap(int(px * dpr), int(px * dpr))
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    renderer.render(painter)
+    painter.end()
+    pm.setDevicePixelRatio(dpr)
     return QIcon(pm)
 
 
 class CustomTitleBar(QWidget):
-    def __init__(self, parent=None, title="Opening Fenix", show_bug_report=True):
+    def __init__(self, parent=None, title="Opening Fenix", show_bug_report=True, show_help=True):
         super().__init__(parent)
         self.parent_window = parent
         self.layout = QHBoxLayout(self)
@@ -71,6 +98,32 @@ class CustomTitleBar(QWidget):
             }}
         """
         
+        self.btn_help = None
+        if show_help:
+            self.btn_help = QPushButton()
+            self.btn_help.setObjectName("HelpTitleButton")
+            self.btn_help.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            self.btn_help.setFixedSize(scale(28), scale(25))
+            self.btn_help.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.btn_help.setIcon(_create_subtle_help_icon(COLORS['brown_text'], 16))
+            self.btn_help.setIconSize(QSize(scale(16), scale(16)))
+            self.btn_help.setToolTip(
+                tr_ui("title_bar.help_tooltip", "Anleitung & Nachschlagewerk (F1)")
+            )
+            self.btn_help.setStyleSheet(f"""
+                QPushButton {{
+                    border: none;
+                    background: transparent;
+                    border-radius: {scale(4)}px;
+                    opacity: 0.6;
+                }}
+                QPushButton:hover {{
+                    background-color: rgba(200, 200, 200, 0.45);
+                }}
+            """)
+            self.btn_help.clicked.connect(self.open_help)
+            self.layout.addWidget(self.btn_help, alignment=Qt.AlignmentFlag.AlignTop)
+
         self.btn_bug_report = None
         if show_bug_report:
             self.btn_bug_report = QPushButton()
@@ -78,8 +131,8 @@ class CustomTitleBar(QWidget):
             self.btn_bug_report.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             self.btn_bug_report.setFixedSize(scale(28), scale(25))
             self.btn_bug_report.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.btn_bug_report.setIcon(_create_subtle_bug_icon(COLORS['brown_text'], 13))
-            self.btn_bug_report.setIconSize(QSize(scale(13), scale(13)))
+            self.btn_bug_report.setIcon(_create_subtle_bug_icon(COLORS['brown_text'], 16))
+            self.btn_bug_report.setIconSize(QSize(scale(16), scale(16)))
             self.btn_bug_report.setToolTip(
                 tr_ui("title_bar.bug_report_tooltip", "Fehler melden / Diagnose exportieren")
             )
@@ -244,6 +297,10 @@ class CustomTitleBar(QWidget):
             else:
                 self.parent_window.showMaximized()
                 self.update_maximize_button()
+
+    def open_help(self):
+        from opening_fenix.gui.dialogs.help_dialog import open_help_handbook
+        open_help_handbook(self.parent_window or self)
 
     def open_bug_report(self):
         from opening_fenix.gui.dialogs.bug_report_dialog import BugReportDialog

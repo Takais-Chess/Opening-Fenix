@@ -135,6 +135,7 @@ class OnlineGamesPageMixin:
                 "Analysiere deine gespielten Lichess- und Chess.com-Partien gegen deine aktiven Repertoires und übe eigene Abweichungen gezielt nach.",
             ),
             badge_text=tr_ui("online_games.settings_badge", "🎯 Trainer · Online"),
+            help_topic_id="game_review",
         ))
 
         self._og_sync_worker: Optional[GameSyncThread] = None

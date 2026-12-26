@@ -226,7 +226,7 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
     # ─────────────────────────────────────────────────────────────
     # C. UNIFIED SETTINGS DIALOG (EVERY SINGLE SUB-PAGE)
     # ─────────────────────────────────────────────────────────────
-    print("\n--- [Section C] Unified Settings Dialog (All 14 Pages) ---")
+    print("\n--- [Section C] Unified Settings Dialog (All 18 Pages) ---")
     settings_dlg = None
     orig_usd_get_setting = None
     UnifiedSettingsDialog = None
@@ -241,7 +241,9 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
 
         # Map sidebar items to capture
         page_index_map = [
-            ("settings_01_global_appearance", "Settings: Global - Appearance & Sound", settings_dlg.page_appearance),
+            ("settings_00_global_general", "Settings: Global - General & Audio", settings_dlg.page_general),
+            ("settings_01_global_appearance", "Settings: Global - Board & Appearance", settings_dlg.page_appearance),
+            ("settings_01b_global_keybindings", "Settings: Global - Keybindings & Controls", settings_dlg.page_keybindings),
             ("settings_02_global_engine", "Settings: Global - Chess Engine & APIs", settings_dlg.page_engine),
             ("settings_03_global_storage", "Settings: Global - Storage & Data", settings_dlg.page_storage),
             ("settings_04_global_updates", "Settings: Global - Software Updates", settings_dlg.page_updates),
@@ -249,12 +251,14 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
             ("settings_06_help_about", "Settings: Help - About Opening-Fenix", settings_dlg.page_about),
             ("settings_07_trainer_repos", "Settings: Trainer - Repertoire Config", settings_dlg.page_trainer_repos),
             ("settings_08_trainer_behavior", "Settings: Trainer - Training Behavior", settings_dlg.page_trainer_behavior),
+            ("settings_08b_trainer_online_games", "Settings: Trainer - Online Games", settings_dlg.page_trainer_online_games),
             ("settings_09_creator_identity", "Settings: Creator - Identity & Levels", settings_dlg.page_cr_identity),
             ("settings_10_creator_alt_moves", "Settings: Creator - Alternative Moves & Priority", settings_dlg.page_cr_alt_moves),
             ("settings_11_creator_imex", "Settings: Creator - Import & Export", settings_dlg.page_cr_imex),
             ("settings_12_creator_backups", "Settings: Creator - Backups & Restore", settings_dlg.page_cr_backups),
             ("settings_13_creator_tools", "Settings: Creator - Miscellaneous Tools", settings_dlg.page_cr_tools),
             ("settings_14_creator_diagnostics", "Settings: Creator - Database Diagnostics", settings_dlg.page_cr_diag),
+            ("settings_15_creator_workspace", "Settings: Creator - Workspace & Editor", settings_dlg.page_cr_workspace),
         ]
 
         # Expand all sidebar branches so they look great
@@ -529,6 +533,74 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
         dlg.deleteLater()
     except Exception as e:
         print(f"     [ERROR] StockfishUpdateDialog: {e}")
+
+    # D15. Bundled Repertoire Update Dialog
+    print("  -> Capturing BundledRepertoireUpdateDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.core.services.bundled_repertoire_update_service import (
+            ACTION_MERGE,
+            RepertoireDiffSummary,
+        )
+        from opening_fenix.gui.dialogs.bundled_repertoire_update_dialog import (
+            BundledRepertoireUpdateDialog,
+        )
+        sample_diffs = [
+            RepertoireDiffSummary(
+                repo_name=chosen_repo,
+                user_dir_path="",
+                user_db_path="",
+                bundled_dir_path="",
+                bundled_db_path="",
+                bundled_sha256="sample1",
+                moves_added=18,
+                moves_removed=2,
+                move_level_changes=4,
+                levels_added=["Sidelines"] if lang_code == "en" else ["Nebenvarianten"],
+                comments_added=12,
+                comments_edited=5,
+                variations_changed=3,
+            ),
+            RepertoireDiffSummary(
+                repo_name="French Defense" if lang_code == "en" else "Französische Verteidigung",
+                user_dir_path="",
+                user_db_path="",
+                bundled_dir_path="",
+                bundled_db_path="",
+                bundled_sha256="sample2",
+                moves_added=9,
+                comments_added=6,
+                extra_files_added=1,
+            ),
+        ]
+        dlg = BundledRepertoireUpdateDialog(diffs=sample_diffs)
+        # Switch first course to Merge so the Merge Options Panel is visible during visual QA
+        first_combo = dlg._action_combos.get(chosen_repo)
+        if first_combo is not None:
+            idx_m = first_combo.findData(ACTION_MERGE)
+            if idx_m >= 0:
+                first_combo.setCurrentIndex(idx_m)
+        fname = "dialog_17_bundled_repertoire_update.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=820, height=680)
+        record_item("bundled_repertoire_update_dialog", "Bundled Repertoire Update Dialog", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] BundledRepertoireUpdateDialog: {e}")
+
+    # D16. Game Review Dialog (Online Games & Deviations)
+    print("  -> Capturing GameReviewDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.gui.dialogs.game_review_dialog import GameReviewDialog
+        dlg = GameReviewDialog(parent=None, profile_name="Felix")
+        fname = "dialog_18_game_review.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=980, height=640)
+        record_item("game_review_dialog", "Online Games & Deviations Review Dialog", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] GameReviewDialog: {e}")
 
     # Restore original method
     TrainingManager.get_setting = orig_get_setting
@@ -1025,7 +1097,7 @@ def check_dialog_coverage() -> List[Tuple[str, str]]:
         "RepertoireStatisticsDialog", "UpdateDialog", "FAQDialog",
         "CourseIntroDialog", "DeleteLevelDialog", "DiagnosticDialog",
         "HoleRecommendationSettingsDialog", "AddLevelDialog", "TaskCenterDialog", "BugReportDialog",
-        "StockfishUpdateDialog"
+        "StockfishUpdateDialog", "BundledRepertoireUpdateDialog", "GameReviewDialog"
     }
     uncovered = []
     if os.path.exists(dialogs_dir):

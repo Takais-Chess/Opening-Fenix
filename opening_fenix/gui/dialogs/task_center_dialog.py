@@ -3,13 +3,13 @@ from typing import Optional, List, Dict
 
 from PyQt6 import sip
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton,
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton,
     QTabWidget, QGroupBox, QComboBox, QSpinBox, QCheckBox, QProgressBar,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame, QMessageBox,
     QAbstractItemView, QFormLayout
 )
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QFont, QFontMetrics, QCursor
+from PyQt6.QtCore import Qt, QPoint
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QCursor
 
 from opening_fenix.core.services.task_manager_service import (
     get_task_manager, LichessJob, EngineScanJob, CombinedSyncJob,
@@ -18,7 +18,7 @@ from opening_fenix.core.services.task_manager_service import (
 from opening_fenix.core.services.repertoire_service import RepertoireService
 from opening_fenix.core.services.maintenance_service import get_repertoire_elo
 from opening_fenix.core.threads import RepertoireStatsWorker
-from opening_fenix.core.utils import get_elo_display, get_elo_internal
+from opening_fenix.core.utils import get_elo_display, get_elo_short_display, get_elo_internal, parse_elo_list
 from opening_fenix.core.services.update_service import get_config_dict
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.styles import set_consistent_icon, get_spinbox_button_style, get_indicator_style, get_scrollbar_style, get_chevron_icon_path
@@ -104,6 +104,9 @@ class TaskCenterDialog(QDialog):
         self._batch_table_populated = False
         self._batch_stats_loaded = False
         self._batch_name_to_row: Dict[str, int] = {}
+        self._batch_row_base_elos: Dict[str, tuple] = {}
+        self._batch_row_elo_overrides: Dict[str, List[str]] = {}
+        self._batch_elo_popover: Optional[QFrame] = None
         self._all_repos: List[str] = []
 
         self._init_ui()
@@ -521,11 +524,7 @@ class TaskCenterDialog(QDialog):
         _sd_w = max(96, scale(104), QFontMetrics(_sd_font).horizontalAdvance("888") + max(52, scale(56)))
         self.spin_depth.setMinimumWidth(_sd_w)
         self.spin_depth.setRange(8, 30)
-        try:
-            depth_val = int(self.config.get("engine_depth", 18))
-        except (ValueError, TypeError):
-            depth_val = 18
-        self.spin_depth.setValue(depth_val)
+        self.spin_depth.setValue(18)
         h_eng_opts.addWidget(self.spin_depth)
 
         h_eng_opts.addSpacing(scale(14))
@@ -619,8 +618,8 @@ class TaskCenterDialog(QDialog):
         # ── Left Card: Tasks ──
         grp_tasks = QGroupBox("📋 " + tr_ui("task_center.batch_tasks_title", "Aufgaben"))
         v_tasks = QVBoxLayout(grp_tasks)
-        v_tasks.setContentsMargins(scale(12), scale(8), scale(12), scale(8))
-        v_tasks.setSpacing(scale(4))
+        v_tasks.setContentsMargins(scale(10), scale(6), scale(10), scale(6))
+        v_tasks.setSpacing(scale(3))
 
         self.chk_b_eng = QCheckBox(tr_ui("repo_settings.task_engine", "Engine-Analyse (Alternativen)"))
         self.chk_b_eng.setChecked(True)
@@ -662,6 +661,25 @@ class TaskCenterDialog(QDialog):
         v_tasks.addLayout(h_lich_opts)
 
         from opening_fenix.gui.widgets.elo_pills import EloPills
+        h_b_elo_mode = QHBoxLayout()
+        h_b_elo_mode.setContentsMargins(scale(22), 0, 0, 0)
+        h_b_elo_mode.setSpacing(scale(8))
+        self.lbl_batch_elo_mode = QLabel(tr_ui("task_center.batch_elo_mode_label", "Elo-Modus:"))
+        self.lbl_batch_elo_mode.setStyleSheet(f"color: #334155; font-size: {scale(11)}px; font-weight: 500;")
+        self.combo_batch_elo_mode = QComboBox()
+        self.combo_batch_elo_mode.setFixedHeight(scale(26))
+        self.combo_batch_elo_mode.addItem(
+            tr_ui("task_center.batch_elo_mode_course", "Kurs-Elo(s) behalten (+ zusätzlich)"),
+            "course_plus_extra",
+        )
+        self.combo_batch_elo_mode.addItem(
+            tr_ui("task_center.batch_elo_mode_uniform", "Einheitlich für alle Kurse"),
+            "uniform",
+        )
+        h_b_elo_mode.addWidget(self.lbl_batch_elo_mode)
+        h_b_elo_mode.addWidget(self.combo_batch_elo_mode, 1)
+        v_tasks.addLayout(h_b_elo_mode)
+
         h_b_extra = QHBoxLayout()
         h_b_extra.setContentsMargins(scale(22), 0, 0, 0)
         h_b_extra.setSpacing(scale(8))
@@ -671,15 +689,18 @@ class TaskCenterDialog(QDialog):
             "task_center.tip_batch_extra_elos",
             "Optional zusätzlich bei allen ausgewählten Kursen mitladen (bereits vorhandene Multi-Elos werden immer mit aktualisiert)."
         ))
-        self.pills_batch_extra_elos = EloPills(keys=["low", "mid", "high", "masters"])
+        self.pills_batch_extra_elos = EloPills(keys=["low", "mid", "high", "masters"], compact=True)
         h_b_extra.addWidget(self.lbl_batch_extra_elos)
         h_b_extra.addWidget(self.pills_batch_extra_elos, 1)
         v_tasks.addLayout(h_b_extra)
 
+        self.combo_batch_elo_mode.currentIndexChanged.connect(self._on_batch_elo_mode_changed)
+        self.pills_batch_extra_elos.changed.connect(self._refresh_batch_elo_previews)
+
         v_tasks.addWidget(self.chk_b_cleanup)
         v_tasks.addWidget(self.chk_b_stats)
         v_tasks.addStretch()
-        h_config.addWidget(grp_tasks, 1)
+        h_config.addWidget(grp_tasks, 3)
 
         # ── Right Card: Engine Settings ──
         self.grp_b_engine = QGroupBox("⚙️ " + tr_ui("task_center.batch_engine_title", "Engine-Einstellungen"))
@@ -728,7 +749,7 @@ class TaskCenterDialog(QDialog):
         lbl_threads_hint.setStyleSheet(f"color: #64748b; font-size: {scale(11)}px;")
         v_engine.addWidget(lbl_threads_hint)
         v_engine.addStretch()
-        h_config.addWidget(self.grp_b_engine, 1)
+        h_config.addWidget(self.grp_b_engine, 2)
 
         layout.addLayout(h_config)
 
@@ -736,6 +757,9 @@ class TaskCenterDialog(QDialog):
             lich_on = self.chk_b_lich.isChecked()
             self.chk_batch_reuse.setEnabled(lich_on)
             self.combo_batch_max_age.setEnabled(lich_on and self.chk_batch_reuse.isChecked())
+            if hasattr(self, 'combo_batch_elo_mode'):
+                self.lbl_batch_elo_mode.setEnabled(lich_on)
+                self.combo_batch_elo_mode.setEnabled(lich_on)
             if hasattr(self, 'pills_batch_extra_elos'):
                 self.pills_batch_extra_elos.setEnabled(lich_on)
                 self.lbl_batch_extra_elos.setEnabled(lich_on)
@@ -746,6 +770,7 @@ class TaskCenterDialog(QDialog):
             self.spin_b_engine_depth.setEnabled(eng_on)
             self.spin_b_transpos_depth.setEnabled(trans_on)
             self._update_idle_batch_progress_format()
+            self._refresh_batch_elo_previews()
 
         self.chk_b_lich.toggled.connect(lambda _: _update_batch_enables())
         self.chk_batch_reuse.toggled.connect(lambda _: _update_batch_enables())
@@ -791,8 +816,8 @@ class TaskCenterDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         self.table_batch.setColumnWidth(0, scale(42))
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
-        self.table_batch.setColumnWidth(2, scale(155))
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.table_batch.setColumnWidth(2, scale(195))
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
         self.table_batch.setColumnWidth(3, scale(165))
         header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
@@ -806,6 +831,7 @@ class TaskCenterDialog(QDialog):
         self.table_batch.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.table_batch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.table_batch.setShowGrid(False)
+        self.table_batch.cellClicked.connect(self._on_batch_table_cell_clicked)
 
         # Batch rows are lazily populated on first visit to Tab 2 (or when syncing a running batch job)
         layout.addWidget(self.table_batch, 1)
@@ -887,17 +913,15 @@ class TaskCenterDialog(QDialog):
             item_name.setFlags(item_name.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table_batch.setItem(row, 1, item_name)
 
-            # Col 2: Target Elo(s)
+            # Col 2: Target Elo(s) (populated dynamically by _refresh_batch_elo_previews)
             from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast
+            raw_elo = (meta.get("lichess_elo") or meta.get("elo") or "high") if meta else "high"
+            repo_elo = get_elo_internal(str(raw_elo).strip())
             _def_elo, _avail_elos = get_repertoire_lichess_elos_fast(r_name)
-            if len(_avail_elos) > 1:
-                elo_disp = " · ".join(get_elo_display(e) for e in _avail_elos)
-            else:
-                raw_elo = (meta.get("lichess_elo") or meta.get("elo") or "high") if meta else "high"
-                repo_elo = get_elo_internal(str(raw_elo).strip())
-                elo_disp = get_elo_display(repo_elo)
-            item_elo = QTableWidgetItem(elo_disp)
-            item_elo.setToolTip(elo_disp)
+            base_primary = _def_elo or repo_elo
+            base_existing = parse_elo_list(list(_avail_elos) if _avail_elos else [base_primary])
+            self._batch_row_base_elos[r_name] = (base_primary, base_existing)
+            item_elo = QTableWidgetItem("")
             item_elo.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             item_elo.setFlags(item_elo.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self.table_batch.setItem(row, 2, item_elo)
@@ -927,6 +951,7 @@ class TaskCenterDialog(QDialog):
             self.table_batch.setCellWidget(row, 5, pb_container)
 
         self._update_batch_selection_count()
+        self._refresh_batch_elo_previews()
 
     def _start_batch_stats_worker(self):
         worker_data = []
@@ -1021,6 +1046,225 @@ class TaskCenterDialog(QDialog):
             if cb:
                 cb.setChecked(checked)
         self._update_batch_selection_count()
+
+    # ─── BATCH ELO MODE, LIVE PREVIEW & PER-ROW QUICK EDIT ─────────────────
+
+    def _batch_elo_mode(self) -> str:
+        if not hasattr(self, "combo_batch_elo_mode"):
+            return "course_plus_extra"
+        return self.combo_batch_elo_mode.currentData() or "course_plus_extra"
+
+    def _on_batch_elo_mode_changed(self, *_args):
+        mode = self._batch_elo_mode()
+        if hasattr(self, "lbl_batch_extra_elos"):
+            if mode == "uniform":
+                self.lbl_batch_extra_elos.setText(tr_ui("task_center.lbl_uniform_elos", "Elo-Auswahl:"))
+                self.lbl_batch_extra_elos.setToolTip(tr_ui(
+                    "task_center.tip_batch_uniform_elos",
+                    "Lädt für alle ausgewählten Kurse genau diese Elo-Stufen (überschreibt die Kurs-Standards)."
+                ))
+            else:
+                self.lbl_batch_extra_elos.setText(tr_ui("task_center.lbl_extra_elos", "Zusätzlich:"))
+                self.lbl_batch_extra_elos.setToolTip(tr_ui(
+                    "task_center.tip_batch_extra_elos",
+                    "Optional zusätzlich bei allen ausgewählten Kursen mitladen (bereits vorhandene Multi-Elos werden immer mit aktualisiert)."
+                ))
+        if mode == "uniform" and hasattr(self, "pills_batch_extra_elos"):
+            if not self.pills_batch_extra_elos.selected():
+                self.pills_batch_extra_elos.set_selected(["high"])
+                return
+        self._refresh_batch_elo_previews()
+
+    def _get_batch_base_elos(self, r_name: str):
+        cached = self._batch_row_base_elos.get(r_name)
+        if cached is not None:
+            return cached
+        primary = get_repertoire_elo(r_name)
+        try:
+            from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast
+            def_elo, existing = get_repertoire_lichess_elos_fast(r_name)
+            base_primary = def_elo or primary
+            base_existing = parse_elo_list(list(existing) if existing else [base_primary])
+        except Exception:
+            base_primary = primary
+            base_existing = [primary]
+        self._batch_row_base_elos[r_name] = (base_primary, base_existing)
+        return base_primary, base_existing
+
+    def _compute_batch_repo_elos(self, r_name: str):
+        """Returns (effective_primary_elo, ordered_elo_list, is_row_override)."""
+        base_primary, base_existing = self._get_batch_base_elos(r_name)
+        override_raw = self._batch_row_elo_overrides.get(r_name)
+        if override_raw:
+            override = parse_elo_list(list(override_raw))
+            if override:
+                eff_primary = base_primary if base_primary in override else override[0]
+                ordered = [eff_primary] + [e for e in override if e != eff_primary]
+                return eff_primary, ordered, True
+
+        mode = self._batch_elo_mode()
+        selected_pills = self.pills_batch_extra_elos.selected() if hasattr(self, "pills_batch_extra_elos") else []
+        if mode == "uniform":
+            if not selected_pills:
+                return base_primary, [], False
+            eff_primary = base_primary if base_primary in selected_pills else selected_pills[0]
+            ordered = [eff_primary] + [e for e in selected_pills if e != eff_primary]
+            return eff_primary, ordered, False
+
+        merged = parse_elo_list([base_primary] + list(base_existing) + list(selected_pills))
+        ordered = [base_primary] + [e for e in merged if e != base_primary]
+        return base_primary, ordered, False
+
+    def _refresh_batch_elo_previews(self):
+        if not self._batch_table_populated or not hasattr(self, "table_batch"):
+            return
+        lich_on = self.chk_b_lich.isChecked() if hasattr(self, "chk_b_lich") else True
+        click_hint = tr_ui("task_center.batch_elo_cell_tip_click", "Klicken, um die Elo-Stufen für diesen Kurs anzupassen.")
+        disabled_tip = tr_ui("task_center.batch_elo_disabled_tip", "Lichess-Import ist deaktiviert.")
+        from opening_fenix.gui.styles import is_dark_mode
+        dark = is_dark_mode()
+        fg_default = QColor("#e5e7eb" if dark else "#0f172a")
+        fg_modified = QColor("#7dd3fc" if dark else "#0369a1")
+        fg_disabled = QColor("#6b7280" if dark else "#94a3b8")
+        fg_warning = QColor("#fcd34d" if dark else "#b45309")
+        for r in range(self.table_batch.rowCount()):
+            name_item = self.table_batch.item(r, 1)
+            elo_item = self.table_batch.item(r, 2)
+            if not name_item or not elo_item:
+                continue
+            r_name = name_item.data(Qt.ItemDataRole.UserRole) or name_item.text()
+            base_primary, base_existing = self._get_batch_base_elos(r_name)
+            base_set = set(parse_elo_list([base_primary] + list(base_existing)))
+            _eff_primary, ordered_elos, is_override = self._compute_batch_repo_elos(r_name)
+
+            if not lich_on:
+                disp = " + ".join(get_elo_short_display(e) for e in ordered_elos) if ordered_elos else get_elo_short_display(base_primary)
+                full_disp = " + ".join(get_elo_display(e) for e in ordered_elos) if ordered_elos else get_elo_display(base_primary)
+                elo_item.setText(disp)
+                elo_item.setForeground(fg_disabled)
+                elo_item.setToolTip(f"{full_disp}\n{disabled_tip}")
+                continue
+
+            if not ordered_elos:
+                none_txt = "⚠️ " + tr_ui("task_center.batch_elo_none_selected", "Keine Elo gewählt")
+                elo_item.setText(none_txt)
+                elo_item.setForeground(fg_warning)
+                elo_item.setToolTip(f"{none_txt}\n{click_hint}")
+                continue
+
+            disp = " + ".join(get_elo_short_display(e) for e in ordered_elos)
+            full_disp = " + ".join(get_elo_display(e) for e in ordered_elos)
+            if is_override:
+                disp = f"{disp} ✎"
+            differs = is_override or set(ordered_elos) != base_set
+            elo_item.setText(disp)
+            elo_item.setForeground(fg_modified if differs else fg_default)
+            elo_item.setToolTip(f"{full_disp}\n{click_hint}")
+
+    def _on_batch_table_cell_clicked(self, row: int, col: int):
+        if col != 2:
+            return
+        if not hasattr(self, "chk_b_lich") or not self.chk_b_lich.isChecked():
+            return
+        curr = self.tm.get_current_job()
+        if curr and curr.job_type == JobType.BATCH_MAINTENANCE and curr.status == JobStatus.RUNNING:
+            return
+        name_item = self.table_batch.item(row, 1)
+        if not name_item:
+            return
+        r_name = name_item.data(Qt.ItemDataRole.UserRole) or name_item.text()
+        self._open_batch_row_elo_popover(row, r_name)
+
+    def _open_batch_row_elo_popover(self, row: int, r_name: str):
+        from opening_fenix.gui.widgets.elo_pills import EloPills
+
+        if self._batch_elo_popover is not None and not sip.isdeleted(self._batch_elo_popover):
+            self._batch_elo_popover.close()
+            self._batch_elo_popover.deleteLater()
+            self._batch_elo_popover = None
+
+        pop = QFrame(self, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        pop.setObjectName("BatchRowEloPopover")
+        pop.setStyleSheet(f"""
+            QFrame#BatchRowEloPopover {{
+                background-color: #ffffff;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(8)}px;
+            }}
+            QFrame#BatchRowEloPopover QLabel {{
+                border: none;
+                background: transparent;
+            }}
+        """)
+        lay = QVBoxLayout(pop)
+        lay.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        lay.setSpacing(scale(8))
+
+        lbl_title = QLabel(f"<b>{r_name}</b>")
+        lbl_title.setStyleSheet(f"font-size: {scale(12)}px; color: #0f172a;")
+        lay.addWidget(lbl_title)
+
+        lbl_sub = QLabel(tr_ui("task_center.batch_elo_popover_sub", "Elo-Stufen nur für diesen Kurs:"))
+        lbl_sub.setStyleSheet(f"font-size: {scale(11)}px; color: #64748b;")
+        lay.addWidget(lbl_sub)
+
+        _eff_primary, curr_elos, _is_ovr = self._compute_batch_repo_elos(r_name)
+        pills = EloPills(keys=["low", "mid", "high", "masters"], compact=True)
+        pills.set_selected(curr_elos)
+        lay.addWidget(pills)
+
+        h_btns = QHBoxLayout()
+        btn_reset = QPushButton(tr_ui("task_center.batch_elo_popover_reset", "Standard wiederherstellen"))
+        btn_reset.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_reset.setEnabled(r_name in self._batch_row_elo_overrides)
+        btn_reset.setStyleSheet(
+            f"QPushButton {{ background: transparent; border: none; color: #0284c7; font-size: {scale(11)}px; padding: {scale(2)}px {scale(4)}px; }}"
+            f"QPushButton:disabled {{ color: #94a3b8; }}"
+            f"QPushButton:hover:enabled {{ text-decoration: underline; }}"
+        )
+
+        btn_done = QPushButton(tr_ui("common.done", "Fertig"))
+        btn_done.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        btn_done.setStyleSheet(
+            f"QPushButton {{ background: #0284c7; color: #ffffff; border: none; border-radius: {scale(5)}px;"
+            f" padding: {scale(4)}px {scale(12)}px; font-size: {scale(11)}px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background: #0369a1; }}"
+        )
+        h_btns.addWidget(btn_reset)
+        h_btns.addStretch()
+        h_btns.addWidget(btn_done)
+        lay.addLayout(h_btns)
+
+        def _on_pills_changed():
+            sel = pills.selected()
+            if sel:
+                self._batch_row_elo_overrides[r_name] = sel
+            else:
+                self._batch_row_elo_overrides.pop(r_name, None)
+            btn_reset.setEnabled(r_name in self._batch_row_elo_overrides)
+            self._refresh_batch_elo_previews()
+
+        def _on_reset():
+            self._batch_row_elo_overrides.pop(r_name, None)
+            self._refresh_batch_elo_previews()
+            pop.close()
+
+        pills.changed.connect(_on_pills_changed)
+        btn_reset.clicked.connect(_on_reset)
+        btn_done.clicked.connect(pop.close)
+
+        pop.adjustSize()
+        idx = self.table_batch.model().index(row, 2)
+        rect = self.table_batch.visualRect(idx)
+        pos = self.table_batch.viewport().mapToGlobal(QPoint(rect.left(), rect.bottom() + scale(2)))
+        screen = QApplication.screenAt(pos) or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            pos.setX(max(avail.left() + 4, min(pos.x(), avail.right() - pop.width() - 4)))
+            pos.setY(max(avail.top() + 4, min(pos.y(), avail.bottom() - pop.height() - 4)))
+        pop.move(pos)
+        self._batch_elo_popover = pop
+        pop.show()
 
     # ─── TAB 3: QUEUE & HISTORY (WITH DUAL PARALLEL STREAM BARS) ────────────
 
@@ -1161,11 +1405,18 @@ class TaskCenterDialog(QDialog):
             self.combo_elo.blockSignals(False)
         if hasattr(self, 'pills_extra_elos'):
             try:
-                from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast
-                _default, existing = get_repertoire_lichess_elos_fast(repo_name)
+                from opening_fenix.core.services.repertoire_core_service import (
+                    get_repertoire_elo_coverages_fast,
+                    MIN_MULTI_ELO_COVERAGE_RATIO,
+                )
+                cov_by_elo = get_repertoire_elo_coverages_fast(repo_name)
+                preselect = [
+                    e for e in ["low", "mid", "high", "masters"]
+                    if e != elo_key and cov_by_elo.get(e, 0.0) > MIN_MULTI_ELO_COVERAGE_RATIO
+                ]
             except Exception:
-                existing = []
-            self.pills_extra_elos.set_selected([e for e in existing if e != elo_key])
+                preselect = []
+            self.pills_extra_elos.set_selected(preselect)
             self._sync_extra_elo_pills()
         self._update_single_tab_for_current_job()
 
@@ -1367,15 +1618,17 @@ class TaskCenterDialog(QDialog):
             except Exception:
                 pass
 
-        from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast
-        from opening_fenix.core.utils import parse_elo_list
-        extra_batch_elos = self.pills_batch_extra_elos.selected() if (tasks['lichess'] and hasattr(self, 'pills_batch_extra_elos')) else []
         repo_configs = []
         for name in selected_repos:
-            primary = get_repertoire_elo(name)
-            _, existing_elos = get_repertoire_lichess_elos_fast(name)
-            merged_elos = parse_elo_list([primary] + list(existing_elos) + list(extra_batch_elos))
-            repo_configs.append({"name": name, "elo": primary, "elos": merged_elos})
+            eff_primary, ordered_elos, _is_ovr = self._compute_batch_repo_elos(name)
+            if tasks['lichess'] and not ordered_elos:
+                QMessageBox.warning(
+                    self,
+                    tr_ui("task_center.msg_hint", "Hinweis"),
+                    tr_ui("task_center.msg_select_batch_elo", "Bitte wähle mindestens eine Elo-Kategorie für den Lichess-Import aus."),
+                )
+                return
+            repo_configs.append({"name": name, "elo": eff_primary, "elos": ordered_elos})
 
         eng_settings = {
             "path": ep or "",

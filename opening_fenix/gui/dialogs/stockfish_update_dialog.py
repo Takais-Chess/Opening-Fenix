@@ -27,7 +27,7 @@ from opening_fenix.gui.native_close_filter import (
     uninstall_taskbar_close_filter,
 )
 from opening_fenix.gui.scaling import scale, scaler
-from opening_fenix.gui.styles import COLORS, set_consistent_icon
+from opening_fenix.gui.styles import COLORS, get_indicator_style, set_consistent_icon
 
 
 class StockfishUpdateDialog(QDialog):
@@ -152,7 +152,9 @@ class StockfishUpdateDialog(QDialog):
             tr_widget("stockfish_update.chk_never_remind", "Nie wieder an Stockfish-Updates erinnern")
         )
         self.chk_never_remind.setChecked(False)
-        self.chk_never_remind.setStyleSheet(f"color: {COLORS['brown_text']}; font-size: {scale(12)}px;")
+        self.chk_never_remind.setStyleSheet(
+            f"QCheckBox {{ color: {COLORS['brown_text']}; font-size: {scale(12)}px; spacing: {scale(8)}px; }}"
+        )
         self.chk_never_remind.toggled.connect(lambda checked: set_stockfish_auto_check(not checked))
         layout.addWidget(self.chk_never_remind)
 
@@ -207,7 +209,10 @@ class StockfishUpdateDialog(QDialog):
         btn_layout.addWidget(self.btn_download)
 
         layout.addLayout(btn_layout)
-        self.setStyleSheet(f"QDialog {{ background-color: {COLORS['beige']}; }}")
+        self.setStyleSheet(f"""
+            QDialog {{ background-color: {COLORS['beige']}; }}
+            {get_indicator_style()}
+        """)
 
     def setup_snooze_menu(self):
         menu = QMenu(self)

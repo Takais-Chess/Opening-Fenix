@@ -311,3 +311,205 @@ def test_batch_maintenance_updates_all_elos_for_course(mock_user_dir, monkeypatc
     session.close()
     db.close()
 
+
+def test_multi_elo_lichess_import_combined_counts_and_progress(monkeypatch):
+    from opening_fenix.core.services import lichess_service, priority_service
+
+    # Pre-count: low=0 (already cached), mid=10, high=30 -> combined total = 40
+    monkeypatch.setattr(
+        lichess_service,
+        "_count_missing_positions_by_elo",
+        lambda _repo, _elos: {"low": 0, "mid": 10, "high": 30},
+    )
+
+    def fake_run_import(_repo, elo, progress_callback=None, **_kwargs):
+        if elo == "low":
+            # 0 missing positions: returns early without emitting (cur, tot)
+            return True, "cached"
+        if elo == "mid" and progress_callback:
+            progress_callback(50, 5, 10)
+            progress_callback(100, 10, 10)
+        if elo == "high" and progress_callback:
+            progress_callback(50, 15, 30)
+            progress_callback(100, 30, 30)
+        return True, "ok"
+
+    def fake_prio(_repo, _elo, progress_callback=None, **_kwargs):
+        if progress_callback:
+            progress_callback(100)
+        return True, "ok"
+
+    monkeypatch.setattr(lichess_service, "run_lichess_import", fake_run_import)
+    monkeypatch.setattr(lichess_service, "_finalize_multi_elo_primary", lambda *_a, **_k: None)
+    monkeypatch.setattr(priority_service, "calculate_priority_scores", fake_prio)
+
+    events = []
+
+    def cb(pct, *args):
+        events.append((pct, args))
+
+    ok, _msg = lichess_service.run_lichess_import_and_calculate_scores(
+        "combined_repo", "low,mid,high", progress_callback=cb
+    )
+    assert ok
+
+    count_events = [(p, a[0], a[1]) for p, a in events if len(a) == 2 and isinstance(a[0], int)]
+    assert count_events == [
+        (13, 5, 40),
+        (25, 10, 40),
+        (62, 25, 40),
+        (98, 40, 40),
+    ]
+    # After low (0 missing) finishes priority calc, progress must NOT jump to 33%
+    prio_events = [(p, a[0]) for p, a in events if len(a) == 1 and isinstance(a[0], str) and "Prioritäten" in a[0]]
+    assert prio_events[0][0] < 10
+    assert prio_events[-1][0] == 100
+
+
+def test_batch_maintenance_multi_elo_combined_progress(monkeypatch):
+    from opening_fenix.core.services import maintenance_service
+
+    monkeypatch.setattr(
+        maintenance_service,
+        "_count_missing_positions_by_elo",
+        lambda _repo, _elos: {"low": 0, "mid": 10, "high": 30},
+    )
+
+    def fake_run_import(_repo, elo, progress_callback=None, **_kwargs):
+        if elo == "low":
+            return True, "cached"
+        if elo == "mid" and progress_callback:
+            progress_callback(50, 5, 10)
+            progress_callback(100, 10, 10)
+        if elo == "high" and progress_callback:
+            progress_callback(50, 15, 30)
+            progress_callback(100, 30, 30)
+        return True, "ok"
+
+    monkeypatch.setattr(maintenance_service, "run_lichess_import", fake_run_import)
+
+    events = []
+    ok, _msg = maintenance_service.run_group_maintenance(
+        repo_configs=[{"name": "BatchRepo", "elo": "low", "elos": ["low", "mid", "high"]}],
+        tasks={"lichess": True},
+        engine_settings={},
+        overall_progress_callback=None,
+        repo_status_callback=lambda name, task, pct, txt: events.append((name, task, pct, txt)),
+        check_cancel=None,
+    )
+    assert ok
+
+    count_events = [(pct, txt) for _n, task, pct, txt in events if task == "lichess" and "/" in txt]
+    assert count_events == [
+        (12, "5/40"),
+        (25, "10/40"),
+        (62, "25/40"),
+        (100, "40/40"),
+    ]
+
+
+def test_get_repertoire_lichess_elos_fast_enforces_10_percent_threshold(mock_user_dir):
+    from opening_fenix.core.services.repertoire_core_service import (
+        get_repertoire_elo_coverages_fast,
+        get_repertoire_lichess_elos_fast,
+        invalidate_repertoire_meta_cache,
+    )
+
+    repo = "threshold_multi_elo"
+    db = DatabaseManager(get_repertoire_db_path(repo))
+    session = db.get_session()
+    set_meta(session, "lichess_elo", "high")
+
+    positions = [Position(fen=f"pos_{i} w - -") for i in range(20)]
+    session.add_all(positions)
+    session.flush()
+
+    moves = [
+        Move(
+            from_position_id=positions[i].id,
+            to_position_id=positions[(i + 1) % 20].id,
+            uci=f"a{i % 8}b{i % 8}",
+            san=f"m{i}",
+        )
+        for i in range(20)
+    ]
+    session.add_all(moves)
+    session.flush()
+
+    # Primary 'high': 20/20 = 100%
+    for p in positions:
+        session.add(LichessData(fen=p.fen, elo_range="high", moves_json="{}"))
+    # 'low': 1/20 = 5% (below threshold)
+    session.add(LichessData(fen=positions[0].fen, elo_range="low", moves_json="{}"))
+    # 'mid': 2/20 = 10% (exact boundary -> NOT > 10%)
+    for p in positions[:2]:
+        session.add(LichessData(fen=p.fen, elo_range="mid", moves_json="{}"))
+    # 'masters': 3/20 = 15% (strictly > 10%)
+    for p in positions[:3]:
+        session.add(LichessData(fen=p.fen, elo_range="masters", moves_json="{}"))
+
+    # move_priorities: 'low' at 2/20 = 10% (ignored), 'mid' at 3/20 = 15% (discovered)
+    for m in moves[:2]:
+        session.add(MovePriority(move_id=m.id, elo_range="low", priority_score=0.5))
+    session.commit()
+    session.close()
+    db.close()
+
+    cov = get_repertoire_elo_coverages_fast(repo)
+    assert cov["high"] == pytest.approx(1.0)
+    assert cov["low"] == pytest.approx(0.05)
+    assert cov["mid"] == pytest.approx(0.10)
+    assert cov["masters"] == pytest.approx(0.15)
+
+    default_elo, available = get_repertoire_lichess_elos_fast(repo)
+    assert default_elo == "high"
+    assert available == ["high", "masters"]
+
+    # Add a 3rd move_priority for 'mid' (3/20 = 15%) and verify cache invalidation picks it up
+    db = DatabaseManager(get_repertoire_db_path(repo))
+    session = db.get_session()
+    for m in moves[:3]:
+        session.add(MovePriority(move_id=m.id, elo_range="mid", priority_score=0.5))
+    session.commit()
+    session.close()
+    db.close()
+    invalidate_repertoire_meta_cache(repo)
+
+    default_elo, available = get_repertoire_lichess_elos_fast(repo)
+    assert default_elo == "high"
+    assert available == ["mid", "high", "masters"]
+
+
+def test_get_repertoire_elo_coverages_fast_caches_until_invalidated(mock_user_dir, monkeypatch):
+    from opening_fenix.core.services import repertoire_core_service as rcs
+
+    repo = "cov_cache_repo"
+    db = DatabaseManager(get_repertoire_db_path(repo))
+    session = db.get_session()
+    positions = [Position(fen=f"cpos_{i} w - -") for i in range(4)]
+    session.add_all(positions)
+    session.flush()
+    session.add(LichessData(fen=positions[0].fen, elo_range="mid", moves_json="{}"))
+    session.commit()
+    session.close()
+    db.close()
+
+    calls = 0
+    orig_connect = rcs.connect_sqlite_readonly
+
+    def counting_connect(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_connect(*args, **kwargs)
+
+    monkeypatch.setattr(rcs, "connect_sqlite_readonly", counting_connect)
+
+    assert rcs.get_repertoire_elo_coverages_fast(repo) == {"mid": pytest.approx(0.25)}
+    assert rcs.get_repertoire_elo_coverages_fast(repo) == {"mid": pytest.approx(0.25)}
+    assert calls == 1
+
+    rcs.invalidate_repertoire_meta_cache(repo)
+    assert rcs.get_repertoire_elo_coverages_fast(repo) == {"mid": pytest.approx(0.25)}
+    assert calls == 2
+
+

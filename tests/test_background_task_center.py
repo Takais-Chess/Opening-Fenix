@@ -286,3 +286,192 @@ def test_idea1_and_idea2_progress_widgets(qapp, monkeypatch):
     dlg.close()
 
 
+def _make_batch_elo_dialog(monkeypatch):
+    """Creates a TaskCenterDialog with two deterministic mock courses for Batch Elo tests."""
+    from opening_fenix.core.services import repertoire_core_service
+
+    meta_map = {
+        "CourseA": {"color": "w", "lichess_elo": "masters"},
+        "CourseB": {"color": "b", "lichess_elo": "high"},
+    }
+    elos_map = {
+        "CourseA": ("masters", ["masters"]),
+        "CourseB": ("high", ["high", "mid"]),
+    }
+    monkeypatch.setattr(
+        repertoire_core_service,
+        "get_repertoire_meta_fast",
+        lambda name: meta_map.get(name, {"color": "w", "lichess_elo": "high"}),
+    )
+    monkeypatch.setattr(
+        repertoire_core_service,
+        "get_repertoire_lichess_elos_fast",
+        lambda name: elos_map.get(name, ("high", ["high"])),
+    )
+
+    dlg = TaskCenterDialog(None, active_repo_name=None)
+    dlg._all_repos = ["CourseA", "CourseB"]
+    dlg._ensure_batch_table_populated()
+    return dlg
+
+
+def test_batch_elo_course_plus_extra_live_preview_and_job(qapp, monkeypatch):
+    from opening_fenix.core.utils import get_elo_short_display
+    from opening_fenix.gui.dialogs import lichess_token_dialog, engine_setup_dialog
+
+    dlg = _make_batch_elo_dialog(monkeypatch)
+    monkeypatch.setattr(lichess_token_dialog, "prompt_lichess_token_if_missing", lambda *a, **k: (True, "tok"))
+    monkeypatch.setattr(engine_setup_dialog, "prompt_engine_if_missing", lambda *a, **k: "dummy.exe")
+
+    enqueued = []
+    monkeypatch.setattr(dlg.tm, "enqueue", lambda job: enqueued.append(job))
+
+    assert dlg._batch_elo_mode() == "course_plus_extra"
+    assert dlg.table_batch.item(0, 2).text() == get_elo_short_display("masters")
+    assert dlg.table_batch.item(1, 2).text() == f"{get_elo_short_display('high')} + {get_elo_short_display('mid')}"
+
+    # Toggle extra pill 'mid' -> CourseA preview immediately shows masters + mid
+    dlg.pills_batch_extra_elos.set_selected(["mid"])
+    row0_txt = dlg.table_batch.item(0, 2).text()
+    assert get_elo_short_display("masters") in row0_txt
+    assert get_elo_short_display("mid") in row0_txt
+    assert " + " in row0_txt
+
+    dlg._on_start_batch()
+    assert len(enqueued) == 1
+    cfgs = {c["name"]: c for c in enqueued[0].repo_configs}
+    assert cfgs["CourseA"]["elo"] == "masters"
+    assert set(cfgs["CourseA"]["elos"]) == {"masters", "mid"}
+    assert cfgs["CourseB"]["elo"] == "high"
+    assert set(cfgs["CourseB"]["elos"]) == {"high", "mid"}
+    dlg.close()
+
+
+def test_batch_elo_uniform_mode_auto_selects_and_overrides(qapp, monkeypatch):
+    from opening_fenix.core.utils import get_elo_short_display
+    from opening_fenix.gui.dialogs import lichess_token_dialog, engine_setup_dialog
+
+    dlg = _make_batch_elo_dialog(monkeypatch)
+    monkeypatch.setattr(lichess_token_dialog, "prompt_lichess_token_if_missing", lambda *a, **k: (True, "tok"))
+    monkeypatch.setattr(engine_setup_dialog, "prompt_engine_if_missing", lambda *a, **k: "dummy.exe")
+
+    enqueued = []
+    monkeypatch.setattr(dlg.tm, "enqueue", lambda job: enqueued.append(job))
+
+    # Switching to uniform mode with no pills selected auto-selects 'high'
+    idx_uniform = dlg.combo_batch_elo_mode.findData("uniform")
+    assert idx_uniform >= 0
+    dlg.combo_batch_elo_mode.setCurrentIndex(idx_uniform)
+    assert dlg.pills_batch_extra_elos.selected() == ["high"]
+    assert dlg.table_batch.item(0, 2).text() == get_elo_short_display("high")
+    assert dlg.table_batch.item(1, 2).text() == get_elo_short_display("high")
+
+    # Selecting low + masters applies uniformly to all courses
+    dlg.pills_batch_extra_elos.set_selected(["low", "masters"])
+    assert get_elo_short_display("low") in dlg.table_batch.item(1, 2).text()
+    assert get_elo_short_display("masters") in dlg.table_batch.item(1, 2).text()
+
+    dlg._on_start_batch()
+    assert len(enqueued) == 1
+    cfgs = {c["name"]: c for c in enqueued[0].repo_configs}
+    assert set(cfgs["CourseA"]["elos"]) == {"low", "masters"}
+    assert cfgs["CourseA"]["elo"] == "masters"  # base primary preserved when present in selection
+    assert set(cfgs["CourseB"]["elos"]) == {"low", "masters"}
+    dlg.close()
+
+
+def test_batch_elo_uniform_empty_warns_and_blocks_start(qapp, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    from opening_fenix.gui.dialogs import lichess_token_dialog, engine_setup_dialog
+
+    dlg = _make_batch_elo_dialog(monkeypatch)
+    monkeypatch.setattr(lichess_token_dialog, "prompt_lichess_token_if_missing", lambda *a, **k: (True, "tok"))
+    monkeypatch.setattr(engine_setup_dialog, "prompt_engine_if_missing", lambda *a, **k: "dummy.exe")
+
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: warnings.append(a))
+    enqueued = []
+    monkeypatch.setattr(dlg.tm, "enqueue", lambda job: enqueued.append(job))
+
+    dlg.combo_batch_elo_mode.setCurrentIndex(dlg.combo_batch_elo_mode.findData("uniform"))
+    dlg.pills_batch_extra_elos.set_selected([])
+    assert "⚠️" in dlg.table_batch.item(0, 2).text()
+
+    dlg._on_start_batch()
+    assert len(enqueued) == 0
+    assert len(warnings) == 1
+    dlg.close()
+
+
+def test_batch_elo_per_row_override_and_reset(qapp, monkeypatch):
+    from opening_fenix.core.utils import get_elo_short_display
+    from opening_fenix.gui.dialogs import lichess_token_dialog, engine_setup_dialog
+
+    dlg = _make_batch_elo_dialog(monkeypatch)
+    monkeypatch.setattr(lichess_token_dialog, "prompt_lichess_token_if_missing", lambda *a, **k: (True, "tok"))
+    monkeypatch.setattr(engine_setup_dialog, "prompt_engine_if_missing", lambda *a, **k: "dummy.exe")
+
+    enqueued = []
+    monkeypatch.setattr(dlg.tm, "enqueue", lambda job: enqueued.append(job))
+
+    # Set uniform mode to 'high', then override CourseA to 'low'
+    dlg.combo_batch_elo_mode.setCurrentIndex(dlg.combo_batch_elo_mode.findData("uniform"))
+    dlg._batch_row_elo_overrides["CourseA"] = ["low"]
+    dlg._refresh_batch_elo_previews()
+
+    assert "✎" in dlg.table_batch.item(0, 2).text()
+    assert get_elo_short_display("low") in dlg.table_batch.item(0, 2).text()
+    assert "✎" not in dlg.table_batch.item(1, 2).text()
+
+    # Verify popover opens cleanly and initializes with override
+    dlg._open_batch_row_elo_popover(0, "CourseA")
+    assert dlg._batch_elo_popover is not None
+    dlg._batch_elo_popover.close()
+
+    dlg._on_start_batch()
+    assert len(enqueued) == 1
+    cfgs = {c["name"]: c for c in enqueued[0].repo_configs}
+    assert cfgs["CourseA"]["elos"] == ["low"]
+    assert cfgs["CourseB"]["elos"] == ["high"]
+
+    # Resetting override returns CourseA to uniform 'high'
+    dlg._batch_row_elo_overrides.pop("CourseA", None)
+    dlg._refresh_batch_elo_previews()
+    assert dlg.table_batch.item(0, 2).text() == get_elo_short_display("high")
+    dlg.close()
+
+
+def test_task_center_default_engine_depth_is_18(qapp, monkeypatch):
+    from opening_fenix.gui.dialogs import task_center_dialog
+
+    for cfg_val in ("30", 50):
+        monkeypatch.setattr(task_center_dialog, "get_config_dict", lambda v=cfg_val: {"engine_depth": v})
+        dlg = TaskCenterDialog(None, active_repo_name=None)
+        assert dlg.spin_depth.value() == 18
+        assert dlg.spin_b_engine_depth.value() == 18
+        dlg.close()
+
+
+def test_single_lichess_extra_elo_pills_preselect_only_above_10_percent(qapp, monkeypatch):
+    from opening_fenix.core.services import repertoire_core_service
+    from opening_fenix.gui.dialogs import task_center_dialog
+
+    monkeypatch.setattr(task_center_dialog, "get_repertoire_elo", lambda _name: "high")
+    monkeypatch.setattr(
+        repertoire_core_service,
+        "get_repertoire_elo_coverages_fast",
+        lambda _name: {"low": 0.05, "mid": 0.10, "high": 0.90, "masters": 0.11},
+    )
+
+    dlg = TaskCenterDialog(None, active_repo_name="TestCourse")
+    dlg._on_repo_selection_changed("TestCourse")
+
+    assert dlg.combo_elo.currentData() == "high"
+    # 'low' (5%) and 'mid' (10% exact) excluded; 'high' is primary (hidden); 'masters' (11%) preselected.
+    assert dlg.pills_extra_elos.selected() == ["masters"]
+    assert dlg.pills_extra_elos._buttons["high"].isHidden()
+    assert not dlg.pills_extra_elos._buttons["masters"].isHidden()
+    dlg.close()
+
+
+

@@ -12,7 +12,7 @@ gc.set_threshold(50000, 50, 50)
 from opening_fenix.core.utils import get_base_path, get_user_dir, is_store_version, is_free_training_profile
 from opening_fenix.core import config_service
 from opening_fenix.core.version import APP_VERSION
-from opening_fenix.gui.styles import set_consistent_icon, setup_light_palette
+from opening_fenix.gui.styles import set_consistent_icon, setup_app_palette
 from opening_fenix.gui.window_manager import WindowManager
 from opening_fenix.core.logger import logger
 
@@ -122,7 +122,7 @@ if __name__ == "__main__":
         
         QApplication.setStyle("Fusion")
         app = QApplication(sys.argv)
-        setup_light_palette(app)
+        setup_app_palette(app)
 
         # Explicitly set application identity early so QLockFile and Windows taskbar use it
         app.setApplicationName("OpeningFenix")

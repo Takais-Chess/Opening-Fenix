@@ -351,4 +351,31 @@ def test_overhaul_breakdown_remaining_and_pos_badge(qapp, mock_user_dir):
     win.close()
 
 
+def test_overhaul_combos_ignore_wheel_events(creator_window, qapp):
+    """Prüf-Level and Variante combos in Rep. Kontrolle must ignore mouse-wheel events."""
+    from PyQt6.QtCore import QPoint, QPointF
+    from PyQt6.QtGui import QWheelEvent
+    from opening_fenix.gui.widgets.controls import NoWheelComboBox
+
+    for combo in (creator_window.combo_overhaul_level, creator_window.combo_overhaul_variation):
+        assert isinstance(combo, NoWheelComboBox)
+        while combo.count() < 2:
+            combo.addItem(f"Extra {combo.count()}", userData=f"extra_{combo.count()}")
+        combo.setCurrentIndex(0)
+        qapp.processEvents()
+
+        event = QWheelEvent(
+            QPointF(5, 5),
+            QPointF(5, 5),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase,
+            False,
+        )
+        combo.wheelEvent(event)
+        qapp.processEvents()
+        assert event.isAccepted() is False
+        assert combo.currentIndex() == 0
 

@@ -1,6 +1,8 @@
 import os
+import re
 from PyQt6.QtCore import QObject, QEvent
 from PyQt6.QtGui import QIcon, QPalette, QColor
+from PyQt6.QtWidgets import QComboBox, QAbstractSpinBox, QSlider
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
 
@@ -8,13 +10,480 @@ from opening_fenix.gui.scaling import scale
 from opening_fenix.core.logger import logger
 
 _cached_icon = None
+_dark_mode_active = False
+
+DARK_MODE_DESIGN_KEYS = frozenset({
+    # Board & Pieces
+    "theme",
+    "custom_board_light",
+    "custom_board_dark",
+    "highlight_color",
+    "custom_highlight_color",
+    "custom_highlight_opacity",
+    "piece_set",
+    # Solution Arrow (Learn New Moves)
+    "solution_arrow_color",
+    "solution_arrow_style",
+    "solution_arrow_thickness",
+    "solution_arrow_opacity",
+    "solution_arrow_outline",
+    "solution_arrow_outline_width",
+    # Comment Drawings
+    "drawing_palette",
+    "drawing_custom_colors",
+    "drawing_highlight_style",
+    "drawing_frame_fill_enabled",
+    "drawing_frame_fill_opacity",
+    "drawing_arrow_style",
+    "drawing_arrow_thickness",
+    "drawing_arrow_opacity",
+    "drawing_highlight_opacity",
+    # Creator Move Arrows
+    "creator_move_arrow_color",
+    "creator_move_arrow_prio_mode",
+    "creator_move_arrow_prio_opacity_strength",
+    "creator_move_arrow_prio_thickness_strength",
+    "creator_move_arrow_style",
+    "creator_move_arrow_thickness",
+    "creator_move_arrow_opacity",
+    "creator_move_arrow_outline",
+    "creator_move_arrow_outline_width",
+})
+
+DARK_MODE_DESIGN_DEFAULTS = {
+    "theme": "Schiefer",
+    "custom_highlight_opacity": 32,
+    "solution_arrow_color": "#7DD3FC",
+    "creator_move_arrow_color": "#38BDF8",
+    "creator_move_arrow_opacity": 85,
+}
+
+
+def is_separate_dark_design_active(cfg=None) -> bool:
+    """Returns True when Dark Mode is active and separate Dark Mode board/arrow settings are enabled."""
+    if not _dark_mode_active:
+        return False
+    if cfg is None:
+        try:
+            from opening_fenix.core.services.update_service import get_config_dict
+            cfg = get_config_dict()
+        except Exception:
+            return True
+    return bool(cfg.get("dark_mode_separate_design", True))
+
+
+def get_effective_design_setting(key: str, light_value, cfg=None):
+    """Resolves a visual design key using dark_mode_design + curated defaults when separate dark design is active."""
+    if key not in DARK_MODE_DESIGN_KEYS or not is_separate_dark_design_active(cfg):
+        return light_value
+    if cfg is None:
+        try:
+            from opening_fenix.core.services.update_service import get_config_dict
+            cfg = get_config_dict()
+        except Exception:
+            cfg = {}
+    dark_design = cfg.get("dark_mode_design")
+    if isinstance(dark_design, dict) and key in dark_design and dark_design[key] is not None:
+        return dark_design[key]
+    if key in DARK_MODE_DESIGN_DEFAULTS:
+        return DARK_MODE_DESIGN_DEFAULTS[key]
+    return light_value
+
+
+def is_dark_mode() -> bool:
+    """Returns True when the experimental Dark Mode theme is currently active."""
+    return _dark_mode_active
+
+
+def set_dark_mode(enabled: bool) -> bool:
+    """Switches the global COLORS dictionary between LIGHT_COLORS and DARK_COLORS in-place."""
+    global _dark_mode_active
+    _dark_mode_active = bool(enabled)
+    COLORS.update(DARK_COLORS if _dark_mode_active else LIGHT_COLORS)
+    return _dark_mode_active
+
+
+def load_dark_mode_from_config() -> bool:
+    """Reads the persisted dark_mode boolean from config.json safely."""
+    try:
+        from opening_fenix.core.services.update_service import get_config_dict
+        return bool(get_config_dict().get("dark_mode", False))
+    except Exception as e:
+        logger.debug(f"Could not read dark_mode from config: {e}")
+        return False
+
+
+def apply_native_titlebar_theme(window, dark: bool) -> None:
+    """Best-effort Windows 10/11 immersive dark titlebar toggle via DWM."""
+    import sys
+    if sys.platform != "win32" or window is None:
+        return
+    try:
+        import ctypes
+        if hasattr(window, "isWindow") and not window.isWindow():
+            return
+        if hasattr(window, "internalWinId") and not window.internalWinId():
+            return
+        hwnd = int(window.winId())
+        val = ctypes.c_int(1 if dark else 0)
+        dwmapi = ctypes.windll.dwmapi
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win11/20H1+, 19 on older Win10)
+            res = dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+            if res == 0:
+                break
+    except Exception:
+        pass
+
+
+_DARK_QSS_TAG = "/* __fenix_dark__ */\n"
+
+_QSS_DECL_RE = re.compile(
+    r"(?<![a-zA-Z0-9_-])"
+    r"(background-color|background|alternate-background-color|color|"
+    r"border(?:-(?:top|right|bottom|left))?(?:-color)?|gridline-color)"
+    r"\s*:\s*([^;{}]+)",
+    re.IGNORECASE,
+)
+
+_HEX_COLOR_RE = re.compile(r"#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})\b")
+_RGBA_COLOR_RE = re.compile(
+    r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)",
+    re.IGNORECASE,
+)
+
+_DARK_BG_HEX_MAP = {
+    "#ffffff": "#22262e",
+    "#fff": "#22262e",
+    "#f8fafc": "#181a1f",
+    "#f9fafb": "#181a1f",
+    "#fafaf9": "#181a1f",
+    "#f5f5f7": "#181a1f",
+    "#fbf8f4": "#181a1f",
+    "#fdf6e3": "#181a1f",
+    "#faf6f0": "#181a1f",
+    "#f7f3ed": "#181a1f",
+    "#f1f5f9": "#262b35",
+    "#f3f4f6": "#262b35",
+    "#efebe9": "#262b35",
+    "#eeeae4": "#262b35",
+    "#e2e8f0": "#2c323e",
+    "#f0f0f0": "#262b35",
+    "#f7f7f7": "#22262e",
+    "#e8e4de": "#262b35",
+    "#d1bfae": "#111318",
+    "#d7ccc8": "#2c323e",
+    "#e5e7eb": "#2c323e",
+    "#cbd5e1": "#313744",
+    "#e0e0e0": "#2c323e",
+    # Soft pastel status tints
+    "#e0f2fe": "rgba(56, 189, 248, 0.18)",
+    "#dbeafe": "rgba(56, 189, 248, 0.18)",
+    "#eff6ff": "rgba(56, 189, 248, 0.14)",
+    "#f0f9ff": "rgba(56, 189, 248, 0.14)",
+    "#fde8d3": "rgba(249, 115, 22, 0.20)",
+    "#fbdcc0": "rgba(249, 115, 22, 0.28)",
+    "#fff7ed": "rgba(249, 115, 22, 0.16)",
+    "#fef3c7": "rgba(245, 158, 11, 0.18)",
+    "#fffbeb": "rgba(245, 158, 11, 0.14)",
+    "#dcfce7": "rgba(34, 197, 94, 0.16)",
+    "#f0fdf4": "rgba(34, 197, 94, 0.14)",
+    "#ecfdf5": "rgba(34, 197, 94, 0.14)",
+    "#fee2e2": "rgba(239, 68, 68, 0.18)",
+    "#fef2f2": "rgba(239, 68, 68, 0.14)",
+}
+
+_DARK_TEXT_HEX_MAP = {
+    "#000000": "#e5e7eb",
+    "#000": "#e5e7eb",
+    "#111111": "#e5e7eb",
+    "#111": "#e5e7eb",
+    "#0f172a": "#e5e7eb",
+    "#1e293b": "#e5e7eb",
+    "#3e2723": "#e5e7eb",
+    "#2c3e50": "#e5e7eb",
+    "#1f2937": "#e5e7eb",
+    "#334155": "#cbd5e1",
+    "#475569": "#9ca3af",
+    "#555555": "#9ca3af",
+    "#555": "#9ca3af",
+    "#5d4037": "#9ca3af",
+    "#64748b": "#9ca3af",
+    "#6b7280": "#9ca3af",
+    "#7f8c8d": "#94a3b8",
+    "#8d6e63": "#a8a29e",
+    "#78716c": "#a8a29e",
+    # Deep semantic inks on soft tints
+    "#9a3412": "#fdba74",
+    "#1d4ed8": "#7dd3fc",
+    "#0369a1": "#7dd3fc",
+    "#166534": "#86efac",
+    "#15803d": "#86efac",
+    "#92400e": "#fcd34d",
+    "#b45309": "#fcd34d",
+    "#b91c1c": "#fca5a5",
+    "#991b1b": "#fca5a5",
+}
+
+_DARK_BORDER_HEX_MAP = {
+    "#e2e8f0": "#353b48",
+    "#cbd5e1": "#353b48",
+    "#d7ccc8": "#353b48",
+    "#e5e7eb": "#353b48",
+    "#d1d5db": "#353b48",
+    "#f1f5f9": "#2c323e",
+    "#dcdcdc": "#353b48",
+    "#cccccc": "#353b48",
+    "#ccc": "#353b48",
+    "#94a3b8": "#4b5563",
+}
+
+
+def get_dark_global_stylesheet() -> str:
+    """App-wide Dark Mode baseline styling for standard/unstyled Qt widgets, menus, and dialogs."""
+    return f"""
+    QDialog, QMessageBox, QFileDialog, QInputDialog, QColorDialog {{
+        background-color: #181a1f;
+        color: #e5e7eb;
+    }}
+    QMenuBar {{
+        background-color: #181a1f;
+        color: #e5e7eb;
+        border-bottom: 1px solid #353b48;
+    }}
+    QMenuBar::item {{
+        background-color: transparent;
+        color: #e5e7eb;
+        padding: {scale(4)}px {scale(10)}px;
+    }}
+    QMenuBar::item:selected {{
+        background-color: rgba(204, 111, 51, 0.24);
+        color: #f0bc88;
+    }}
+    QMenu {{
+        background-color: #22262e;
+        color: #e5e7eb;
+        border: 1px solid #353b48;
+        border-radius: {scale(6)}px;
+        padding: {scale(4)}px;
+    }}
+    QMenu::item {{
+        padding: {scale(6)}px {scale(18)}px {scale(6)}px {scale(12)}px;
+        border-radius: {scale(4)}px;
+        color: #e5e7eb;
+    }}
+    QMenu::item:selected {{
+        background-color: rgba(204, 111, 51, 0.24);
+        color: #f0bc88;
+    }}
+    QMenu::item:disabled {{
+        color: #6b7280;
+    }}
+    QMenu::separator {{
+        height: 1px;
+        background-color: #353b48;
+        margin: {scale(4)}px {scale(8)}px;
+    }}
+    QToolBar {{
+        background-color: #1e222a;
+        border-bottom: 1px solid #353b48;
+    }}
+    QGroupBox {{
+        background-color: #22262e;
+        border: 1px solid #353b48;
+        border-radius: {scale(8)}px;
+        color: #e5e7eb;
+    }}
+    QGroupBox::title {{
+        color: #f3f4f6;
+    }}
+    QLineEdit, QTextEdit, QTextBrowser, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+        background-color: #262b35;
+        color: #f1f5f9;
+        border: 1px solid #3d4454;
+        border-radius: {scale(5)}px;
+    }}
+    QAbstractItemView, QTableWidget, QTreeWidget, QListWidget {{
+        background-color: #1e222a;
+        alternate-background-color: #252a34;
+        color: #e5e7eb;
+        border-color: #353b48;
+        gridline-color: #2c323e;
+    }}
+    QHeaderView::section {{
+        background-color: #22262e;
+        color: #cbd5e1;
+        border: none;
+        border-bottom: 1px solid #353b48;
+    }}
+    QTabWidget::pane {{
+        background-color: #1e222a;
+        border-color: #353b48;
+    }}
+    QTabBar::tab {{
+        background-color: #22262e;
+        color: #9ca3af;
+        border-color: #353b48;
+    }}
+    QTabBar::tab:selected {{
+        background-color: #262b35;
+        color: #f1f5f9;
+    }}
+    QCheckBox, QRadioButton {{
+        color: #e5e7eb;
+    }}
+    QProgressBar {{
+        background-color: #2c323e;
+        color: #f1f5f9;
+        border: 1px solid #353b48;
+    }}
+    QSplitter::handle {{
+        background-color: #353b48;
+    }}
+    QScrollArea {{
+        background-color: #181a1f;
+        border-color: #353b48;
+    }}
+    """
+
+
+def _remap_color_value(prop_lower: str, val: str) -> str:
+    is_bg = prop_lower in ("background", "background-color", "alternate-background-color")
+    is_color = prop_lower == "color"
+    is_border = prop_lower.startswith("border") or prop_lower == "gridline-color"
+
+    if is_bg:
+        hex_map = _DARK_BG_HEX_MAP
+    elif is_color:
+        hex_map = _DARK_TEXT_HEX_MAP
+    elif is_border:
+        hex_map = _DARK_BORDER_HEX_MAP
+    else:
+        return val
+
+    def _repl_hex(m):
+        h = m.group(0).lower()
+        if h in hex_map:
+            return hex_map[h]
+        # Luminance fallback for unlisted neutral light surfaces / dark inks
+        raw = h[1:]
+        if len(raw) == 3:
+            raw = "".join(ch * 2 for ch in raw)
+        if len(raw) == 6:
+            r, g, b = int(raw[0:2], 16), int(raw[2:4], 16), int(raw[4:6], 16)
+            max_c, min_c = max(r, g, b), min(r, g, b)
+            sat = (max_c - min_c) / max(1, max_c)
+            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+            if is_bg and lum >= 0.85 and sat <= 0.20:
+                return "#22262e"
+            if is_color and lum <= 0.28 and sat <= 0.30:
+                return "#e5e7eb"
+            if is_border and lum >= 0.78 and sat <= 0.20:
+                return "#353b48"
+        return m.group(0)
+
+    def _repl_rgba(m):
+        r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        a_str = m.group(4)
+        a = float(a_str) if a_str is not None else 1.0
+        a_norm = (a / 255.0) if a > 1.0 else a
+        if is_bg:
+            max_c, min_c = max(r, g, b), min(r, g, b)
+            sat = (max_c - min_c) / max(1, max_c)
+            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+            if lum >= 0.85 and sat <= 0.25:
+                return "rgba(34, 38, 46, 0.92)" if a_norm >= 0.35 else "rgba(255, 255, 255, 0.09)"
+        elif is_border:
+            if (r == 0 and g == 0 and b == 0) or (r == 62 and g == 39 and b == 35):
+                return "rgba(255, 255, 255, 0.14)"
+            if r >= 245 and g >= 245 and b >= 245 and a_norm >= 0.5:
+                return "rgba(255, 255, 255, 0.12)"
+        return m.group(0)
+
+    out = _HEX_COLOR_RE.sub(_repl_hex, val)
+    out = _RGBA_COLOR_RE.sub(_repl_rgba, out)
+    if is_bg:
+        out = re.sub(r"\bwhite\b", "#22262e", out, flags=re.IGNORECASE)
+    elif is_color:
+        out = re.sub(r"\bblack\b", "#e5e7eb", out, flags=re.IGNORECASE)
+    return out
+
+
+_HTML_COLOR_RE = re.compile(r"(color\s*:\s*)(#[0-9a-fA-F]{3,6})\b", re.IGNORECASE)
+
+
+def transform_html_colors_for_dark_mode(html: str) -> str:
+    """Remaps dark inline HTML color hex codes inside rich-text snippets for dark backgrounds."""
+    if not html or "<" not in html or "color" not in html.lower():
+        return html
+
+    def _repl(m):
+        prefix = m.group(1)
+        hex_col = m.group(2)
+        return prefix + _DARK_TEXT_HEX_MAP.get(hex_col.lower(), hex_col)
+
+    return _HTML_COLOR_RE.sub(_repl, html)
+
+
+def transform_qss_for_dark_mode(qss: str) -> str:
+    """Property-aware QSS remapper that turns light-mode stylesheets dark while preserving accents and button white text."""
+    if not qss or _DARK_QSS_TAG.strip() in qss:
+        return qss
+
+    def _repl_decl(m):
+        prop = m.group(1)
+        val = m.group(2)
+        new_val = _remap_color_value(prop.lower(), val)
+        return f"{prop}: {new_val}"
+
+    transformed = _QSS_DECL_RE.sub(_repl_decl, qss)
+    transformed = transformed.replace("chevron_down.svg", "chevron_down_dark.svg")
+    transformed = transformed.replace("chevron_up.svg", "chevron_up_dark.svg")
+    if transformed == qss:
+        return qss
+    return _DARK_QSS_TAG + transformed
+
+
+def apply_dark_mode_to_widget(widget, dark: bool) -> None:
+    """Losslessly applies or reverts Dark Mode QSS and rich-text HTML transformation on a single QWidget."""
+    from PyQt6.QtWidgets import QLabel, QWidget
+    if not isinstance(widget, QWidget):
+        return
+    try:
+        if widget.property("preserve_theme_colors"):
+            return
+        if dark:
+            curr = widget.styleSheet() or ""
+            if curr and _DARK_QSS_TAG.strip() not in curr:
+                transformed = transform_qss_for_dark_mode(curr)
+                if transformed != curr:
+                    widget.setProperty("_fenix_orig_qss", curr)
+                    widget.setStyleSheet(transformed)
+            if isinstance(widget, QLabel):
+                txt = widget.text() or ""
+                if "<" in txt and "color" in txt.lower():
+                    new_txt = transform_html_colors_for_dark_mode(txt)
+                    if new_txt != txt:
+                        if widget.property("_fenix_orig_html") is None:
+                            widget.setProperty("_fenix_orig_html", txt)
+                        widget.setText(new_txt)
+        else:
+            orig = widget.property("_fenix_orig_qss")
+            if orig is not None:
+                widget.setStyleSheet(str(orig))
+                widget.setProperty("_fenix_orig_qss", None)
+            if isinstance(widget, QLabel):
+                orig_html = widget.property("_fenix_orig_html")
+                if orig_html is not None:
+                    widget.setText(str(orig_html))
+                    widget.setProperty("_fenix_orig_html", None)
+    except Exception:
+        pass
 
 
 class _GlobalTooltipFixFilter(QObject):
-    """Ensures every Qt QTipLabel and QComboBox popup renders with an explicit light-mode
-    background on Windows, preventing blacked-out tooltips and dropdown menus when triggered
-    from widgets whose ancestors have inline setStyleSheet('background-color: transparent;')
-    or OS dark-mode bleed."""
+    """Ensures every Qt QTipLabel, QComboBox popup, menu, dialog, and widget renders with
+    theme-appropriate colors on Windows, preventing blacked-out tooltips and dropdown menus
+    and applying Dark Mode across inline-styled widgets."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,49 +511,115 @@ class _GlobalTooltipFixFilter(QObject):
                             obj.setStyleSheet(css)
                         finally:
                             self._applying = False
+                else:
+                    if is_dark_mode():
+                        self._applying = True
+                        try:
+                            apply_dark_mode_to_widget(obj, True)
+                        finally:
+                            self._applying = False
+                    if ev_type == QEvent.Type.Show and hasattr(obj, "isWindow") and obj.isWindow():
+                        apply_native_titlebar_theme(obj, is_dark_mode())
             except Exception:
                 pass
         return False
 
-def setup_light_palette(app):
-    """Enforces standard Qt Light Mode palette across the entire application to prevent OS dark mode bleed."""
-    palette = QPalette()
-    
-    # Standard Light Theme Palette (matching authentic Windows Light Mode)
-    window_color = QColor(240, 240, 240)
-    window_text = QColor(0, 0, 0)
-    base_color = QColor(255, 255, 255)
-    text_color = QColor(0, 0, 0)
-    button_color = QColor(240, 240, 240)
-    button_text = QColor(0, 0, 0)
-    
-    palette.setColor(QPalette.ColorRole.Window, window_color)
-    palette.setColor(QPalette.ColorRole.WindowText, window_text)
-    palette.setColor(QPalette.ColorRole.Base, base_color)
-    palette.setColor(QPalette.ColorRole.AlternateBase, QColor(247, 247, 247))
-    palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.ToolTipText, QColor(62, 39, 35))
-    palette.setColor(QPalette.ColorRole.Text, text_color)
-    palette.setColor(QPalette.ColorRole.Button, button_color)
-    palette.setColor(QPalette.ColorRole.ButtonText, button_text)
-    palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 255, 255))
-    palette.setColor(QPalette.ColorRole.Highlight, QColor(48, 140, 198))
-    palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
-    
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(120, 120, 120))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 120))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(120, 120, 120))
-    palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(200, 200, 200))
-    app.setPalette(palette)
-    
-    # Baseline global tooltip styling to prevent OS dark mode bleed on unstyled dialogs/widgets
-    if hasattr(app, "styleSheet") and not app.styleSheet():
-        try:
-            app.setStyleSheet(get_tooltip_style())
-        except Exception as e:
-            logger.debug(f"Could not set baseline tooltip style: {e}")
 
-    # Install app-wide QTipLabel filter so widgets with inline setStyleSheet() never spawn black tooltips
+class _GlobalNoWheelFilter(QObject):
+    """Blocks mouse-wheel value changes on combo boxes, spin/date boxes, and sliders
+    by default unless a widget opts in via ``widget.setProperty("allow_wheel", True)``."""
+
+    _BLOCKED_TYPES = (QComboBox, QAbstractSpinBox, QSlider)
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel and isinstance(obj, self._BLOCKED_TYPES):
+            if not obj.property("allow_wheel"):
+                event.ignore()
+                return True
+        return False
+
+
+def install_global_no_wheel_filter(app=None) -> None:
+    """Idempotently installs the app-wide default no-wheel event filter."""
+    if app is None:
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+    if app is not None and hasattr(app, "installEventFilter") and not getattr(app, "_no_wheel_filter", None):
+        try:
+            flt = _GlobalNoWheelFilter(app)
+            app.installEventFilter(flt)
+            app._no_wheel_filter = flt
+        except Exception as e:
+            logger.debug(f"Could not install global no-wheel filter: {e}")
+
+
+def setup_app_palette(app, dark_mode=None):
+    """Applies the Light or experimental Dark Qt palette across the application."""
+    if dark_mode is None:
+        dark_mode = load_dark_mode_from_config()
+    dark = set_dark_mode(bool(dark_mode))
+
+    palette = QPalette()
+    if dark:
+        palette.setColor(QPalette.ColorRole.Window, QColor("#181a1f"))
+        palette.setColor(QPalette.ColorRole.WindowText, QColor("#e5e7eb"))
+        palette.setColor(QPalette.ColorRole.Base, QColor("#1e222a"))
+        palette.setColor(QPalette.ColorRole.AlternateBase, QColor("#252a34"))
+        palette.setColor(QPalette.ColorRole.ToolTipBase, QColor("#262b35"))
+        palette.setColor(QPalette.ColorRole.ToolTipText, QColor("#f1f5f9"))
+        palette.setColor(QPalette.ColorRole.Text, QColor("#e5e7eb"))
+        palette.setColor(QPalette.ColorRole.Button, QColor("#262b35"))
+        palette.setColor(QPalette.ColorRole.ButtonText, QColor("#e5e7eb"))
+        palette.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor("#cc6f33"))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+
+        disabled = QColor("#6b7280")
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, disabled)
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, disabled)
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, disabled)
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor("#374151"))
+    else:
+        # Standard Light Theme Palette (matching authentic Windows Light Mode)
+        window_color = QColor(240, 240, 240)
+        window_text = QColor(0, 0, 0)
+        base_color = QColor(255, 255, 255)
+        text_color = QColor(0, 0, 0)
+        button_color = QColor(240, 240, 240)
+        button_text = QColor(0, 0, 0)
+
+        palette.setColor(QPalette.ColorRole.Window, window_color)
+        palette.setColor(QPalette.ColorRole.WindowText, window_text)
+        palette.setColor(QPalette.ColorRole.Base, base_color)
+        palette.setColor(QPalette.ColorRole.AlternateBase, QColor(247, 247, 247))
+        palette.setColor(QPalette.ColorRole.ToolTipBase, QColor(255, 255, 255))
+        palette.setColor(QPalette.ColorRole.ToolTipText, QColor(62, 39, 35))
+        palette.setColor(QPalette.ColorRole.Text, text_color)
+        palette.setColor(QPalette.ColorRole.Button, button_color)
+        palette.setColor(QPalette.ColorRole.ButtonText, button_text)
+        palette.setColor(QPalette.ColorRole.BrightText, QColor(255, 255, 255))
+        palette.setColor(QPalette.ColorRole.Highlight, QColor(48, 140, 198))
+        palette.setColor(QPalette.ColorRole.HighlightedText, QColor(255, 255, 255))
+
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText, QColor(120, 120, 120))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Text, QColor(120, 120, 120))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.ButtonText, QColor(120, 120, 120))
+        palette.setColor(QPalette.ColorGroup.Disabled, QPalette.ColorRole.Highlight, QColor(200, 200, 200))
+    app.setPalette(palette)
+
+    # Baseline global tooltip + optional dark-mode styling
+    if hasattr(app, "styleSheet"):
+        curr_ss = app.styleSheet() or ""
+        last_theme_ss = getattr(app, "_last_theme_stylesheet", "")
+        if not curr_ss or curr_ss == last_theme_ss:
+            try:
+                theme_ss = get_tooltip_style() + (get_dark_global_stylesheet() if dark else "")
+                app.setStyleSheet(theme_ss)
+                app._last_theme_stylesheet = theme_ss
+            except Exception as e:
+                logger.debug(f"Could not set baseline theme style: {e}")
+
+    # Install app-wide filter so tooltips, dropdowns, menus, and widgets respect the active theme
     if hasattr(app, "installEventFilter") and not getattr(app, "_tooltip_fix_filter", None):
         try:
             flt = _GlobalTooltipFixFilter(app)
@@ -92,6 +627,50 @@ def setup_light_palette(app):
             app._tooltip_fix_filter = flt
         except Exception as e:
             logger.debug(f"Could not install global tooltip fix filter: {e}")
+
+    # Install app-wide filter disabling scroll-wheel changes on input controls by default
+    install_global_no_wheel_filter(app)
+
+
+def setup_light_palette(app):
+    """Enforces standard Qt Light Mode palette across the entire application to prevent OS dark mode bleed."""
+    setup_app_palette(app, dark_mode=False)
+
+
+def reapply_theme_to_open_windows(dark_mode: bool) -> None:
+    """Applies the Light or Dark theme live across QApplication and all open widgets/windows."""
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is None:
+        set_dark_mode(bool(dark_mode))
+        return
+    dark = bool(dark_mode)
+    setup_app_palette(app, dark_mode=dark)
+    flt = getattr(app, "_tooltip_fix_filter", None)
+    if flt is not None:
+        flt._applying = True
+    try:
+        for w in app.topLevelWidgets():
+            try:
+                if hasattr(w, "apply_theme_stylesheet"):
+                    w.setProperty("_fenix_orig_qss", None)
+                    w.apply_theme_stylesheet()
+                apply_native_titlebar_theme(w, dark)
+            except Exception as e:
+                logger.debug(f"Could not reapply theme to window {w}: {e}")
+        for w in app.allWidgets():
+            try:
+                apply_dark_mode_to_widget(w, dark)
+                st = w.style()
+                if st is not None:
+                    st.unpolish(w)
+                    st.polish(w)
+                w.update()
+            except Exception:
+                pass
+    finally:
+        if flt is not None:
+            flt._applying = False
 
 
 def set_consistent_icon(window):
@@ -183,13 +762,95 @@ COLORS = {
     "bw_accent": "#000000",
 }
 
+LIGHT_COLORS = dict(COLORS)
+
+DARK_COLORS = {
+    "burnt_orange": "#cc6f33",
+    "selection_soft_bg": "rgba(204, 111, 51, 0.24)",
+    "selection_soft_hover_bg": "rgba(204, 111, 51, 0.34)",
+    "selection_soft_text": "#f0bc88",
+    "beige": "#181a1f",
+    "dark_beige": "#22262e",
+    "white": "#262b35",
+    "brown_text": "#e5e7eb",
+    "light_text": "#9ca3af",
+    "border": "#353b48",
+    "button_hover": "#313744",
+    "error_red": "#f87171",
+    "success_green": "#4ade80",
+    "warning_orange": "#d98945",
+    "info_blue": "#60a5fa",
+    "dark_accent": "#93c5fd",
+    "text_muted": "#94a3b8",
+    "arrow_blue": "rgba(96, 165, 250, 0.55)",
+    "glass_bg": "rgba(34, 38, 46, 0.86)",
+    "glass_border": "rgba(255, 255, 255, 0.11)",
+    "bw_glass_bg": "rgba(38, 43, 53, 0.88)",
+    "bw_glass_border": "rgba(255, 255, 255, 0.12)",
+    "bw_text": "#f1f5f9",
+    "bw_sub_text": "#94a3b8",
+    "bw_accent": "#cc6f33",
+}
+
+def get_theme_adapted_icon(icon_path: str, size: int = 20, dark_tint: str = "#e5e7eb") -> QIcon:
+    """Returns a QIcon from icon_path, tinting monochrome silhouettes light in Dark Mode."""
+    if not icon_path or not os.path.exists(icon_path):
+        return QIcon()
+    base_icon = QIcon(icon_path)
+    if not is_dark_mode():
+        return base_icon
+    from PyQt6.QtCore import Qt, QRectF
+    from PyQt6.QtGui import QPixmap, QPainter
+    from PyQt6.QtSvg import QSvgRenderer
+
+    px_size = max(16, scale(size))
+    is_svg = icon_path.lower().endswith(".svg")
+    raw_pix = None if is_svg else QPixmap(icon_path)
+    renderer = QSvgRenderer(icon_path) if is_svg else None
+
+    out = QIcon()
+    for dpr in (1, 2):
+        target = px_size * dpr
+        canvas = QPixmap(target, target)
+        canvas.fill(Qt.GlobalColor.transparent)
+        p = QPainter(canvas)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        if is_svg and renderer is not None and renderer.isValid():
+            vb = renderer.defaultSize()
+            if vb.width() > 0 and vb.height() > 0:
+                fit = min(target / vb.width(), target / vb.height())
+                rw, rh = vb.width() * fit, vb.height() * fit
+                renderer.render(p, QRectF((target - rw) / 2.0, (target - rh) / 2.0, rw, rh))
+            else:
+                renderer.render(p, QRectF(0, 0, target, target))
+        elif raw_pix is not None and not raw_pix.isNull():
+            scaled = raw_pix.scaled(
+                target, target,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            p.drawPixmap((target - scaled.width()) // 2, (target - scaled.height()) // 2, scaled)
+        else:
+            p.end()
+            continue
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+        p.fillRect(canvas.rect(), QColor(dark_tint))
+        p.end()
+        canvas.setDevicePixelRatio(dpr)
+        out.addPixmap(canvas)
+    return out if not out.isNull() else base_icon
+
+
 def get_chevron_icon_path():
     """Returns the forward-slash path to the chevron dropdown icon for stylesheets."""
-    return os.path.join(get_base_path(), "assets", "Icons", "chevron_down.svg").replace("\\", "/")
+    name = "chevron_down_dark.svg" if is_dark_mode() else "chevron_down.svg"
+    return os.path.join(get_base_path(), "assets", "Icons", name).replace("\\", "/")
 
 def get_chevron_up_icon_path():
     """Returns the forward-slash path to the chevron up icon for stylesheets."""
-    return os.path.join(get_base_path(), "assets", "Icons", "chevron_up.svg").replace("\\", "/")
+    name = "chevron_up_dark.svg" if is_dark_mode() else "chevron_up.svg"
+    return os.path.join(get_base_path(), "assets", "Icons", name).replace("\\", "/")
 
 def get_checkmark_icon_path():
     """Returns the forward-slash path to the checkmark icon for stylesheets."""
@@ -339,6 +1000,8 @@ def get_audit_icon(kind: str, size: int = 16, color: str = None) -> QIcon:
         "shuffle": "#78716c",
     }
     stroke = color or default_colors.get(kind, "#5d4037")
+    if is_dark_mode() and isinstance(stroke, str):
+        stroke = _DARK_TEXT_HEX_MAP.get(stroke.lower(), stroke)
 
     if kind == "knight":
         body = (
@@ -464,9 +1127,17 @@ def get_audit_icon(kind: str, size: int = 16, color: str = None) -> QIcon:
         icon.addPixmap(pixmap)
     return icon
 
-def get_indicator_style(accent_color=COLORS['burnt_orange'], border_color="rgba(62, 39, 35, 0.35)", bg_color="rgba(255, 255, 255, 0.85)"):
+def get_indicator_style(accent_color=None, border_color="rgba(62, 39, 35, 0.35)", bg_color="rgba(255, 255, 255, 0.85)"):
     """Returns standard styling for QCheckBox and ItemView indicators across the app."""
-    hover_accent = "#e67e22" if accent_color == COLORS['burnt_orange'] else accent_color
+    if accent_color is None:
+        accent_color = COLORS['burnt_orange']
+    if is_dark_mode():
+        if border_color in ("rgba(62, 39, 35, 0.35)", "#cbd5e1"):
+            border_color = "#4b5563"
+        if bg_color in ("rgba(255, 255, 255, 0.85)", "#ffffff"):
+            bg_color = "#262b35"
+    hover_accent = ("#b86028" if is_dark_mode() else "#e67e22") if accent_color == COLORS['burnt_orange'] else accent_color
+    hover_bg = "#313744" if is_dark_mode() else "#ffffff"
     return f"""
     QCheckBox::indicator, QTreeWidget::indicator, QTreeView::indicator, QTableWidget::indicator {{
         width: {scale(18)}px;
@@ -477,7 +1148,7 @@ def get_indicator_style(accent_color=COLORS['burnt_orange'], border_color="rgba(
     }}
     QCheckBox::indicator:hover, QTreeWidget::indicator:hover, QTreeView::indicator:hover, QTableWidget::indicator:hover {{
         border: 1.5px solid {accent_color};
-        background-color: #ffffff;
+        background-color: {hover_bg};
     }}
     QCheckBox::indicator:checked, QTreeWidget::indicator:checked, QTreeView::indicator:checked, QTableWidget::indicator:checked {{
         background-color: {accent_color};
@@ -616,12 +1287,15 @@ def get_combobox_popup_style():
 
 
 def get_tooltip_style():
-    """Consistent, sharp tooltip styling across the entire application to prevent blacked-out OS dark mode glitches."""
+    """Consistent, sharp tooltip styling across the entire application matching the active theme."""
+    bg = "#262b35" if is_dark_mode() else "#ffffff"
+    fg = "#f1f5f9" if is_dark_mode() else COLORS['brown_text']
+    bd = "rgba(255, 255, 255, 0.16)" if is_dark_mode() else "rgba(0, 0, 0, 0.25)"
     return f"""
     QToolTip, QLabel#qtooltip_label {{
-        background-color: #ffffff;
-        color: {COLORS['brown_text']};
-        border: 1px solid rgba(0, 0, 0, 0.25);
+        background-color: {bg};
+        color: {fg};
+        border: 1px solid {bd};
         border-radius: {scale(6)}px;
         padding: {scale(5)}px {scale(8)}px;
         font-family: 'Segoe UI', 'Inter', 'Arial', sans-serif;
@@ -632,8 +1306,10 @@ def get_tooltip_style():
 
 # Stylesheet for the MainWindow (Training Hub)
 def get_main_window_style():
+    grad_end = "#111318" if is_dark_mode() else "#d1bfae"
+    hover_glass = "rgba(255, 255, 255, 0.12)" if is_dark_mode() else "rgba(255, 255, 255, 0.7)"
     return f"""
-    QMainWindow {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 #d1bfae); }}
+    QMainWindow {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 {grad_end}); }}
     QWidget {{ font-family: 'Segoe UI', 'Arial'; font-size: {scale(14)}px; color: {COLORS['brown_text']}; }}
     
     #CustomTitleBar {{ 
@@ -653,7 +1329,7 @@ def get_main_window_style():
         padding: {scale(5)}px {scale(20)}px;
     }}
     *[class="GlassPill"]:hover {{
-        background-color: rgba(255, 255, 255, 0.7);
+        background-color: {hover_glass};
     }}
     QScrollArea[class="GlassPill"] {{
         padding: {scale(5)}px {scale(8)}px;
@@ -798,8 +1474,9 @@ def get_main_window_style():
 
 # Stylesheet for the CreatorWindow
 def get_creator_window_style():
+    grad_end = "#111318" if is_dark_mode() else "#d1bfae"
     return f"""
-    QMainWindow {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 #d1bfae); }}
+    QMainWindow {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 {grad_end}); }}
     QWidget {{ font-family: 'Segoe UI'; font-size: {scale(14)}px; color: {COLORS['brown_text']}; }}
     
     /* Global ToolTip Styling */
@@ -1356,6 +2033,16 @@ def get_export_dialog_style():
 
 # Modern Scannable Style for Unified Settings Dialog (Concept 2 + Warm Fenix Accents)
 def get_bw_glass_style():
+    slider_groove_h = max(4, scale(6))
+    if slider_groove_h % 2 != 0:
+        slider_groove_h += 1
+    slider_handle_d = max(14, scale(18))
+    if slider_handle_d % 2 != 0:
+        slider_handle_d += 1
+    slider_border_w = max(2, scale(2))
+    slider_handle_inner = max(8, slider_handle_d - 2 * slider_border_w)
+    slider_handle_margin = (slider_handle_d - slider_groove_h) // 2
+    slider_handle_radius = slider_handle_d // 2
     return f"""
     /* Base theme token preserved for compatibility: #f5f5f7 */
     QDialog {{ 
@@ -1537,27 +2224,30 @@ def get_bw_glass_style():
         border: 1.5px solid #0f172a;
     }}
 
+    QSlider:horizontal {{
+        min-height: {slider_handle_d + scale(4)}px;
+    }}
     QSlider::groove:horizontal {{
         border: none;
-        height: {scale(6)}px;
+        height: {slider_groove_h}px;
         background: #e2e8f0;
-        border-radius: {scale(3)}px;
+        border-radius: {slider_groove_h // 2}px;
     }}
     QSlider::sub-page:horizontal {{
         background: #0f172a;
-        border-radius: {scale(3)}px;
+        border-radius: {slider_groove_h // 2}px;
     }}
     QSlider::add-page:horizontal {{
         background: #e2e8f0;
-        border-radius: {scale(3)}px;
+        border-radius: {slider_groove_h // 2}px;
     }}
     QSlider::handle:horizontal {{
         background: #ffffff;
-        border: 2px solid #0f172a;
-        width: {scale(16)}px;
-        height: {scale(16)}px;
-        margin: -{scale(5)}px 0;
-        border-radius: {scale(9)}px;
+        border: {slider_border_w}px solid #0f172a;
+        width: {slider_handle_inner}px;
+        height: {slider_handle_inner}px;
+        margin: -{slider_handle_margin}px 0;
+        border-radius: {slider_handle_radius}px;
     }}
     QSlider::handle:horizontal:hover {{
         background: #f8fafc;
@@ -1754,14 +2444,86 @@ def get_bw_glass_style():
     {get_indicator_style(accent_color=COLORS['burnt_orange'], border_color='#cbd5e1', bg_color='#ffffff')}
     
     {get_scrollbar_style()}
-    """
+    """ + (f"""
+    /* Experimental Dark Mode Overrides */
+    QDialog, QScrollArea, QStackedWidget, QWidget#scrollContent {{
+        background-color: #181a1f;
+        color: #e5e7eb;
+    }}
+    QLabel, QCheckBox, QRadioButton {{
+        color: #e5e7eb;
+    }}
+    QFrame#SettingsSidebar, QWidget#SettingsSidebar, QListWidget#SettingsNav {{
+        background-color: #1e222a;
+        border-color: #353b48;
+        color: #e5e7eb;
+    }}
+    QListWidget#SettingsNav::item {{
+        color: #cbd5e1;
+    }}
+    QListWidget#SettingsNav::item:selected {{
+        background-color: rgba(204, 111, 51, 0.24);
+        color: #f0bc88;
+    }}
+    QGroupBox {{
+        background-color: #22262e;
+        border: 1px solid #353b48;
+        color: #e5e7eb;
+    }}
+    QGroupBox::title {{
+        color: #f3f4f6;
+    }}
+    QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
+        background-color: #262b35;
+        color: #f1f5f9;
+        border: 1px solid #3d4454;
+    }}
+    QTableWidget, QTreeWidget, QListWidget {{
+        background-color: #1e222a;
+        alternate-background-color: #252a34;
+        color: #e5e7eb;
+        border-color: #353b48;
+    }}
+    QHeaderView::section {{
+        background-color: #22262e;
+        color: #cbd5e1;
+        border-color: #353b48;
+    }}
+    QPushButton {{
+        background-color: #262b35;
+        color: #e5e7eb;
+        border-color: #3d4454;
+    }}
+    QPushButton:hover {{
+        background-color: #313744;
+    }}
+    QPushButton[class="SmallBtn"] {{
+        background-color: #262b35;
+        color: #e5e7eb;
+        border-color: #3d4454;
+    }}
+    QPushButton[class="SmallBtn"]:hover {{
+        background-color: #313744;
+        border-color: #64748b;
+    }}
+    QTabBar::tab {{
+        background-color: #22262e;
+        color: #9ca3af;
+        border-color: #353b48;
+    }}
+    QTabBar::tab:selected {{
+        background-color: #262b35;
+        color: #f1f5f9;
+    }}
+    """ if is_dark_mode() else "")
 
 
 # Stylesheet for LoginDialog
 def get_login_dialog_style():
+    grad_end = "#111318" if is_dark_mode() else "#d1bfae"
     return f"""
     QDialog {{ 
-        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 #d1bfae); 
+        background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {COLORS['beige']}, stop:1 {grad_end}); 
     }}
     
     QLabel {{ 

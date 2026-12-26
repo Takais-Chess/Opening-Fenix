@@ -63,7 +63,7 @@ from opening_fenix.gui.widgets.board_widget import (
 from opening_fenix.gui.widgets.common import AutoAdjustButton, clear_table_safely, paint_corner_resize_grip
 from opening_fenix.gui.dialogs.export_dialog import ExportDialog
 from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front
+from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, bring_window_to_front, install_global_no_wheel_filter
 from opening_fenix.gui.scaling import scale
 
 
@@ -88,6 +88,7 @@ from opening_fenix.gui.dialogs.settings.subdialogs import (  # noqa: F401
     SettingsStackedWidget, _PAGE_ATTR_MAP, run_external_backup_import_flow,
 )
 from opening_fenix.gui.dialogs.settings.page_appearance import AppearancePageMixin
+from opening_fenix.gui.dialogs.settings.page_keybindings import KeybindingsPageMixin
 from opening_fenix.gui.dialogs.settings.page_general import GeneralPagesMixin
 from opening_fenix.gui.dialogs.settings.page_trainer import TrainerPagesMixin
 from opening_fenix.gui.dialogs.settings.page_online_games import OnlineGamesPageMixin
@@ -97,6 +98,7 @@ from opening_fenix.gui.dialogs.settings.page_maintenance import MaintenancePageM
 
 class UnifiedSettingsDialog(
     AppearancePageMixin,
+    KeybindingsPageMixin,
     GeneralPagesMixin,
     TrainerPagesMixin,
     OnlineGamesPageMixin,
@@ -110,10 +112,12 @@ class UnifiedSettingsDialog(
     """
     def __init__(self, parent=None, backend=None, initial_section: str = "trainer", initial_page: Optional[str] = None):
         super().__init__(parent)
+        install_global_no_wheel_filter()
         # Do not set WA_DeleteOnClose so dialog instance can be reused instantly
         set_consistent_icon(self)
         
         self.main_window = parent
+        self._parent_backend = backend
         self.backend = backend
         self._owned_backend = None
         self.initial_section = initial_section
@@ -200,6 +204,9 @@ class UnifiedSettingsDialog(
 
     def _is_page_built(self, page_widget: Optional[QWidget]) -> bool:
         return page_widget is not None and page_widget in getattr(self, "_built_pages", set())
+
+    def apply_theme_stylesheet(self):
+        self.setStyleSheet(self._get_unified_dialog_stylesheet())
 
     def _get_unified_dialog_stylesheet(self) -> str:
         return get_bw_glass_style() + f"""
@@ -390,6 +397,10 @@ class UnifiedSettingsDialog(
         display_profile = tr_ui("login.free_training", "Freies Training") if is_free_training_profile(self.profile_name) else self.profile_name
 
         # Determine currently open/active repertoire
+        if self.backend is not None and self.backend is not self._owned_backend:
+            self._parent_backend = self.backend
+        elif getattr(self, '_parent_backend', None) is not None:
+            self.backend = self._parent_backend
         curr_open = None
         if self.backend and getattr(self.backend, 'active_repo_name', None):
             curr_open = self.backend.active_repo_name
@@ -448,6 +459,8 @@ class UnifiedSettingsDialog(
         # Re-synchronize live tab configuration and appearance controls without firing change signals
         self.sync_creator_tab_checkboxes()
         self.sync_appearance_controls()
+        if self._is_page_built(getattr(self, 'page_keybindings', None)):
+            self._reload_keybindings_page()
         if self._is_page_built(getattr(self, 'page_trainer_online_games', None)):
             self.refresh_online_games_page()
 
@@ -989,8 +1002,8 @@ class UnifiedSettingsDialog(
         elif self.main_window and hasattr(self.main_window, 'config') and isinstance(self.main_window.config, dict):
             save_config_dict(self.main_window.config)
 
-    def get_setting(self, key, default=None):
-        """Helper to retrieve profile or config setting."""
+    def get_light_setting(self, key, default=None):
+        """Retrieves the underlying Light Mode profile or config setting directly."""
         if self.main_window and getattr(self.main_window, 'training_manager', None):
             val = self.main_window.training_manager.get_setting(key)
             if val is not None:
@@ -1005,9 +1018,38 @@ class UnifiedSettingsDialog(
                     return default
         return self.get_config().get(key, default)
 
+    def get_setting(self, key, default=None):
+        """Helper to retrieve profile or config setting, respecting separate Dark Mode design."""
+        from opening_fenix.gui.styles import (
+            DARK_MODE_DESIGN_KEYS,
+            get_effective_design_setting,
+        )
+        light_val = self.get_light_setting(key, default)
+        if key in DARK_MODE_DESIGN_KEYS:
+            return get_effective_design_setting(key, light_val, self.get_config())
+        return light_val
+
     def set_setting(self, key, value):
         """Helper to save setting both globally and in current/last active profile."""
+        from opening_fenix.gui.styles import (
+            DARK_MODE_DESIGN_KEYS,
+            is_separate_dark_design_active,
+        )
         cfg = self.get_config()
+        if key in DARK_MODE_DESIGN_KEYS and is_separate_dark_design_active(cfg):
+            dark_design = cfg.get("dark_mode_design")
+            if not isinstance(dark_design, dict):
+                dark_design = {}
+            dark_design[key] = value
+            cfg["dark_mode_design"] = dark_design
+            save_config_dict(cfg)
+            if self.main_window and hasattr(self.main_window, 'config') and isinstance(self.main_window.config, dict):
+                self.main_window.config["dark_mode_design"] = dict(dark_design)
+            if self.main_window and hasattr(self.main_window, 'save_config'):
+                try: self.main_window.save_config()
+                except Exception: pass
+            return
+
         cfg[key] = value
         save_config_dict(cfg)
         if self.main_window and hasattr(self.main_window, 'config') and isinstance(self.main_window.config, dict):
@@ -1034,8 +1076,8 @@ class UnifiedSettingsDialog(
 
     # ─── Concept 2 / Hybrid Scannable UI Helpers ────────────────────────────
 
-    def _make_page_header(self, title: str, subtitle: str = "", badge_text: str = "") -> QWidget:
-        """Creates a clean Concept 2 page header with bold title, muted subtitle, and optional right-aligned badge."""
+    def _make_page_header(self, title: str, subtitle: str = "", badge_text: str = "", help_topic_id: str = "") -> QWidget:
+        """Creates a clean Concept 2 page header with bold title, muted subtitle, and optional badge / help button."""
         hdr = QFrame()
         hdr.setObjectName("PageHeader")
         h_lay = QHBoxLayout(hdr)
@@ -1045,24 +1087,23 @@ class UnifiedSettingsDialog(
         v_txt = QVBoxLayout()
         v_txt.setContentsMargins(0, 0, 0, 0)
         v_txt.setSpacing(scale(3))
-
         lbl_t = QLabel(title)
         lbl_t.setObjectName("PageHeaderTitle")
         v_txt.addWidget(lbl_t)
-
         if subtitle:
             lbl_s = QLabel(subtitle)
             lbl_s.setObjectName("PageHeaderSub")
             lbl_s.setWordWrap(True)
             v_txt.addWidget(lbl_s)
-
         h_lay.addLayout(v_txt, 1)
 
         if badge_text:
             lbl_b = QLabel(badge_text)
             lbl_b.setObjectName("PageHeaderBadge")
             h_lay.addWidget(lbl_b, 0, Qt.AlignmentFlag.AlignTop)
-
+        if help_topic_id:
+            from opening_fenix.gui.dialogs.help_dialog import create_help_topic_button
+            h_lay.addWidget(create_help_topic_button(help_topic_id, parent=self, size=26), 0, Qt.AlignmentFlag.AlignTop)
         return hdr
 
     def _make_hairline_row(self, title: str, subtitle: str, control: QWidget, is_last: bool = False, control_stretch: int = 0) -> QFrame:
@@ -1303,6 +1344,11 @@ class UnifiedSettingsDialog(
                 "theme brett board farbe color highlight piece figur legal moves arrow pfeil lösungspfeil "
                 "solution arrow drawing zeichnungen shortcut tastenkürzel"
             ),
+            getattr(self, "page_keybindings", None): (
+                "keybindings keyboard shortcut tastenkürzel tastatur hotkeys steuerung controls "
+                "drawing zeichnungen modifier strg ctrl alt shift lichess chessbase flip drehen "
+                "engine space leertaste reset zurücksetzen"
+            ),
             getattr(self, "page_engine", None): (
                 "stockfish engine uci hash ram threads kerne cores lichess api token "
                 "fairplay lockout sperre spielerkennung"
@@ -1536,14 +1582,25 @@ class UnifiedSettingsDialog(
             return None
 
         from opening_fenix.creator.creator_window import CreatorBackend
-        if not self.backend:
-            if not self._owned_backend:
-                self._owned_backend = CreatorBackend()
-            self.backend = self._owned_backend
-            
-        if getattr(self.backend, 'active_repo_name', None) != repo_name:
+        parent_backend = getattr(self, '_parent_backend', None)
+        if parent_backend is None and self.backend is not None and self.backend is not self._owned_backend:
+            parent_backend = self.backend
+            self._parent_backend = parent_backend
+
+        # Reuse parent's live backend only when viewing the same repertoire it has open.
+        # Never call load_repertoire() on the parent's shared backend for another course,
+        # because this dialog is non-modal and CreatorWindow still relies on it.
+        if parent_backend is not None and getattr(parent_backend, 'active_repo_name', None) == repo_name:
+            self.backend = parent_backend
+            return self.backend
+
+        if not self._owned_backend:
+            self._owned_backend = CreatorBackend()
+        self.backend = self._owned_backend
+
+        if getattr(self._owned_backend, 'active_repo_name', None) != repo_name:
             try:
-                self.backend.load_repertoire(repo_name)
+                self._owned_backend.load_repertoire(repo_name)
             except Exception as e:
                 from opening_fenix.core.logger import logger
                 logger.error(f"Error loading repertoire {repo_name} into backend: {e}")
@@ -1627,6 +1684,7 @@ class UnifiedSettingsDialog(
         # Instantiate lightweight page shells; contents are built lazily on first visit or attribute access
         self.page_general = QWidget()
         self.page_appearance = QWidget()
+        self.page_keybindings = QWidget()
         self.page_engine = QWidget()
         self.page_storage = QWidget()
         self.page_updates = QWidget()
@@ -1647,6 +1705,7 @@ class UnifiedSettingsDialog(
         self._page_builders = {
             self.page_general: "init_page_general_app",
             self.page_appearance: "init_page_appearance",
+            self.page_keybindings: "init_page_keybindings",
             self.page_engine: "init_page_engine_apis",
             self.page_storage: "init_page_storage",
             self.page_updates: "init_page_updates",
@@ -1692,6 +1751,7 @@ class UnifiedSettingsDialog(
         self.sec_global = self.add_section_header(tr_ui("settings.sec_global", "🌐 GLOBALE EINSTELLUNGEN"))
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_general_audio", "⚙️ Allgemein & Audio"), self.page_general)
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_appearance", "🎨 Brett & Darstellung"), self.page_appearance)
+        self.item_keybindings = self.add_nav_item(self.sec_global, tr_ui("settings.nav_keybindings", "⌨️ Tastenkürzel & Steuerung"), self.page_keybindings)
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_engine_apis", "🤖 Schach-Engine, Lichess APIs & Fairplay"), self.page_engine)
         self.item_storage = self.add_nav_item(self.sec_global, tr_ui("settings.nav_storage", "💾 Speicherort & Daten"), self.page_storage)
         self.add_nav_item(self.sec_global, tr_ui("settings.nav_updates", "🔄 Software-Updates"), self.page_updates)
@@ -1829,6 +1889,16 @@ class UnifiedSettingsDialog(
             if hasattr(self, "refresh_online_games_page"):
                 self.refresh_online_games_page()
 
+    def navigate_to_creator_workspace(self):
+        """Navigates directly to Creator -> Workspace & Editor (tab visibility & spellcheck)."""
+        if hasattr(self, "sec_creator"):
+            self.sec_creator.setExpanded(True)
+        if hasattr(self, "item_creator_workspace") and self.item_creator_workspace is not None:
+            self.sidebar_tree.setCurrentItem(self.item_creator_workspace)
+            self.on_tree_item_clicked(self.item_creator_workspace, 0)
+            if hasattr(self, "sync_creator_tab_checkboxes"):
+                self.sync_creator_tab_checkboxes()
+
     def navigate_initial_section(self, section: str, initial_page: Optional[str] = None):
         self.sec_global.setExpanded(True)
         self.sec_help.setExpanded(False)
@@ -1883,11 +1953,22 @@ class UnifiedSettingsDialog(
             try: self.loading_timer.stop()
             except Exception: pass
 
+    def _release_owned_backend(self):
+        if self._owned_backend:
+            try:
+                self._owned_backend.close()
+            except Exception:
+                pass
+            self._owned_backend = None
+        if getattr(self, "_parent_backend", None) is not None:
+            self.backend = self._parent_backend
+
     def reject(self):
         self._flush_pending_description()
         if hasattr(self, "_handoff_og_sync_on_close"):
             self._handoff_og_sync_on_close()
         self.stop_all_workers()
+        self._release_owned_backend()
         super().reject()
 
     def accept(self):
@@ -1895,6 +1976,7 @@ class UnifiedSettingsDialog(
         if hasattr(self, "_handoff_og_sync_on_close"):
             self._handoff_og_sync_on_close()
         self.stop_all_workers()
+        self._release_owned_backend()
         super().accept()
 
     def closeEvent(self, event):
@@ -1902,7 +1984,5 @@ class UnifiedSettingsDialog(
         if hasattr(self, "_handoff_og_sync_on_close"):
             self._handoff_og_sync_on_close()
         self.stop_all_workers()
-        if self._owned_backend:
-            try: self._owned_backend.close()
-            except Exception: pass
+        self._release_owned_backend()
         super().closeEvent(event)

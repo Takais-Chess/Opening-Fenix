@@ -20,7 +20,7 @@ from opening_fenix.core.threads import HoleFinderThread, FenIndexBuilderThread, 
 
 
 # Import centralized styles
-from opening_fenix.gui.styles import COLORS, get_tooltip_style, get_settings_gear_icon, get_audit_icon
+from opening_fenix.gui.styles import COLORS, get_tooltip_style, get_settings_gear_icon, get_audit_icon, is_dark_mode
 from opening_fenix.gui.scaling import scale
 from opening_fenix.core.translation import tr_ui
 
@@ -114,14 +114,14 @@ class TranspositionsTabMixin:
         self.lbl_global_transpos_status = self.lbl_transpos_status
 
         # Right: Compact ? Help button + Engine Depth Popover Gear
-        self.btn_transpos_info = QPushButton("?")
+        from opening_fenix.gui.widgets.title_bar import _create_subtle_help_icon
+        self.btn_transpos_info = QPushButton()
         self.btn_transpos_info.setFixedSize(scale(28), scale(28))
         self.btn_transpos_info.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_transpos_info.setIcon(_create_subtle_help_icon(COLORS["brown_text"], 16))
+        self.btn_transpos_info.setIconSize(QSize(scale(16), scale(16)))
         self.btn_transpos_info.setToolTip(tr_ui("creator.transpositions_info_btn_tooltip", "Hilfe zu Überleitungen & Funktionen anzeigen"))
-        self.btn_transpos_info.setStyleSheet(
-            self._hole_ghost_btn_style(radius=14)
-            + f"\nQPushButton {{ padding: 0px; font-size: {scale(13)}px; font-weight: 700; color: {COLORS['light_text']}; }}"
-        )
+        self.btn_transpos_info.setStyleSheet(self._hole_ghost_btn_style(radius=14) + "\nQPushButton { padding: 0px; }")
         self.btn_transpos_info.clicked.connect(self.show_transpositions_info_dialog)
         h_toolbar.addWidget(self.btn_transpos_info)
 
@@ -567,12 +567,13 @@ class TranspositionsTabMixin:
         if lbl.strip() == "—":
             item.setForeground(QColor(COLORS['light_text']))
             return
+        dark = is_dark_mode()
         if q == "ausgezeichnet" or "🟢" in lbl:
-            item.setForeground(QColor("#166534"))
+            item.setForeground(QColor("#4ade80" if dark else "#166534"))
         elif q in ("solide", "möglich") or "🟡" in lbl:
-            item.setForeground(QColor("#92400e"))
+            item.setForeground(QColor("#fcd34d" if dark else "#92400e"))
         elif q == "fehler" or "🔴" in lbl:
-            item.setForeground(QColor("#b91c1c"))
+            item.setForeground(QColor("#fca5a5" if dark else "#b91c1c"))
         else:
             item.setForeground(QColor(COLORS['light_text']))
         if q != "loading":
@@ -629,42 +630,9 @@ class TranspositionsTabMixin:
             self.save_config()
 
     def show_transpositions_info_dialog(self):
-        """Displays a clean informational dialog explaining transpositions and search features."""
-        from PyQt6.QtWidgets import QDialog, QDialogButtonBox
-        dlg = QDialog(self)
-        dlg.setWindowTitle(tr_ui("creator.transpositions_info_title", "Überleitungen (Transpositionen)"))
-        dlg.setMinimumWidth(scale(460))
-        dlg.setStyleSheet(f"background-color: {COLORS['beige']}; color: {COLORS['brown_text']};")
-        layout = QVBoxLayout(dlg)
-        layout.setContentsMargins(scale(24), scale(20), scale(24), scale(16))
-        layout.setSpacing(scale(16))
-
-        lbl = QLabel()
-        lbl.setWordWrap(True)
-        lbl.setTextFormat(Qt.TextFormat.RichText)
-        lbl.setText(tr_ui(
-            "creator.transpositions_info_content",
-            "<h3>♟️ Überleitungen (Transpositionen)</h3>"
-            "<p>Eine Überleitung entsteht, wenn eine Zugfolge über Umwege in eine bereits vorbereitete Repertoire-Stellung führt.</p>"
-            "<p>• <b>1-Zug Überleitung:</b><br>Ein Zug führt direkt in eine bekannte Repertoire-Stellung.</p>"
-            "<p>• <b>2-Zug Überleitung:</b><br>Der Gegner weicht ab, aber deine vorbereitete Erwiderung leitet die Partie solide zurück ins Repertoire.</p>"
-            "<p>• <b>Tiefe Suche:</b><br>Sucht ab der aktuellen Brettstellung nach 3- und mehrzügigen Wegen zurück ins Repertoire.</p>"
-            "<p>• <b>Repertoire scannen:</b><br>Durchsucht dein gesamtes Repertoire nach allen 1- und 2-Zug Überleitungen und listet sie nach Häufigkeit auf.</p>"
-        ))
-        lbl.setStyleSheet(f"color: {COLORS['brown_text']}; font-size: {scale(13)}px; line-height: 1.4;")
-        layout.addWidget(lbl)
-
-        bbox = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok)
-        ok_btn = bbox.button(QDialogButtonBox.StandardButton.Ok)
-        if ok_btn:
-            ok_btn.setProperty("class", "GlassPill")
-            self.repolish(ok_btn)
-            ok_btn.setMinimumHeight(scale(32))
-            ok_btn.setMinimumWidth(scale(80))
-        bbox.accepted.connect(dlg.accept)
-        layout.addWidget(bbox)
-
-        dlg.exec()
+        """Opens the Handbook directly at the Transpositions section."""
+        from opening_fenix.gui.dialogs.help_dialog import open_help_handbook
+        open_help_handbook(self, topic_id="transpositions")
 
     def update_transpositions_tab(self, outgoing=None):
         fen = self.board_widget.board.fen()
@@ -1146,7 +1114,7 @@ class TranspositionsTabMixin:
                 f.setBold(True)
                 f.setPixelSize(scale(13))
                 sep_item.setFont(f)
-                sep_item.setBackground(QColor(238, 234, 228))
+                sep_item.setBackground(QColor(COLORS['dark_beige']) if is_dark_mode() else QColor(238, 234, 228))
                 sep_item.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.table_transpositions.setItem(sep_r, 0, sep_item)
                 self.table_transpositions.setSpan(sep_r, 0, 1, 5)
@@ -1265,7 +1233,7 @@ class TranspositionsTabMixin:
                 f.setBold(True)
                 f.setPixelSize(scale(13))
                 sep_item.setFont(f)
-                sep_item.setBackground(QColor(238, 234, 228))
+                sep_item.setBackground(QColor(COLORS['dark_beige']) if is_dark_mode() else QColor(238, 234, 228))
                 sep_item.setFlags(Qt.ItemFlag.NoItemFlags)
                 self.table_transpositions.setItem(sep_r, 0, sep_item)
                 self.table_transpositions.setSpan(sep_r, 0, 1, 5)
@@ -2129,7 +2097,7 @@ class TranspositionsTabMixin:
         # 4. Clean up UI and global results
         if hasattr(self, "_global_transpos_results") and self._global_transpos_results:
             def was_added(h):
-                h_fen = " ".join(h.get("fen", "").strip().split()[:4])
+                h_fen = " ".join((h.get("search_fen") or h.get("fen") or "").strip().split()[:4])
                 h_uci = (h.get("path_ucis", [None])[0] if h.get("path_ucis") else None) or h.get("move_uci")
                 h_san = h.get("move_san")
                 return (h_fen, h_uci) in added_pairs or (h_fen, h_san) in added_pairs
@@ -2140,13 +2108,12 @@ class TranspositionsTabMixin:
         # Clear suggestion cache
         self.clear_transposition_caches()
 
-        # Re-render table and update tree/board
+        # Re-render table (rebuilding global rows so newly added moves disappear immediately)
         curr_fen = self.board_widget.board.fen() if hasattr(self, "board_widget") and self.board_widget else None
         if curr_fen:
-            outgoing = self.backend.find_outgoing_transpositions(curr_fen)
-            self._populate_outgoing_table(outgoing)
-        else:
-            self._render_transpositions_table(rebuild_global=True)
+            self._current_outgoing_items = self.backend.find_outgoing_transpositions(curr_fen) or []
+            self._current_bfs_items = []
+        self._render_transpositions_table(rebuild_global=True)
 
         self.play_sound("move")
         self.update_ui_from_fen()

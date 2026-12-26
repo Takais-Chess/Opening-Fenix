@@ -78,14 +78,14 @@ class EditorPanelMixin:
         widget = self.tabs.widget(index)
         
         if getattr(self, 'tab_add_dummy', None) and widget == self.tab_add_dummy:
-            # We clicked the + tab! Revert silently to the previous index
+            # We clicked the + tab! Revert silently to the previous index and open quick menu
             self.tabs.blockSignals(True)
             if hasattr(self, '_last_tab_index') and self._last_tab_index < self.tabs.count() - 1:
                 self.tabs.setCurrentIndex(self._last_tab_index)
             else:
                 self.tabs.setCurrentIndex(0)
             self.tabs.blockSignals(False)
-            self.open_tab_settings()
+            QTimer.singleShot(0, self.show_add_tab_menu)
             return
             
         self._last_tab_index = index
@@ -159,22 +159,89 @@ class EditorPanelMixin:
         if hasattr(self.repo_settings_dialog, 'select_course') and active_repo:
             self.repo_settings_dialog.select_course(active_repo)
 
-        self.repo_settings_dialog.sidebar.setCurrentRow(1) # Design & Audio page containing tab settings
+        if hasattr(self.repo_settings_dialog, "navigate_to_creator_workspace"):
+            self.repo_settings_dialog.navigate_to_creator_workspace()
+        else:
+            self.repo_settings_dialog.sidebar.setCurrentRow(1) # Design & Audio page containing tab settings
         bring_window_to_front(self.repo_settings_dialog)
 
+    def _toggle_creator_tab(self, key: str, visible: bool):
+        active_tabs = list(self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"]))
+        if visible:
+            if key not in active_tabs:
+                active_tabs.append(key)
+        else:
+            if key in active_tabs and len(active_tabs) > 1:
+                active_tabs.remove(key)
+            else:
+                return
+        self.set_setting("creator_active_tabs", active_tabs)
+        self.apply_tab_visibility()
+        if visible and key in self._all_tabs:
+            widget, _ = self._all_tabs[key]
+            idx = self.tabs.indexOf(widget)
+            if idx >= 0:
+                self.tabs.setCurrentIndex(idx)
+        if hasattr(self, 'repo_settings_dialog') and self.repo_settings_dialog and hasattr(self.repo_settings_dialog, 'sync_creator_tab_checkboxes'):
+            self.repo_settings_dialog.sync_creator_tab_checkboxes()
 
+    def _build_add_tab_menu(self) -> QMenu:
+        menu = QMenu(self)
+        menu.setStyleSheet(self.styleSheet())
+        active_tabs = list(self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"]))
+        order = ["DETAILS", "ANALYSIS", "TRANSPOSITIONS", "HOLES", "KONTROLLE"]
+        for key in order:
+            if key not in self._all_tabs:
+                continue
+            _, title = self._all_tabs[key]
+            act = menu.addAction(title.replace("&", "&&"))
+            act.setCheckable(True)
+            is_checked = key in active_tabs
+            act.setChecked(is_checked)
+            act.setData(key)
+            if len(active_tabs) <= 1 and is_checked:
+                act.setEnabled(False)
+            act.triggered.connect(lambda checked, k=key: self._toggle_creator_tab(k, checked))
+
+        menu.addSeparator()
+        act_settings = menu.addAction(
+            tr_ui("creator.menu_tab_settings", "⚙️ Arbeitsbereich-Einstellungen öffnen…")
+        )
+        act_settings.setData("__OPEN_TAB_SETTINGS__")
+        act_settings.triggered.connect(self.open_tab_settings)
+        return menu
+
+    def show_add_tab_menu(self, anchor_pos=None):
+        if not self._is_ui_valid():
+            return
+        menu = self._build_add_tab_menu()
+        if anchor_pos is None:
+            add_idx = self.tabs.indexOf(self.tab_add_dummy) if hasattr(self, "tab_add_dummy") else -1
+            if add_idx >= 0:
+                rect = self.tabs.tabBar().tabRect(add_idx)
+                anchor_pos = self.tabs.tabBar().mapToGlobal(rect.bottomLeft())
+            else:
+                anchor_pos = self.tabs.mapToGlobal(QPoint(0, 0))
+        menu.exec(anchor_pos)
 
     def show_tab_context_menu(self, pos):
         index = self.tabs.tabBar().tabAt(pos)
-        if index >= 0 and self.tabs.widget(index) != getattr(self, 'tab_add_dummy', None):
-            menu = QMenu(self)
-            menu.setStyleSheet(self.styleSheet())
-            hide_action = menu.addAction(
-                tr_ui("creator.menu_hide_tab", "Tab '{tab}' ausblenden", tab=self.tabs.tabText(index))
-            )
-            action = menu.exec(self.tabs.tabBar().mapToGlobal(pos))
-            if action == hide_action:
-                self.hide_tab_by_index(index)
+        if index < 0:
+            return
+        if self.tabs.widget(index) == getattr(self, 'tab_add_dummy', None):
+            self.show_add_tab_menu(anchor_pos=self.tabs.tabBar().mapToGlobal(pos))
+            return
+        active_tabs = self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
+        menu = QMenu(self)
+        menu.setStyleSheet(self.styleSheet())
+        hide_action = menu.addAction(
+            tr_ui("creator.menu_hide_tab", "Tab '{tab}' ausblenden", tab=self.tabs.tabText(index))
+        )
+        if len(active_tabs) <= 1:
+            hide_action.setEnabled(False)
+        action = menu.exec(self.tabs.tabBar().mapToGlobal(pos))
+        if action == hide_action:
+            self.hide_tab_by_index(index)
 
     def hide_tab_by_index(self, index):
         tab_title = self.tabs.tabText(index)
@@ -185,8 +252,8 @@ class EditorPanelMixin:
                 break
         
         if target_key:
-            active_tabs = self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
-            if target_key in active_tabs:
+            active_tabs = list(self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"]))
+            if target_key in active_tabs and len(active_tabs) > 1:
                 active_tabs.remove(target_key)
                 self.set_setting("creator_active_tabs", active_tabs)
                 self.apply_tab_visibility()
@@ -219,14 +286,24 @@ class EditorPanelMixin:
         # Add the + dummy tab at the end
         if not hasattr(self, 'tab_add_dummy'):
             self.tab_add_dummy = QWidget()
-        self.tabs.addTab(self.tab_add_dummy, " + ")
+        add_idx = self.tabs.addTab(self.tab_add_dummy, " + ")
+        self.tabs.setTabToolTip(
+            add_idx,
+            tr_ui("creator.tab_add_tooltip", "Tabs ein- oder ausblenden"),
+        )
                 
-        # Restore index if possible
+        # Restore index if possible (never leave the dummy + tab selected)
         if current_text:
             for i in range(self.tabs.count()):
-                if self.tabs.tabText(i) == current_text:
+                if self.tabs.tabText(i) == current_text and self.tabs.widget(i) != self.tab_add_dummy:
                     self.tabs.setCurrentIndex(i)
                     break
+
+        cur_idx = self.tabs.currentIndex()
+        if cur_idx >= 0 and self.tabs.widget(cur_idx) != self.tab_add_dummy:
+            self._last_tab_index = cur_idx
+        else:
+            self._last_tab_index = 0
 
         self.tabs.blockSignals(False)
 

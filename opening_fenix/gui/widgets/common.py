@@ -525,7 +525,83 @@ class FadingScrollArea(QScrollArea):
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+from opening_fenix.core.keybindings import normalize_key_sequence_str
+
+_BARE_MODIFIER_KEYS = frozenset((
+    Qt.Key.Key_Control,
+    Qt.Key.Key_Shift,
+    Qt.Key.Key_Alt,
+    Qt.Key.Key_Meta,
+    Qt.Key.Key_AltGr,
+))
+
+_SPECIAL_KEY_NAMES = {
+    Qt.Key.Key_Left: "Left",
+    Qt.Key.Key_Right: "Right",
+    Qt.Key.Key_Up: "Up",
+    Qt.Key.Key_Down: "Down",
+    Qt.Key.Key_Space: "Space",
+    Qt.Key.Key_Escape: "Esc",
+    Qt.Key.Key_Return: "Enter",
+    Qt.Key.Key_Enter: "Enter",
+    Qt.Key.Key_Backspace: "Backspace",
+    Qt.Key.Key_Delete: "Delete",
+    Qt.Key.Key_Tab: "Tab",
+    Qt.Key.Key_Home: "Home",
+    Qt.Key.Key_End: "End",
+    Qt.Key.Key_PageUp: "PageUp",
+    Qt.Key.Key_PageDown: "PageDown",
+    Qt.Key.Key_Comma: ",",
+    Qt.Key.Key_Period: ".",
+    Qt.Key.Key_Plus: "+",
+    Qt.Key.Key_Minus: "-",
+    Qt.Key.Key_Slash: "/",
+    Qt.Key.Key_Semicolon: ";",
+    Qt.Key.Key_F1: "F1",
+    Qt.Key.Key_F2: "F2",
+    Qt.Key.Key_F3: "F3",
+    Qt.Key.Key_F4: "F4",
+    Qt.Key.Key_F5: "F5",
+    Qt.Key.Key_F6: "F6",
+    Qt.Key.Key_F7: "F7",
+    Qt.Key.Key_F8: "F8",
+    Qt.Key.Key_F9: "F9",
+    Qt.Key.Key_F10: "F10",
+    Qt.Key.Key_F11: "F11",
+    Qt.Key.Key_F12: "F12",
+}
+
+
+def key_event_to_sequence_str(event) -> str:
+    """Converts a Qt KeyEvent into a normalized portable shortcut string (e.g. 'Ctrl+Z', 'Space').
+
+    Returns '' for bare modifier keys or unrecognized keys.
+    """
+    if event is None:
+        return ""
+    key = event.key()
+    if key in _BARE_MODIFIER_KEYS or key == Qt.Key.Key_unknown or key == 0:
+        return ""
+
+    key_name = _SPECIAL_KEY_NAMES.get(key)
+    if key_name is None:
+        key_name = QKeySequence(key).toString(QKeySequence.SequenceFormat.PortableText)
+    if not key_name:
+        return ""
+
+    mods = event.modifiers() if hasattr(event, "modifiers") else Qt.KeyboardModifier.NoModifier
+    parts = []
+    if mods & Qt.KeyboardModifier.ControlModifier:
+        parts.append("Ctrl")
+    if mods & Qt.KeyboardModifier.AltModifier:
+        parts.append("Alt")
+    if mods & Qt.KeyboardModifier.ShiftModifier:
+        parts.append("Shift")
+    parts.append(key_name)
+    return normalize_key_sequence_str("+".join(parts))
 
 
 def _is_qt_alive(obj) -> bool:
@@ -555,11 +631,18 @@ class WindowArrowKeyFilter(QObject):
 
     ARROW_KEYS = frozenset((Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Up, Qt.Key.Key_Down))
 
-    def __init__(self, target_window: QWidget, on_arrow_key, watch_window: bool = True):
+    def __init__(
+        self,
+        target_window: QWidget,
+        on_arrow_key,
+        watch_window: bool = True,
+        intercept_all_keys: bool = False,
+    ):
         super().__init__(target_window)
         self._window = target_window
         self._on_arrow_key = on_arrow_key
         self._watch_window = watch_window
+        self._intercept_all_keys = bool(intercept_all_keys)
         self._watched_widget = None
         self._active = False
         self._dispatching = False
@@ -614,7 +697,9 @@ class WindowArrowKeyFilter(QObject):
     def handle_key_event(self, obj, event) -> bool:
         if not self._active or self._dispatching or not _is_qt_alive(self._window):
             return False
-        if event.type() != QEvent.Type.KeyPress or event.key() not in self.ARROW_KEYS:
+        if event.type() != QEvent.Type.KeyPress:
+            return False
+        if not self._intercept_all_keys and event.key() not in self.ARROW_KEYS:
             return False
 
         app = QApplication.instance()
