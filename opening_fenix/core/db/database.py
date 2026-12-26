@@ -102,12 +102,15 @@ class DatabaseManager:
         self.read_only = bool(read_only)
         with _db_init_lock:
             DatabaseManager._instances.add(self)
-            is_ro_existing = (
-                self.read_only
-                and db_filename != ":memory:"
-                and os.path.exists(db_filename)
-                and os.path.getsize(db_filename) > 0
-            )
+            try:
+                is_ro_existing = (
+                    self.read_only
+                    and db_filename != ":memory:"
+                    and os.path.exists(db_filename)
+                    and os.path.getsize(db_filename) > 0
+                )
+            except OSError:
+                is_ro_existing = False
             if db_filename == ":memory:":
                 self.engine = create_engine('sqlite://', echo=False, connect_args={'check_same_thread': False}, poolclass=StaticPool)
             elif is_ro_existing:

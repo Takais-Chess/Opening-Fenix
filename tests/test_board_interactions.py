@@ -166,3 +166,45 @@ class TestEvent:
     def pos(self): return self._pos
     def button(self): return self._button
     def buttons(self): return self._button
+
+
+def test_drag_perf_mode_and_dirty_rect_pacing(board_widget):
+    """Verify dragging enables GC suspension / winmm / paced timer and releases cleanly."""
+    import gc
+    from unittest.mock import patch
+
+    gc.enable()
+    side, sq_size, x_off, y_off = board_widget.get_metrics()
+    # e2 square center (file 4, rank 1 -> row 6)
+    e2_pos = QPointF(x_off + 4.5 * sq_size, y_off + 6.5 * sq_size)
+    mid_pos = QPointF(x_off + 4.5 * sq_size, y_off + 5.5 * sq_size)
+    e4_pos = QPointF(x_off + 4.5 * sq_size, y_off + 4.5 * sq_size)
+
+    board_widget.mousePressEvent(TestEvent(e2_pos, Qt.MouseButton.LeftButton))
+    assert board_widget.dragging_piece is not None
+    assert board_widget._gc_disabled_for_drag is True
+    assert gc.isenabled() is False
+    assert board_widget._winmm_timer_active_for_drag is True
+    assert board_widget._drag_repaint_timer.isActive() is True
+
+    # Force timer interval elapsed so mouseMoveEvent flushes immediately via dirty-rect repaint
+    board_widget._drag_last_flush_t = 0.0
+    repaint_calls = []
+    orig_repaint = board_widget.repaint
+
+    def spy_repaint(*args):
+        repaint_calls.append(args)
+        return orig_repaint(*args)
+
+    with patch.object(board_widget, "repaint", side_effect=spy_repaint):
+        board_widget.mouseMoveEvent(TestEvent(mid_pos, Qt.MouseButton.LeftButton))
+
+    assert len(repaint_calls) == 1
+    assert len(repaint_calls[0]) == 1
+
+    board_widget.mouseReleaseEvent(TestEvent(e4_pos, Qt.MouseButton.LeftButton))
+    assert board_widget.dragging_piece is None
+    assert board_widget._gc_disabled_for_drag is False
+    assert board_widget._winmm_timer_active_for_drag is False
+    assert board_widget._drag_repaint_timer.isActive() is False
+    assert gc.isenabled() is True

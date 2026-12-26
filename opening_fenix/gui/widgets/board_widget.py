@@ -18,7 +18,7 @@ def _set_winmm_timer_period(enable: bool) -> None:
         pass
 
 from PyQt6.QtWidgets import QWidget, QSizePolicy
-from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent
+from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainterPath, QRegion, QCursor, QMouseEvent, QGuiApplication
 from PyQt6.QtCore import Qt, QEvent, QRect, QRectF, pyqtSignal, QPoint, QTimer, QPointF, QVariantAnimation, QEasingCurve
 from opening_fenix.core.logger import logger
 from opening_fenix.gui.scaling import scale
@@ -834,6 +834,7 @@ class ChessBoardWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         self.corner_resize_enabled = False
         self._is_corner_resizing = False
@@ -916,11 +917,21 @@ class ChessBoardWidget(QWidget):
         self._duration_lut = {}
         self._gc_disabled_for_anim = False
         self._winmm_timer_active = False
+        self._gc_disabled_for_drag = False
+        self._winmm_timer_active_for_drag = False
+        self._drag_frame_pending = False
+        self._drag_dirty = False
+        self._drag_last_flush_t = 0.0
+        self._last_painted_drag_rect = None
+        self._drag_repaint_timer = QTimer(self)
+        self._drag_repaint_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._drag_repaint_timer.timeout.connect(self._flush_drag_update)
         self._snapshot_skip_sq = None
         self._coord_color = QColor("#4b4b4b")
         self._coord_font_cache = None
         self._board_snapshot = None
         self._snapshot_buffer = None
+        self._snapshot_meta = None
         self._snapshot_flipped = None
         self._snapshot_size = None
         self._squares_pixmap = None
@@ -928,6 +939,7 @@ class ChessBoardWidget(QWidget):
         self._last_anim_dirty_rect = None
         self._pending_prev_anim_dirty_rect = None
         self._last_drag_dirty_rect = None
+        self._anim_frame_pending = False
         self._needs_full_board_paint = True
         self._is_resizing = False
         self._resize_settle_timer = QTimer(self)
@@ -936,10 +948,12 @@ class ChessBoardWidget(QWidget):
         self._resize_settle_timer.timeout.connect(self._on_resize_settled)
         self.update_animation_metrics()
 
-    def _invalidate_snapshot(self):
+    def _invalidate_snapshot(self, preserve_buffer=False):
         """Invalidates the cached static board snapshot."""
         self._board_snapshot = None
         self._snapshot_skip_sq = None
+        if not preserve_buffer:
+            self._snapshot_meta = None
         if not self.is_animating:
             self._last_anim_dirty_rect = None
 
@@ -1173,7 +1187,7 @@ class ChessBoardWidget(QWidget):
         self.drawing_current_sq = None
         self.drawing_color = None
         self.drawing_highlight_color = None
-        self._invalidate_snapshot()
+        self._invalidate_snapshot(preserve_buffer=not had_drawings)
         if had_drawings:
             self._needs_full_board_paint = True
         if had_drawings and emit_signal:
@@ -1377,8 +1391,14 @@ class ChessBoardWidget(QWidget):
                     self.dragging_piece = piece
                     self.drag_start_square = square
                     self.mouse_pos = event.position()
-                    self._invalidate_snapshot()
+                    self._begin_drag_perf_mode()
+                    self._invalidate_snapshot(preserve_buffer=True)
                     self._last_drag_dirty_rect = self._get_drag_dirty_rect()
+                    self._last_painted_drag_rect = None
+                    self._drag_dirty = False
+                    self._drag_frame_pending = False
+                    self._drag_last_flush_t = time.perf_counter()
+                    self._drag_repaint_timer.start(self.timer_interval)
                     self.update()
                     return
 
@@ -1438,10 +1458,12 @@ class ChessBoardWidget(QWidget):
 
         if self.dragging_piece:
             self.mouse_pos = event.position()
-            cur_rect = self._get_drag_dirty_rect()
-            upd_rect = cur_rect.united(self._last_drag_dirty_rect) if self._last_drag_dirty_rect else cur_rect
-            self._last_drag_dirty_rect = cur_rect
-            self.update(upd_rect)
+            self._drag_dirty = True
+            if (
+                not self._drag_frame_pending
+                and (time.perf_counter() - self._drag_last_flush_t) >= (self.timer_interval / 1000.0)
+            ):
+                self._flush_drag_update()
             return
 
         if getattr(self, 'corner_resize_enabled', False):
@@ -1526,6 +1548,7 @@ class ChessBoardWidget(QWidget):
             self.dragging_piece = None
             self.drag_start_square = None
             self._last_drag_dirty_rect = None
+            self._end_drag_perf_mode()
 
             if end_square is not None and drag_start is not None:
                 if end_square == drag_start:
@@ -1538,7 +1561,7 @@ class ChessBoardWidget(QWidget):
                 self.selected_square = None
 
             if not self.is_animating:
-                self._invalidate_snapshot()
+                self._invalidate_snapshot(preserve_buffer=True)
             self.update()
 
     def _get_active_selection_square(self, include_drag: bool = True):
@@ -2078,20 +2101,52 @@ class ChessBoardWidget(QWidget):
             row = r if self.flipped else 7 - r
             self.draw_piece(painter, piece, col, row, square_size)
 
+    def _resolve_opaque_bg_color(self) -> QColor:
+        """Returns the exact opaque background color behind the board widget for WA_OpaquePaintEvent."""
+        parent = self.parentWidget()
+        if parent is not None and parent.objectName() == "BoardPanel":
+            try:
+                from opening_fenix.gui.styles import COLORS
+                base = QColor(COLORS.get("beige", "#fdf6e3"))
+                glass = COLORS.get("glass_bg", "")
+                if glass.startswith("rgba(") and glass.endswith(")"):
+                    parts = [p.strip() for p in glass[5:-1].split(",")]
+                    if len(parts) == 4:
+                        r, g, b, a = int(parts[0]), int(parts[1]), int(parts[2]), float(parts[3])
+                        inv = 1.0 - a
+                        return QColor(
+                            int(round(r * a + base.red() * inv)),
+                            int(round(g * a + base.green() * inv)),
+                            int(round(b * a + base.blue() * inv)),
+                            255,
+                        )
+                c = QColor(glass)
+                if c.isValid():
+                    c.setAlpha(255)
+                    return c
+                return base
+            except Exception:
+                pass
+        c = self.palette().color(self.backgroundRole())
+        c.setAlpha(255)
+        return c
+
     def _ensure_squares_pixmap(self, w_px, h_px, dpr, rem_dx_phys, rem_dy_phys, x_offset, y_offset, square_size):
-        """Caches the static 8x8 checkerboard squares layer so snapshots avoid 64 rect fills per move."""
+        """Caches the static opaque 8x8 checkerboard squares layer so snapshots avoid 64 rect fills per move."""
+        bg_color = self._resolve_opaque_bg_color()
         key = (
             w_px, h_px, round(dpr, 4),
             round(rem_dx_phys, 4), round(rem_dy_phys, 4),
             round(x_offset, 4), round(y_offset, 4), round(square_size, 4),
             self.light_color.rgba(), self.dark_color.rgba(),
+            bg_color.rgba(),
         )
         if self._squares_pixmap is not None and self._squares_pixmap_key == key:
             return self._squares_pixmap
 
         sq_pm = QPixmap(w_px, h_px)
         sq_pm.setDevicePixelRatio(dpr)
-        sq_pm.fill(Qt.GlobalColor.transparent)
+        sq_pm.fill(bg_color)
         p = QPainter(sq_pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.translate(rem_dx_phys / dpr + x_offset, rem_dy_phys / dpr + y_offset)
@@ -2110,7 +2165,8 @@ class ChessBoardWidget(QWidget):
         """
         Renders the static board elements (squares, last-move highlight,
         stationary pieces, user circles, and arrows) to a high-resolution off-screen QPixmap.
-        Eliminates thousands of redundant draw calls per second during piece slide animations.
+        Uses incremental square-patching when only a few squares changed (e.g. piece slides
+        without overlays), avoiding a full 32-piece redraw and transparent buffer clear per move.
         Aligns sub-pixel deviceTransform phase (rem_dx_phys, rem_dy_phys) with the parent window
         backing store to guarantee 0-pixel shift/tremble across all widget positions and High-DPI factors.
         """
@@ -2132,23 +2188,19 @@ class ChessBoardWidget(QWidget):
         w_px = max(1, round(self.width() * dpr)) + 2
         h_px = max(1, round(self.height() * dpr)) + 2
         buf = self._snapshot_buffer
+        buf_reallocated = False
         if buf is None or buf.width() != w_px or buf.height() != h_px or abs(buf.devicePixelRatio() - dpr) > 1e-4:
             buf = QPixmap(w_px, h_px)
             buf.setDevicePixelRatio(dpr)
             self._snapshot_buffer = buf
+            buf_reallocated = True
         snapshot = buf
-        snapshot.fill(Qt.GlobalColor.transparent)
 
         side, square_size, x_offset, y_offset = self.get_metrics()
         self._update_pixmap_cache(square_size)
         squares_pm = self._ensure_squares_pixmap(
             w_px, h_px, dpr, rem_dx_phys, rem_dy_phys, x_offset, y_offset, square_size
         )
-
-        painter = QPainter(snapshot)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        painter.drawPixmap(QPointF(0.0, 0.0), squares_pm)
 
         skip_square = None
         skip_squares = None
@@ -2159,27 +2211,145 @@ class ChessBoardWidget(QWidget):
         elif self.dragging_piece is not None:
             skip_square = self.drag_start_square
 
-        painter.translate(rem_dx_phys / dpr + x_offset, rem_dy_phys / dpr + y_offset)
-        if self.last_move:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(self._highlight_brush)
-            for sq in [self.last_move.from_square, self.last_move.to_square]:
-                f, r = chess.square_file(sq), chess.square_rank(sq)
-                rd, cd = (r if self.flipped else 7 - r), (7 - f if self.flipped else f)
-                painter.drawRect(QRectF(cd * square_size, rd * square_size, square_size, square_size))
-        self._paint_selected_square(painter, square_size)
-        self._paint_pieces(painter, square_size, skip_square=skip_square, skip_squares=skip_squares)
-        self._paint_solution_ghost_piece(painter, square_size)
-        self._paint_legal_move_dots(painter, square_size)
-        self._paint_circles(painter, square_size, include_live_preview=False)
-        self._paint_arrows(painter, square_size, include_live_preview=False)
-        painter.end()
+        phase_key = (round(rem_dx_phys, 4), round(rem_dy_phys, 4))
+        active_sel = self._get_active_selection_square(include_drag=True)
+        legal_targets = {}
+        if self.show_legal_moves and not self.is_animating and active_sel is not None:
+            for move in self.board.legal_moves:
+                if move.from_square == active_sel and move.to_square not in legal_targets:
+                    legal_targets[move.to_square] = self.board.is_capture(move)
+        new_has_overlays = bool(
+            self.hint_arrow
+            or self.explorer_arrows
+            or self.user_arrows
+            or self.user_highlights
+            or self._get_solution_move_info()
+        )
 
+        new_pieces = {}
+        for sq, piece in self.board.piece_map().items():
+            if skip_square is not None and sq == skip_square:
+                continue
+            if skip_squares and sq in skip_squares:
+                continue
+            if self.drag_start_square == sq and self.dragging_piece:
+                continue
+            new_pieces[sq] = piece
+        new_pieces_sig = {sq: (p.piece_type, p.color) for sq, p in new_pieces.items()}
+
+        meta = getattr(self, '_snapshot_meta', None)
+        can_patch = (
+            meta is not None
+            and not buf_reallocated
+            and meta['key'] == (w_px, h_px, round(dpr, 4), self.flipped, self.size(), phase_key, self._squares_pixmap_key)
+            and not meta['has_overlays']
+            and not new_has_overlays
+        )
+
+        tx = rem_dx_phys / dpr + x_offset
+        ty = rem_dy_phys / dpr + y_offset
+
+        patched = False
+        if can_patch:
+            old_pieces_sig = meta['pieces_sig']
+            old_last_move = meta['last_move']
+            old_selected_sq = meta['selected_sq']
+            old_legal_targets = meta.get('legal_targets', {})
+
+            dirty_squares = set()
+            for sq in (old_pieces_sig.keys() | new_pieces_sig.keys()):
+                if old_pieces_sig.get(sq) != new_pieces_sig.get(sq):
+                    dirty_squares.add(sq)
+            for sq in (old_legal_targets.keys() | legal_targets.keys()):
+                if old_legal_targets.get(sq) != legal_targets.get(sq):
+                    dirty_squares.add(sq)
+            if old_last_move != self.last_move:
+                if old_last_move is not None:
+                    dirty_squares.add(old_last_move.from_square)
+                    dirty_squares.add(old_last_move.to_square)
+                if self.last_move is not None:
+                    dirty_squares.add(self.last_move.from_square)
+                    dirty_squares.add(self.last_move.to_square)
+            if old_selected_sq != active_sel:
+                if old_selected_sq is not None:
+                    dirty_squares.add(old_selected_sq)
+                if active_sel is not None:
+                    dirty_squares.add(active_sel)
+
+            if len(dirty_squares) <= 32:
+                if dirty_squares:
+                    painter = QPainter(snapshot)
+                    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                    painter.translate(tx, ty)
+                    lm_sqs = (self.last_move.from_square, self.last_move.to_square) if self.last_move else ()
+                    for sq in dirty_squares:
+                        f = chess.square_file(sq)
+                        r = chess.square_rank(sq)
+                        col = 7 - f if self.flipped else f
+                        row = r if self.flipped else 7 - r
+                        sq_rect = QRectF(col * square_size, row * square_size, square_size, square_size)
+                        painter.save()
+                        painter.setClipRect(sq_rect)
+                        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                        painter.drawPixmap(QPointF(-tx, -ty), squares_pm)
+                        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        if sq in lm_sqs:
+                            painter.setBrush(self._highlight_brush)
+                            painter.drawRect(sq_rect)
+                        if sq == active_sel:
+                            painter.setBrush(self._highlight_brush)
+                            painter.drawRect(sq_rect)
+                        if sq in new_pieces:
+                            self.draw_piece(painter, new_pieces[sq], col, row, square_size)
+                        if sq in legal_targets:
+                            self._paint_single_legal_dot(painter, sq, legal_targets[sq], square_size)
+                        painter.restore()
+                    painter.end()
+                patched = True
+
+        if not patched:
+            if buf_reallocated or snapshot.hasAlphaChannel():
+                snapshot.fill(self._resolve_opaque_bg_color())
+            painter = QPainter(snapshot)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+            painter.drawPixmap(QPointF(0.0, 0.0), squares_pm)
+
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            painter.translate(tx, ty)
+            if self.last_move:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(self._highlight_brush)
+                for sq in [self.last_move.from_square, self.last_move.to_square]:
+                    f, r = chess.square_file(sq), chess.square_rank(sq)
+                    rd, cd = (r if self.flipped else 7 - r), (7 - f if self.flipped else f)
+                    painter.drawRect(QRectF(cd * square_size, rd * square_size, square_size, square_size))
+            self._paint_selected_square(painter, square_size)
+            self._paint_pieces(painter, square_size, skip_square=skip_square, skip_squares=skip_squares)
+            self._paint_solution_ghost_piece(painter, square_size)
+            self._paint_legal_move_dots(painter, square_size)
+            self._paint_circles(painter, square_size, include_live_preview=False)
+            self._paint_arrows(painter, square_size, include_live_preview=False)
+            painter.end()
+
+        self._snapshot_meta = {
+            'key': (w_px, h_px, round(dpr, 4), self.flipped, self.size(), phase_key, self._squares_pixmap_key),
+            'pieces_sig': new_pieces_sig,
+            'last_move': self.last_move,
+            'selected_sq': active_sel,
+            'legal_targets': legal_targets,
+            'has_overlays': new_has_overlays,
+        }
         self._snapshot_flipped = self.flipped
         self._snapshot_size = self.size()
-        self._snapshot_phase = (round(rem_dx_phys, 4), round(rem_dy_phys, 4))
+        self._snapshot_phase = phase_key
         self._snapshot_skip_sq = skip_square
-        self._snapshot_selected_sq = self._get_active_selection_square(include_drag=True)
+        self._snapshot_selected_sq = active_sel
         self._snapshot_show_legal = self.show_legal_moves
         return snapshot
 
@@ -2195,6 +2365,24 @@ class ChessBoardWidget(QWidget):
         painter.setBrush(self._highlight_brush)
         painter.drawRect(QRectF(cd * square_size, rd * square_size, square_size, square_size))
         painter.restore()
+
+    def _paint_single_legal_dot(self, painter, target_sq, is_cap, square_size):
+        """Draws a single legal-move dot or capture ring on target_sq."""
+        f, r = chess.square_file(target_sq), chess.square_rank(target_sq)
+        rd, cd = (r if self.flipped else 7 - r), (7 - f if self.flipped else f)
+        cx = (cd + 0.5) * square_size
+        cy = (rd + 0.5) * square_size
+        if is_cap:
+            ring_radius = square_size * 0.42
+            ring_width = max(2.5, square_size * 0.085)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.setPen(QPen(QColor(0, 0, 0, 68), ring_width))
+            painter.drawEllipse(QPointF(cx, cy), ring_radius, ring_radius)
+        else:
+            dot_radius = square_size * 0.16
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 0, 0, 62))
+            painter.drawEllipse(QPointF(cx, cy), dot_radius, dot_radius)
 
     def _paint_legal_move_dots(self, painter, square_size):
         """Draws Lichess/Chess.com-style legal move dots (empty squares) and capture rings."""
@@ -2215,26 +2403,8 @@ class ChessBoardWidget(QWidget):
 
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        dot_color = QColor(0, 0, 0, 62)
-        ring_color = QColor(0, 0, 0, 68)
-        dot_radius = square_size * 0.16
-        ring_radius = square_size * 0.42
-        ring_width = max(2.5, square_size * 0.085)
-
         for target_sq, is_cap in targets.items():
-            f, r = chess.square_file(target_sq), chess.square_rank(target_sq)
-            rd, cd = (r if self.flipped else 7 - r), (7 - f if self.flipped else f)
-            cx = (cd + 0.5) * square_size
-            cy = (rd + 0.5) * square_size
-            if is_cap:
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.setPen(QPen(ring_color, ring_width))
-                painter.drawEllipse(QPointF(cx, cy), ring_radius, ring_radius)
-            else:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(dot_color)
-                painter.drawEllipse(QPointF(cx, cy), dot_radius, dot_radius)
-
+            self._paint_single_legal_dot(painter, target_sq, is_cap, square_size)
         painter.restore()
 
     def _paint_arrows(self, painter, square_size, include_live_preview=True):
@@ -2363,16 +2533,35 @@ class ChessBoardWidget(QWidget):
                 self._board_snapshot = self._build_board_snapshot(rem_dx_phys, rem_dy_phys)
 
             if self._board_snapshot is not None:
-                painter.drawPixmap(QPointF(-rem_dx_phys / dpr, -rem_dy_phys / dpr), self._board_snapshot)
+                ox = -rem_dx_phys / dpr
+                oy = -rem_dy_phys / dpr
                 clip_rect = event.rect() if event is not None else QRect()
-                inner_board_rect = QRect(
-                    int(math.ceil(x_offset)) + 1,
-                    int(math.ceil(y_offset)) + 1,
-                    max(0, int(math.floor(side)) - 2),
-                    max(0, int(math.floor(side)) - 2),
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
+                if (
+                    not clip_rect.isEmpty()
+                    and (clip_rect.width() < self.width() - 2 or clip_rect.height() < self.height() - 2)
+                ):
+                    r = clip_rect.adjusted(-1, -1, 1, 1).intersected(self.rect())
+                    t_rect = QRectF(r)
+                    s_rect = QRectF(
+                        (t_rect.x() - ox) * dpr,
+                        (t_rect.y() - oy) * dpr,
+                        t_rect.width() * dpr,
+                        t_rect.height() * dpr,
+                    )
+                    painter.drawPixmap(t_rect, self._board_snapshot, s_rect)
+                else:
+                    painter.drawPixmap(QPointF(ox, oy), self._board_snapshot)
+                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                needs_coords = (
+                    clip_rect.isEmpty()
+                    or clip_rect.left() < int(math.ceil(x_offset)) + 1
+                    or clip_rect.bottom() >= int(math.floor(y_offset + side)) - 1
                 )
                 painter.translate(x_offset, y_offset)
-                if clip_rect.isEmpty() or not inner_board_rect.contains(clip_rect):
+                if needs_coords:
                     self._paint_coordinates(painter, square_size)
                 if is_draw:
                     self._paint_live_drawing_preview(painter, square_size)
@@ -2390,6 +2579,7 @@ class ChessBoardWidget(QWidget):
 
             # 2. Draw moving piece(s) at interpolated position
             if is_anim:
+                self._anim_frame_pending = False
                 self._anim_frame_times.append(time.perf_counter())
                 d = self.animating_piece_data
                 p = d['progress']
@@ -2422,7 +2612,9 @@ class ChessBoardWidget(QWidget):
             squares_pm = self._ensure_squares_pixmap(
                 w_px, h_px, dpr, rem_dx_phys, rem_dy_phys, x_offset, y_offset, square_size
             )
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
             painter.drawPixmap(QPointF(-rem_dx_phys / dpr, -rem_dy_phys / dpr), squares_pm)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             painter.translate(x_offset, y_offset)
             if self.last_move:
                 painter.setPen(Qt.PenStyle.NoPen)
@@ -2440,16 +2632,26 @@ class ChessBoardWidget(QWidget):
             self._paint_arrows(painter, square_size)
 
         if is_drag:
-            # Draw dragged piece centered exactly on mouse cursor with sub-pixel float precision
+            self._drag_frame_pending = False
+            self._last_painted_drag_rect = self._get_drag_dirty_rect()
+            # Draw dragged piece snapped to device pixels with native-DPR blit (no bilinear cost)
+            dpr_drag = self.devicePixelRatioF()
             mx = (self.mouse_pos.x() - x_offset) - square_size / 2.0
             my = (self.mouse_pos.y() - y_offset) - square_size / 2.0
+            mx = round(mx * dpr_drag) / dpr_drag
+            my = round(my * dpr_drag) / dpr_drag
             key = PIECE_KEY_MAP.get((self.dragging_piece.piece_type, self.dragging_piece.color))
-            if key and key in self.piece_pixmaps: 
+            if key and key in self.piece_pixmaps:
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                 painter.drawPixmap(QPointF(mx, my), self.piece_pixmaps[key])
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         if getattr(self, 'corner_resize_enabled', False):
-            painter.resetTransform()
-            self._paint_corner_resize_grip(painter)
+            clip_r = event.rect() if event is not None else QRect()
+            grip_r = self._get_corner_grip_rect().adjusted(-4, -4, 4, 4).toAlignedRect()
+            if clip_r.isEmpty() or clip_r.intersects(grip_r):
+                painter.resetTransform()
+                self._paint_corner_resize_grip(painter)
 
         if self.debug_anim:
             painter.resetTransform()
@@ -2464,37 +2666,46 @@ class ChessBoardWidget(QWidget):
 
     def get_screen_refresh_rate(self):
         """
-        Detects the exact hardware refresh rate (Hz) of the specific screen 
-        where the chessboard widget / window is currently displayed.
-        Falls back to primary screen or 60Hz if screen information is unavailable.
+        Detects the highest hardware refresh rate (Hz) across all connected displays.
+        Also queries Windows 11 DRR virtual refresh rate so dynamic refresh displays report
+        their true peak Hz. Falls back to widget/window/primary screen or 60Hz if unavailable.
         """
         try:
-            target_screen = None
-            # 1. Check the widget's direct screen
-            if hasattr(self, 'screen') and self.screen():
-                target_screen = self.screen()
-            
-            # 2. Check window screen / window handle screen
-            if not target_screen:
-                win = self.window()
-                if win:
-                    if hasattr(win, 'screen') and win.screen():
-                        target_screen = win.screen()
-                    elif hasattr(win, 'windowHandle') and win.windowHandle() and win.windowHandle().screen():
-                        target_screen = win.windowHandle().screen()
+            rate = 0.0
+            # 1. Check all connected screens and pick the highest refresh rate
+            screens = QGuiApplication.screens()
+            for scr in screens:
+                if scr is not None:
+                    r = float(scr.refreshRate())
+                    if r > rate:
+                        rate = r
 
-            # 3. Fallback to primary application screen
-            if not target_screen:
-                from PyQt6.QtWidgets import QApplication
-                target_screen = QApplication.primaryScreen()
+            # 2. Fallback to widget/window/primary screen if screens() gave no positive rate
+            if rate <= 0.0:
+                target_screen = None
+                if hasattr(self, 'screen') and self.screen():
+                    target_screen = self.screen()
+                if not target_screen:
+                    win = self.window()
+                    if win:
+                        if hasattr(win, 'screen') and win.screen():
+                            target_screen = win.screen()
+                        elif hasattr(win, 'windowHandle') and win.windowHandle() and win.windowHandle().screen():
+                            target_screen = win.windowHandle().screen()
+                if not target_screen:
+                    from PyQt6.QtWidgets import QApplication
+                    target_screen = QApplication.primaryScreen()
+                if target_screen and target_screen.refreshRate() > 0:
+                    rate = float(target_screen.refreshRate())
 
-            if target_screen and target_screen.refreshRate() > 0:
-                rate = float(target_screen.refreshRate())
-                if sys.platform == "win32" and rate <= 60.5:
-                    drr_rate = self._get_win32_virtual_refresh_rate()
-                    if drr_rate and drr_rate > rate:
-                        rate = float(drr_rate)
-                return min(240, max(30, int(round(rate))))
+            # 3. On Windows, always query Win32 DRR virtual refresh rate and keep the max
+            if sys.platform == "win32":
+                drr_rate = self._get_win32_virtual_refresh_rate()
+                if drr_rate and float(drr_rate) > rate:
+                    rate = float(drr_rate)
+
+            if rate > 0.0:
+                return min(360, max(30, int(round(rate))))
         except Exception:
             pass
         return 60
@@ -2703,9 +2914,10 @@ class ChessBoardWidget(QWidget):
             _set_winmm_timer_period(True)
             self._winmm_timer_active = True
 
-        self._invalidate_snapshot()
+        self._invalidate_snapshot(preserve_buffer=True)
         self._board_snapshot = self._build_board_snapshot()
         self._last_anim_dirty_rect = self._get_anim_dirty_rect()
+        self._anim_frame_pending = False
 
         # Reset Debug Timing
         self._anim_start_time = time.perf_counter()
@@ -2746,11 +2958,50 @@ class ChessBoardWidget(QWidget):
         else:
             self.update() 
 
+    def _begin_drag_perf_mode(self):
+        """Suspends cyclic GC and enables 1ms Windows timer resolution during active piece dragging."""
+        if not getattr(self, '_gc_disabled_for_drag', False) and gc.isenabled():
+            gc.disable()
+            self._gc_disabled_for_drag = True
+        if not getattr(self, '_winmm_timer_active_for_drag', False):
+            _set_winmm_timer_period(True)
+            self._winmm_timer_active_for_drag = True
+
+    def _end_drag_perf_mode(self):
+        """Stops drag repaint timer and restores GC / timer resolution after dragging ends."""
+        if hasattr(self, '_drag_repaint_timer') and self._drag_repaint_timer.isActive():
+            self._drag_repaint_timer.stop()
+        self._drag_frame_pending = False
+        self._drag_dirty = False
+        self._last_painted_drag_rect = None
+        if getattr(self, '_gc_disabled_for_drag', False):
+            self._gc_disabled_for_drag = False
+            if not getattr(self, '_gc_disabled_for_anim', False):
+                gc.enable()
+        if getattr(self, '_winmm_timer_active_for_drag', False):
+            _set_winmm_timer_period(False)
+            self._winmm_timer_active_for_drag = False
+
+    def _flush_drag_update(self):
+        """Issues a synchronous rate-limited dirty-rect repaint during dragging so WM_MOUSEMOVE cannot starve WM_PAINT."""
+        if not self.dragging_piece or not self._drag_dirty or self._drag_frame_pending:
+            return
+        cur_rect = self._get_drag_dirty_rect()
+        prev_rect = self._last_painted_drag_rect or self._last_drag_dirty_rect
+        upd_rect = cur_rect.united(prev_rect) if (prev_rect is not None and not prev_rect.isEmpty()) else cur_rect
+        self._last_drag_dirty_rect = cur_rect
+        self._drag_dirty = False
+        self._drag_frame_pending = True
+        self._drag_last_flush_t = time.perf_counter()
+        self.repaint(upd_rect)
+
     def hideEvent(self, event):
+        self._end_drag_perf_mode()
         self.abort_piece_slide()
         super().hideEvent(event)
 
     def closeEvent(self, event):
+        self._end_drag_perf_mode()
         self.abort_piece_slide()
         super().closeEvent(event)
 
@@ -2762,6 +3013,7 @@ class ChessBoardWidget(QWidget):
             self.is_animating = False
             self.animating_piece_data = None
             self._pending_prev_anim_dirty_rect = None
+            self._anim_frame_pending = False
             self._invalidate_snapshot()
             if getattr(self, '_gc_disabled_for_anim', False):
                 gc.enable()
@@ -2804,8 +3056,13 @@ class ChessBoardWidget(QWidget):
 
         if raw_progress >= 1.0:
             self.precise_anim_timer.stop()
+            self._anim_frame_pending = False
             self._on_animation_finished()
             return
+
+        if getattr(self, '_anim_frame_pending', False):
+            return
+        self._anim_frame_pending = True
 
         if self.debug_anim:
             self.update()
@@ -2884,11 +3141,12 @@ class ChessBoardWidget(QWidget):
         self._pending_prev_anim_dirty_rect = prev_dirty if not prev_dirty.isEmpty() else None
 
         self.is_animating = False
+        self._anim_frame_pending = False
         self.board.push(move)
         self.last_move = move
         self.last_move_was_capture = is_cap
         self.animating_piece_data = None
-        self._invalidate_snapshot()
+        self._invalidate_snapshot(preserve_buffer=True)
         self.clear_user_drawings()
         self.piece_slide_finished.emit()
 

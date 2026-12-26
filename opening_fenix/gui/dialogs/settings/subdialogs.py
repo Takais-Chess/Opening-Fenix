@@ -304,6 +304,9 @@ class TrainerRepoStatsWorker(QThread):
                     self.stats_ready.emit(dict(cached[2]))
                 return
 
+        if not db_path or not os.path.isfile(db_path):
+            return
+
         db_manager = DatabaseManager(db_path, read_only=True)
         session = db_manager.get_session()
         

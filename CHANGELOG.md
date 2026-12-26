@@ -2,6 +2,14 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.16] - 2026-12-27
+
+### Added & Improved
+- **120 Hz+ Smooth Piece Dragging & Board Animations**: Updated target FPS detection to use the highest-Hz connected monitor (including Windows 11 Dynamic Refresh Rate and display hot-plug events), enabled opaque board painting (`WA_OpaquePaintEvent`) to eliminate ancestor `#BoardPanel` stylesheet repaints on every frame, added incremental square-patching across slides, piece pickup, legal-move dots, and drops, added sub-rect snapshot blitting and frame backpressure, and enabled 1 ms Windows timer resolution with rate-limited synchronous dirty-rect repaints during piece dragging.
+
+### Fixed
+- **Missing DB Guard in Repertoire Stats Worker**: Guarded the background repertoire stats worker against missing `.db` files to prevent uncaught `FileNotFoundError` exceptions.
+
 ## [1.4.15] - 2026-12-26
 
 ### Added & Improved

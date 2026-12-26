@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QGridLayout, QScroller, QScrollerProperties, QMenu, QSizePolicy, QSplitter
 )
 from PyQt6.QtGui import (
-    QIcon, QAction, QTextCursor
+    QIcon, QAction, QTextCursor, QGuiApplication
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer, QUrl, QEvent, QSize, QThread
 from PyQt6.QtMultimedia import QSoundEffect
@@ -376,6 +376,14 @@ class MainWindow(QMainWindow):
                 self.windowHandle().screenChanged.connect(self._on_screen_changed)
             except Exception:
                 pass
+        app_inst = QGuiApplication.instance()
+        if app_inst is not None and not getattr(self, '_screen_signals_connected', False):
+            try:
+                app_inst.screenAdded.connect(self._on_screen_changed)
+                app_inst.screenRemoved.connect(self._on_screen_changed)
+                self._screen_signals_connected = True
+            except Exception:
+                pass
 
         # Re-apply icon after native handle is created (needed for FramelessWindowHint on Windows)
         QTimer.singleShot(0, lambda: set_consistent_icon(self))
@@ -694,7 +702,7 @@ class MainWindow(QMainWindow):
         self.board_panel = AspectRatioFrame()
         self.board_panel.setObjectName("BoardPanel")
         board_inner_layout = QVBoxLayout(self.board_panel)
-        board_inner_layout.setContentsMargins(0, 0, 0, 0)
+        board_inner_layout.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
         self.board_widget = ChessBoardWidget(self)
         self.board_widget.move_executed.connect(self.check_user_move)
         self.board_widget.board_clicked.connect(self.on_board_click_start)
