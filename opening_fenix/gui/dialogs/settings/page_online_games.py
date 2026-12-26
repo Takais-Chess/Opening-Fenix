@@ -1,8 +1,9 @@
 import os
+import sys
 from typing import Dict, List, Optional, Tuple
 
 from PyQt6 import sip
-from PyQt6.QtCore import QDate, Qt, QThread, pyqtSignal
+from PyQt6.QtCore import QDate, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QDateEdit,
@@ -38,6 +39,26 @@ from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.core.utils import get_user_dir, is_free_training_profile
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.widgets.controls import NoWheelComboBox, NoWheelSpinBox, ToggleSwitch
+
+
+_TOKEN_USERNAME_CACHE: Dict[str, str] = {}
+
+
+class _ResolveLichessTokenWorker(QThread):
+    resolved_signal = pyqtSignal(str, str)  # (token, username)
+
+    def __init__(self, token: str, parent=None):
+        super().__init__(parent)
+        self.token = token
+
+    def run(self):
+        from opening_fenix.core.services.lichess_lockout_service import resolve_token_username
+        uname = ""
+        try:
+            uname = (resolve_token_username(self.token) or "").strip()
+        except Exception:
+            uname = ""
+        self.resolved_signal.emit(self.token, uname)
 
 
 class _VerifyAccountsWorker(QThread):
@@ -220,7 +241,7 @@ class OnlineGamesPageMixin:
             tr_widget("online_games.use_token_account", "Account aus dem globalen Lichess API-Token automatisch einbeziehen")
         )
         self.chk_og_use_token.setChecked(bool(self._get_online_game_setting("game_sync_lichess_use_token", True)))
-        self.chk_og_use_token.toggled.connect(lambda c: self._set_online_game_setting("game_sync_lichess_use_token", bool(c)))
+        self.chk_og_use_token.toggled.connect(self._on_og_use_token_toggled)
         v_acc.addWidget(self.chk_og_use_token)
 
         # Lichess usernames block
@@ -530,6 +551,8 @@ class OnlineGamesPageMixin:
         self._populate_og_repo_dates_table()
         self._update_og_srs_visibility_and_preview()
         self._refresh_og_sync_status_label()
+        if not is_free:
+            self._maybe_auto_add_lichess_token_username()
 
     def _render_og_username_chips(self, platform: str):
         key = "game_sync_lichess_usernames" if platform == "lichess" else "game_sync_chesscom_usernames"
@@ -582,6 +605,105 @@ class OnlineGamesPageMixin:
             lay.addWidget(chip)
         lay.addStretch()
 
+    def _on_og_use_token_toggled(self, checked: bool):
+        self._set_online_game_setting("game_sync_lichess_use_token", bool(checked))
+        if checked:
+            self._maybe_auto_add_lichess_token_username()
+
+    def _maybe_auto_add_lichess_token_username(self):
+        """Resolves the global Lichess API token username (async) and adds it to the chip list if not present."""
+        if not bool(self._get_online_game_setting("game_sync_lichess_use_token", True)):
+            return
+        token = str((self.get_config() or {}).get("lichess_token") or "").strip()
+        if not token or token == "YOUR_TOKEN_HERE":
+            return
+
+        cached = _TOKEN_USERNAME_CACHE.get(token)
+        if cached:
+            self._apply_resolved_lichess_token_username(cached)
+            return
+
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+
+        existing_worker = getattr(self, "_og_token_worker", None)
+        if existing_worker is not None and not sip.isdeleted(existing_worker) and existing_worker.isRunning():
+            return
+
+        worker = _ResolveLichessTokenWorker(token, parent=self)
+        self._og_token_worker = worker
+
+        def _on_resolved(tok: str, uname: str):
+            if uname:
+                _TOKEN_USERNAME_CACHE[tok] = uname
+            if sip.isdeleted(self) or not hasattr(self, "og_lichess_chips_layout"):
+                return
+            if uname:
+                self._apply_resolved_lichess_token_username(uname)
+
+        worker.resolved_signal.connect(_on_resolved)
+        worker.start()
+
+    def _apply_resolved_lichess_token_username(self, uname: str) -> bool:
+        """Inserts a resolved Lichess token username into the profile's Lichess list if missing."""
+        uname = (uname or "").strip()
+        if not uname:
+            return False
+        if not bool(self._get_online_game_setting("game_sync_lichess_use_token", True)):
+            return False
+        existing = parse_username_list(self._get_online_game_setting("game_sync_lichess_usernames", []))
+        if uname.lower() in {u.lower() for u in existing}:
+            return False
+        updated = [uname] + existing
+        self._set_online_game_setting("game_sync_lichess_usernames", updated)
+        if hasattr(self, "og_lichess_chips_layout") and not sip.isdeleted(self.og_lichess_chips_host):
+            self._render_og_username_chips("lichess")
+        self._schedule_og_auto_sync()
+        return True
+
+    def _schedule_og_auto_sync(self, delay_ms: int = 1200):
+        """Schedules a debounced sync after usernames are added; hands off to MainWindow if Settings closes first."""
+        if is_free_training_profile(self.profile_name):
+            return
+        self._og_needs_sync_on_close = True
+        if not bool(self._get_online_game_setting("game_sync_enabled", False)):
+            return
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        timer = getattr(self, "_og_auto_sync_timer", None)
+        if timer is None or sip.isdeleted(timer):
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(self._run_scheduled_og_auto_sync)
+            self._og_auto_sync_timer = timer
+        timer.start(delay_ms)
+
+    def _run_scheduled_og_auto_sync(self):
+        if sip.isdeleted(self) or not hasattr(self, "btn_og_sync_now") or sip.isdeleted(self.btn_og_sync_now):
+            return
+        if not bool(self._get_online_game_setting("game_sync_enabled", False)):
+            return
+        worker = getattr(self, "_og_sync_worker", None)
+        if worker is not None and not sip.isdeleted(worker) and worker.isRunning():
+            self._og_resync_after_current = True
+            return
+        self._og_needs_sync_on_close = False
+        self._on_og_sync_now()
+
+    def _handoff_og_sync_on_close(self):
+        """If a username was added or a sync was interrupted by closing Settings, run it on MainWindow."""
+        timer = getattr(self, "_og_auto_sync_timer", None)
+        if timer is not None and not sip.isdeleted(timer) and timer.isActive():
+            timer.stop()
+            self._og_needs_sync_on_close = True
+        worker = getattr(self, "_og_sync_worker", None)
+        was_running = bool(worker is not None and not sip.isdeleted(worker) and worker.isRunning())
+        needs_sync = bool(getattr(self, "_og_needs_sync_on_close", False)) or was_running
+        self._og_needs_sync_on_close = False
+        self._og_resync_after_current = False
+        if needs_sync and self.main_window and hasattr(self.main_window, "_maybe_run_bg_game_sync"):
+            self.main_window._maybe_run_bg_game_sync(force=True)
+
     def _add_og_usernames(self, platform: str):
         key = "game_sync_lichess_usernames" if platform == "lichess" else "game_sync_chesscom_usernames"
         txt = self.txt_og_lichess_add if platform == "lichess" else self.txt_og_chesscom_add
@@ -593,12 +715,23 @@ class OnlineGamesPageMixin:
         self._set_online_game_setting(key, merged)
         txt.clear()
         self._render_og_username_chips(platform)
+        if len(merged) > len(existing):
+            self._schedule_og_auto_sync()
 
     def _remove_og_username(self, platform: str, username: str):
         key = "game_sync_lichess_usernames" if platform == "lichess" else "game_sync_chesscom_usernames"
         existing = parse_username_list(self._get_online_game_setting(key, []))
         updated = [u for u in existing if u.lower() != username.lower()]
         self._set_online_game_setting(key, updated)
+        if platform == "lichess":
+            token = str((self.get_config() or {}).get("lichess_token") or "").strip()
+            cached_tok_user = _TOKEN_USERNAME_CACHE.get(token, "")
+            if cached_tok_user and cached_tok_user.lower() == username.lower():
+                self._set_online_game_setting("game_sync_lichess_use_token", False)
+                if hasattr(self, "chk_og_use_token") and not sip.isdeleted(self.chk_og_use_token):
+                    self.chk_og_use_token.blockSignals(True)
+                    self.chk_og_use_token.setChecked(False)
+                    self.chk_og_use_token.blockSignals(False)
         self._render_og_username_chips(platform)
 
     def _populate_og_repo_dates_table(self):
@@ -654,6 +787,14 @@ class OnlineGamesPageMixin:
                 self.date_og_since.blockSignals(False)
         self.og_body_container.setEnabled(bool(checked))
         self.btn_og_sync_now.setEnabled(bool(checked))
+        if checked:
+            self._maybe_auto_add_lichess_token_username()
+            has_users = bool(
+                parse_username_list(self._get_online_game_setting("game_sync_lichess_usernames", []))
+                or parse_username_list(self._get_online_game_setting("game_sync_chesscom_usernames", []))
+            )
+            if has_users and getattr(self, "_og_needs_sync_on_close", False):
+                self._schedule_og_auto_sync()
         if self.main_window and hasattr(self.main_window, "refresh_online_games_ui"):
             self.main_window.refresh_online_games_ui()
 
@@ -799,6 +940,10 @@ class OnlineGamesPageMixin:
     def _on_og_sync_now(self):
         if is_free_training_profile(self.profile_name):
             return
+        existing_w = getattr(self, "_og_sync_worker", None)
+        if existing_w is not None and not sip.isdeleted(existing_w) and existing_w.isRunning():
+            return
+        self._og_needs_sync_on_close = False
         self.btn_og_sync_now.setEnabled(False)
         self.pb_og_sync.setVisible(True)
         self.lbl_og_sync_status.setText(tr_ui("online_games.syncing", "⏳ Synchronisiere Partien..."))
@@ -831,6 +976,9 @@ class OnlineGamesPageMixin:
                 )
             if self.main_window and hasattr(self.main_window, "refresh_online_games_ui"):
                 self.main_window.refresh_online_games_ui()
+            if getattr(self, "_og_resync_after_current", False):
+                self._og_resync_after_current = False
+                self._schedule_og_auto_sync(delay_ms=250)
 
         def _on_err(msg: str):
             if sip.isdeleted(self) or sip.isdeleted(self.btn_og_sync_now):

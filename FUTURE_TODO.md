@@ -55,8 +55,14 @@ Use unused weekly Antigravity token balance automatically during quiet weeks wit
 3. **Prioritized QA Queue** *(Done)*: Report-only `agy -p "..."` jobs (`perf-qa`, `visual-qa`, `maintainability`, `test-gaps`) saving markdown reports to `qa_reports/` without editing source files or pushing to `main`.
 4. **Next / Follow-up**: Review prompts & thresholds deeper, test a manual `--force` run, and register the Windows Task Scheduler job (`py scripts/quota_qa_runner.py --print-task-command`) when ready.
 
-
-
+### 🚜 35. Clearer Elo Range Selection for Batch Maintenance
+**Concept:**
+Improve how Lichess Elo brackets are selected and previewed in **Task Center → Batch Maintenance** (`opening_fenix/gui/dialogs/task_center_dialog.py`), where each course currently falls back to its stored single `lichess_elo` metadata (or silently `high`) while the `Zusätzlich:` pills start empty and do not update the table preview:
+1. **Explicit Mode Toggle**: Offer a clear 2-mode switch under *Lichess-Import*:
+   - *Keep each course's Elo(s)* (+ optional extra Elo pills added on top), or
+   - *Uniform Elo selection for all selected courses* (override with any combination of `Hobby`, `Verein`, `Lichess Meister`, `Meister DB`).
+2. **Live Table Preview**: Update the **"Ziel-Elo (Lichess)"** column dynamically whenever Elo pills or modes change (e.g. `Lichess Meister + Verein`), so users always see 100% of what will be fetched before clicking Start.
+3. **Optional Per-Row Quick Edit**: Allow clicking a repertoire's Elo cell to toggle its Elo brackets directly in a compact popover.
 
 ---
 

@@ -661,3 +661,75 @@ def test_fetch_lichess_games_paginates_past_300_cap():
     assert f"until={page1_oldest - 1}" in urls_seen[1]
     assert len(games) == 325
     assert progress_counts == [300, 325]
+
+
+def test_token_username_auto_added_and_sync_handoff(qtbot):
+    from opening_fenix.core.config_service import load_config, save_config
+    from opening_fenix.gui.dialogs.settings import page_online_games as pog
+    from opening_fenix.gui.dialogs.unified_settings_dialog import UnifiedSettingsDialog
+    from PyQt6.QtWidgets import QWidget
+
+    _seed_repertoire_lines("TokRepo", "w", [(["e2e4", "e7e5"], 1)])
+    rm, tm = _make_training_manager("TokProf", visible_repos=["TokRepo"])
+    tm.set_setting("game_sync_enabled", True)
+    tm.set_setting("game_sync_lichess_use_token", True)
+
+    cfg = load_config()
+    cfg["lichess_token"] = "lip_test_token_123"
+    save_config(cfg)
+
+    bg_calls = []
+
+    class _FakeMW(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.repertoire_manager = rm
+            self.training_manager = tm
+            self.profile_name = "TokProf"
+
+        def refresh_online_games_ui(self):
+            pass
+
+        def _maybe_run_bg_game_sync(self, force=False):
+            bg_calls.append(force)
+
+    mw = _FakeMW()
+    qtbot.addWidget(mw)
+
+    # Pre-seed cache for a fake global token so opening Online Games page auto-adds it immediately
+    pog._TOKEN_USERNAME_CACHE["lip_test_token_123"] = "TokenGrandmaster"
+    try:
+        dlg = UnifiedSettingsDialog(
+            parent=mw,
+            initial_page="online_games",
+        )
+        qtbot.addWidget(dlg)
+
+        # Opening the Online Games page should have auto-added the token username and flagged sync
+        assert tm.get_setting("game_sync_lichess_usernames") == ["TokenGrandmaster"]
+        assert getattr(dlg, "_og_needs_sync_on_close", False) is True
+
+        # Calling again should not duplicate (case-insensitive)
+        assert dlg._apply_resolved_lichess_token_username("tokengrandmaster") is False
+        assert tm.get_setting("game_sync_lichess_usernames") == ["TokenGrandmaster"]
+
+        # Manually adding a new Chess.com username also marks sync needed
+        dlg._og_needs_sync_on_close = False
+        dlg.txt_og_chesscom_add.setText("ChessComHero")
+        dlg._add_og_usernames("chesscom")
+        assert tm.get_setting("game_sync_chesscom_usernames") == ["ChessComHero"]
+        assert dlg._og_needs_sync_on_close is True
+
+        # Removing the token username chip automatically unchecks "use token account"
+        dlg._remove_og_username("lichess", "TokenGrandmaster")
+        assert tm.get_setting("game_sync_lichess_usernames") == []
+        assert tm.get_setting("game_sync_lichess_use_token") is False
+        assert dlg.chk_og_use_token.isChecked() is False
+
+        # Closing Settings hands off pending sync to MainWindow with force=True
+        dlg.close()
+        assert bg_calls == [True]
+    finally:
+        pog._TOKEN_USERNAME_CACHE.pop("lip_test_token_123", None)
+        tm.close()
+        rm.close()

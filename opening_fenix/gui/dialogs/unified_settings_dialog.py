@@ -1857,7 +1857,9 @@ class UnifiedSettingsDialog(
                    getattr(self, 'stats_worker', None), getattr(self, 'w_eng', None),
                    getattr(self, 'w_lich', None), getattr(self, 'm_thread', None),
                    getattr(self, 'update_worker', None), getattr(self, 'stockfish_update_worker', None),
-                   getattr(self, '_book_export_thread', None), getattr(self, '_global_token_worker', None)]
+                   getattr(self, '_book_export_thread', None), getattr(self, '_global_token_worker', None),
+                   getattr(self, '_og_token_worker', None), getattr(self, '_og_verify_worker', None),
+                   getattr(self, '_og_sync_worker', None)]
         for w in workers:
             if w and not (isinstance(w, sip.simplewrapper) and sip.isdeleted(w)) and w.isRunning():
                 try: w.disconnect()
@@ -1883,16 +1885,22 @@ class UnifiedSettingsDialog(
 
     def reject(self):
         self._flush_pending_description()
+        if hasattr(self, "_handoff_og_sync_on_close"):
+            self._handoff_og_sync_on_close()
         self.stop_all_workers()
         super().reject()
 
     def accept(self):
         self._flush_pending_description()
+        if hasattr(self, "_handoff_og_sync_on_close"):
+            self._handoff_og_sync_on_close()
         self.stop_all_workers()
         super().accept()
 
     def closeEvent(self, event):
         self._flush_pending_description()
+        if hasattr(self, "_handoff_og_sync_on_close"):
+            self._handoff_og_sync_on_close()
         self.stop_all_workers()
         if self._owned_backend:
             try: self._owned_backend.close()

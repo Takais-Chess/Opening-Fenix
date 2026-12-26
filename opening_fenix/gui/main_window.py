@@ -2562,7 +2562,7 @@ class MainWindow(QMainWindow):
         dlg.exec()
         self.refresh_online_games_ui()
 
-    def _maybe_run_bg_game_sync(self):
+    def _maybe_run_bg_game_sync(self, force: bool = False):
         import time
         if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
             return
@@ -2577,7 +2577,7 @@ class MainWindow(QMainWindow):
         if getattr(self, "_game_sync_worker", None) and self._game_sync_worker.isRunning():
             return
         now = time.monotonic()
-        if (now - getattr(self, "_last_bg_game_sync_ts", 0.0)) < 900.0 and self._last_bg_game_sync_ts > 0:
+        if not force and (now - getattr(self, "_last_bg_game_sync_ts", 0.0)) < 900.0 and self._last_bg_game_sync_ts > 0:
             return
 
         from opening_fenix.core.threads import GameSyncThread
