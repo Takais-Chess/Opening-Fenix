@@ -405,13 +405,15 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             
         pos = self._get_pos_by_fen(clean_fen)
         data = {"id": None, "comment": "", "variation_1": "", "variation_2": "", "variation_3": "",
-                "v1_inherited": False, "v2_inherited": False, "v3_inherited": False}
+                "v1_inherited": False, "v2_inherited": False, "v3_inherited": False,
+                "is_explanatory_comment": False}
         if not pos: 
             self._ui_cache[cache_key] = data
             return data
 
         data["id"] = pos.id
         data["comment"] = pos.comment or ""
+        data["is_explanatory_comment"] = bool(getattr(pos, "is_explanatory_comment", False))
 
         # Explicit values
         data["variation_1"] = pos.variation_1 or ""
@@ -994,5 +996,17 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             pos.is_hole_exempt = exempt
             self.session.commit()
             self.clear_cache(graph_changed=False)
+
+    def set_position_explanatory_comment(self, fen: str, is_explanatory: bool) -> bool:
+        if not self.session or not fen:
+            return False
+        clean_fen = " ".join(fen.strip().split(" ")[:4])
+        pos = self.session.query(Position).filter(Position.fen.op('GLOB')(clean_fen + "*")).first()
+        if not pos:
+            return False
+        pos.is_explanatory_comment = bool(is_explanatory)
+        self.session.commit()
+        self.clear_cache(graph_changed=False)
+        return True
 
 

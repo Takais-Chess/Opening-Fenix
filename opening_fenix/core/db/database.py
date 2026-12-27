@@ -13,8 +13,8 @@ from opening_fenix.core.db.models import Base, UserBase
 _db_init_lock = threading.RLock()
 _verified_db_keys: set[tuple[str, int]] = set()
 _verified_db_sigs: dict[tuple[str, int], tuple[int, int]] = {}
-_REPO_SCHEMA_VERSION = 3
-_USER_SCHEMA_VERSION = 5
+_REPO_SCHEMA_VERSION = 4
+_USER_SCHEMA_VERSION = 6
 
 def commit_with_retry(session: Session, max_retries: int = 15, initial_delay: float = 0.1) -> None:
     """
@@ -310,11 +310,12 @@ class DatabaseManager:
                     result = conn.execute(text("PRAGMA table_info(positions)"))
                     pos_columns = [row[1] for row in result.fetchall()]
                     
-                    for col in ['variation_3', 'cached_v1', 'cached_v2', 'cached_v3', 'last_overhaul_review', 'is_hole_exempt']:
+                    for col in ['variation_3', 'cached_v1', 'cached_v2', 'cached_v3', 'last_overhaul_review', 'is_hole_exempt', 'is_explanatory_comment']:
                         if col not in pos_columns:
                             type_map = {
                                 'last_overhaul_review': "DATETIME",
-                                'is_hole_exempt': "BOOLEAN DEFAULT 0"
+                                'is_hole_exempt': "BOOLEAN DEFAULT 0",
+                                'is_explanatory_comment': "BOOLEAN DEFAULT 0",
                             }
                             type_str = type_map.get(col, "VARCHAR")
                             conn.execute(text(f"ALTER TABLE positions ADD COLUMN {col} {type_str}"))

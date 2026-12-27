@@ -39,6 +39,7 @@ class Position(Base):
     # Overhaul & Hole tracking
     last_overhaul_review = Column(DateTime, nullable=True)
     is_hole_exempt = Column(Boolean, default=False, index=True)
+    is_explanatory_comment = Column(Boolean, default=False)
 
 class Move(Base):
     __tablename__ = 'moves'
@@ -214,4 +215,17 @@ class UserDeviationItem(UserBase):
     __table_args__ = (
         UniqueConstraint('repertoire_name', 'fen', 'expected_uci', name='_user_dev_repo_fen_uci_uc'),
         Index('ix_user_dev_repo_status_seen', 'repertoire_name', 'status', 'last_seen_at'),
+    )
+
+
+class UserSeenComment(UserBase):
+    """Tracks explanatory comments a user has already viewed at least once."""
+    __tablename__ = 'user_seen_comments'
+    id = Column(Integer, primary_key=True)
+    repertoire_name = Column(String, nullable=False)
+    fen = Column(String, nullable=False, index=True)  # 4-field normalized FEN
+    seen_at = Column(DateTime, default=datetime.datetime.now)
+
+    __table_args__ = (
+        UniqueConstraint('repertoire_name', 'fen', name='_user_seen_comment_uc'),
     )

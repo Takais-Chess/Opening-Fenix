@@ -298,7 +298,7 @@ class VariationTranslationDialog(QDialog):
         self.btn_cancel.clicked.connect(self.reject)
         bottom.addWidget(self.btn_cancel)
 
-        self.btn_apply = QPushButton(tr_widget("var_translate.btn_apply", "Ausgewählte übernehmen (0)"))
+        self.btn_apply = QPushButton(tr_widget("var_translate.btn_apply", "Ausgewählte übernehmen ({count})", count=0))
         self.btn_apply.setProperty("class", "Primary")
         self.btn_apply.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_apply.setStyleSheet(

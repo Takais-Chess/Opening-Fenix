@@ -486,7 +486,23 @@
     "creator_workspace_page_sub": "Konfiguriere sichtbare Tabs und den Kommentar-Editor für die Creator-Ansicht (gilt für alle Kurse).",
     "cloud_btn_history_tip": "Vorherige Cloud-Versionen anzeigen & wiederherstellen",
     "nav_trainer_online_games": "🌐 Online-Partien",
-    "nav_keybindings": "⌨️ Tastenkürzel & Steuerung"
+    "nav_keybindings": "⌨️ Tastenkürzel & Steuerung",
+    "comment_collapse_title": "💬 Kommentar-Anzeige (Automatisches Einklappen)",
+    "collapse_before_var_title": "Lange Einleitungen vor einer Variante:",
+    "collapse_before_var_sub": "Verkürzt lange Grundlagentexte auf frühen Zügen, die noch vor dem Start der aktuellen Variante liegen. Beispiel: Du trainierst die „Vorstoßvariante“ (3. e5) – dann wird ein langer Einführungstext auf 1... c6 („Caro-Kann“) auf eine Zeile eingeklappt.",
+    "collapse_ancestors_title": "Frühere Züge im Zugverlauf:",
+    "collapse_ancestors_sub": "Klappt alle Kommentare auf den Zügen vor dem aktuellen Trainingszug ein, damit nur der Kommentar zum gerade gespielten Zug im Fokus steht. Beispiel: Bei Zug 6 werden die Kommentare von Zug 1–5 eingeklappt.",
+    "collapse_session_dup_title": "Wiederholungen in derselben Sitzung:",
+    "collapse_session_dup_sub": "Zeigt jeden Kommentar beim ersten Auftreten in deiner laufenden Trainingssitzung komplett. Kommt dieselbe Stellung in einer anderen Variante erneut vor, wird er für den Rest der Sitzung eingeklappt.",
+    "collapse_min_len_label": "↳ Ab wann ein Text als „lang“ gilt:",
+    "collapse_min_len_sub": "Gilt für die Option „Lange Einleitungen“ darüber. Kurze taktische Hinweise (z. B. „Auf Da5+ achten!“) bleiben immer vollständig sichtbar.",
+    "collapse_min_len_suffix": " Zeichen",
+    "collapse_example_header": "💡 Beispiel im Trainer (klicke auf „...“ zum Ausprobieren):",
+    "collapse_example_collapsed": "Die Caro-Kann-Verteidigung gehört zu den solidesten Antworten auf 1. e4",
+    "collapse_example_full": "Die Caro-Kann-Verteidigung gehört zu den solidesten Antworten auf 1. e4. Schwarz bereitet den Vorstoß d5 vor und hält im Gegensatz zur Französischen Verteidigung den Läufer auf c8 offen. Das einzige Problem ist der etwas geringere Raum – genau das nutzen wir in diesem Kapitel aus.",
+    "collapse_example_hint": "Tipp: Kommentare, die im Creator als „📖 Erklärend“ markiert sind, erscheinen beim ersten Mal immer komplett und klappen danach automatisch ein. Die Regeln unten gelten zusätzlich für alle normalen Kommentare.",
+    "chk_collapse_enable": "Aktivieren",
+    "comment_collapse_intro": "Lange Stellungskommentare (z. B. Einführungstexte am Anfang einer Eröffnung) erscheinen im Trainer oft bei jeder einzelnen Variante wieder. Hier kannst du festlegen, wann Stellungskommentare automatisch auf eine Zeile mit „...“ verkürzt werden – ein Klick darauf zeigt jederzeit wieder den ganzen Text."
   },
   "themes": {
     "Dunkel (Modern)": "Dunkel (Modern)",
@@ -1661,7 +1677,9 @@
     "transpos_card_scan_cta": "Scannen →",
     "menu_hide_tab": "Tab '{tab}' ausblenden",
     "tab_add_tooltip": "Tabs ein- oder ausblenden",
-    "menu_tab_settings": "⚙️ Arbeitsbereich-Einstellungen öffnen…"
+    "menu_tab_settings": "⚙️ Arbeitsbereich-Einstellungen öffnen…",
+    "btn_explanatory_comment": "📖 Erklärend",
+    "btn_explanatory_comment_tooltip": "Markiert diesen Kommentar als erklärend: Im Trainer wird er beim ersten Mal vollständig gezeigt und danach auf eine Zeile mit '...' eingeklappt."
   },
   "main_window": {
     "window_title": "Opening Fenix - {profile}",
@@ -2579,7 +2597,8 @@
     "ask_sent_body": "Vielen Dank! Deine Frage wurde erfolgreich übermittelt.",
     "ask_error_prefix": "Fehler beim Senden:",
     "topic_btn_tooltip": "Im Nachschlagewerk nachlesen",
-    "experimental_badge": "Experimentell"
+    "experimental_badge": "Experimentell",
+    "ai_notice_banner": "ℹ️ Hinweis: Alle Erklärungen in diesem Nachschlagewerk wurden vorläufig mit KI erstellt und werden noch manuell überarbeitet."
   },
   "var_translate": {
     "dlg_title": "Variantennamen übersetzen — {repo}",

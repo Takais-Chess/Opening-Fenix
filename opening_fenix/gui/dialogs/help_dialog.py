@@ -612,6 +612,11 @@ class HelpHandbookDialog(QDialog):
                 background-color: {pal['surface']};
                 color: {pal['text']};
             }}
+            QFrame#HelpAiNoticeBanner {{
+                background-color: {pal['accent_soft_bg']};
+                border: none;
+                border-bottom: 1px solid {pal['border']};
+            }}
             QFrame#HelpSidebar {{
                 background-color: {pal['surface']};
                 border: none;
@@ -715,6 +720,27 @@ class HelpHandbookDialog(QDialog):
         root_layout = QVBoxLayout(self)
         root_layout.setContentsMargins(0, 0, 0, 0)
         root_layout.setSpacing(0)
+
+        # --- Top AI Notice Banner ---
+        self.ai_notice_banner = QFrame()
+        self.ai_notice_banner.setObjectName("HelpAiNoticeBanner")
+        ai_banner_layout = QHBoxLayout(self.ai_notice_banner)
+        ai_banner_layout.setContentsMargins(scale(16), scale(8), scale(16), scale(8))
+        ai_banner_layout.setSpacing(scale(8))
+
+        self.lbl_ai_notice = QLabel(
+            tr_ui(
+                "help.ai_notice_banner",
+                "ℹ️ Hinweis: Alle Erklärungen in diesem Nachschlagewerk wurden vorläufig mit KI erstellt und werden noch manuell überarbeitet.",
+            )
+        )
+        self.lbl_ai_notice.setObjectName("HelpAiNoticeLabel")
+        self.lbl_ai_notice.setWordWrap(True)
+        self.lbl_ai_notice.setStyleSheet(
+            f"color: {pal['accent_text']}; font-size: {scale(12)}px; font-weight: 600; border: none; background: transparent;"
+        )
+        ai_banner_layout.addWidget(self.lbl_ai_notice)
+        root_layout.addWidget(self.ai_notice_banner)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setChildrenCollapsible(False)

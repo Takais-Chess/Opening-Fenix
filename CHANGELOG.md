@@ -2,6 +2,16 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.19] - 2026-12-27
+
+### Added & Improved
+- **Explanatory & Auto-Collapsing Position Comments**: Added a Creator Details toggle (`📖 Explanatory` / `📖 Erklärend`, repo schema v4) to mark explanatory position comments that appear in full on first view (tracked per profile in `user_seen_comments`, user schema v6) and collapse to one line with clickable `...` afterwards. Added opt-in Trainer Settings (`Comment Display (Auto-Collapse)`) with an interactive preview and configurable rules for long intros before a variation starts, earlier moves in the move history, and same-session duplicates (all off by default).
+- **Guidebook AI Notice Banner**: Added a full-width, theme-aware top notice banner in the Help Center (`HelpHandbookDialog`) stating that guidebook explanations are currently AI-generated and will be manually revised.
+- **Visual QA Dialog Coverage**: Added `HelpHandbookDialog`, `AskQuestionDialog`, `VariationTranslationDialog`, and the scrolled Trainer Behavior comment-settings view to `scripts/multilingual_visual_test.py` (100% dialog coverage).
+
+### Fixed
+- **Visual QA & UI Contrast Polish**: Stacked the Engine Path input above its Browse/Download buttons with a full-path tooltip to prevent path prefix truncation (`page_general.py`), crisped Settings section header contrast (`styles.py`), matched the Creator comment language button (`🌐 EN`) surface to the Details toolbar (`editor_panel.py`), improved disabled button contrast in Online Game Review (`game_review_dialog.py`), and fixed an unformatted `{count}` placeholder on the initial Apply button in `VariationTranslationDialog`.
+
 ## [1.4.18] - 2026-12-27
 
 ### Added & Improved

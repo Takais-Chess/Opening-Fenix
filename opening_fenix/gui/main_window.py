@@ -220,6 +220,11 @@ class MainWindow(QMainWindow):
         self._db_commit_timer.timeout.connect(self._on_db_commit_timer)
         self.waiting_for_next = False
         self.show_comments = True
+        self._comment_expand_overrides = {}
+        self._current_card_shown_comments = set()
+        self._last_collapsed_state = {}
+        self._last_notation_render_args = None
+        self._last_comment_card_move_id = None
         self.mode = "TRAINER"
         self.training_mode = 'due' 
         self.button_state = 'start' 
@@ -1701,8 +1706,33 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(400, self.open_free_training_setup)
 
     def on_notation_click(self, url):
+        raw_url = url.toString()
+        if raw_url.startswith("toggle-comment:"):
+            raw_fen = raw_url[len("toggle-comment:"):]
+            decoded_fen = QUrl.fromPercentEncoding(raw_fen.encode('utf-8'))
+            norm_fen = " ".join(decoded_fen.strip().split()[:4]) if decoded_fen else ""
+            if norm_fen:
+                overrides = getattr(self, "_comment_expand_overrides", None)
+                if overrides is None:
+                    overrides = {}
+                    self._comment_expand_overrides = overrides
+                last_state = getattr(self, "_last_collapsed_state", {}) or {}
+                currently_collapsed = bool(last_state.get(norm_fen, False))
+                # If currently collapsed -> expand (True); if currently expanded -> collapse (False)
+                overrides[norm_fen] = currently_collapsed
+                render_args = getattr(self, "_last_notation_render_args", None)
+                if render_args is not None:
+                    temp_hist, reveal_move, highlight_last = render_args
+                    self.update_notation_display(
+                        temp_hist=temp_hist,
+                        reveal_move=reveal_move,
+                        highlight_last=highlight_last,
+                        preserve_scroll=True,
+                    )
+            return
+
         # Extract the FEN from the URL and properly decode percent-encoding (e.g., %20 -> " ")
-        raw_fen = url.toString().replace("fen:", "")
+        raw_fen = raw_url.replace("fen:", "")
         # Robust decoding path: ensure we handle '+' and other characters
         decoded_fen = QUrl.fromPercentEncoding(raw_fen.encode('utf-8'))
         
@@ -2154,11 +2184,45 @@ class MainWindow(QMainWindow):
             active_level=active_level,
         )
 
-    def update_notation_display(self, temp_hist=None, reveal_move=False, highlight_last=True):
+    def update_notation_display(self, temp_hist=None, reveal_move=False, highlight_last=True, preserve_scroll=False):
         hist = temp_hist or self.repertoire_manager.get_history_for_move(self.current_move_obj, variation_name=self.active_variation_filter, training_manager=self.training_manager)
         if not hist:
             self.txt_notation.clear()
             return
+
+        import html as _html
+        import re
+        from opening_fenix.core.comment_collapse import (
+            find_variation_entry_index,
+            should_collapse_comment,
+            truncate_comment_one_line,
+            would_auto_collapse_comment,
+        )
+        from opening_fenix.core.utils import clean_chessbase_annotations
+
+        sb_saved = None
+        if preserve_scroll:
+            sb = self.txt_notation.verticalScrollBar()
+            if sb is not None:
+                sb_saved = sb.value()
+
+        # Reset per-card overrides when advancing to a different training move
+        cur_move_id = getattr(self.current_move_obj, "id", None) if temp_hist is None else None
+        if not preserve_scroll and cur_move_id != getattr(self, "_last_comment_card_move_id", None):
+            self._comment_expand_overrides = {}
+            self._current_card_shown_comments = set()
+            self._last_comment_card_move_id = cur_move_id
+
+        self._last_notation_render_args = (temp_hist, reveal_move, highlight_last)
+        overrides = getattr(self, "_comment_expand_overrides", None)
+        if overrides is None:
+            overrides = {}
+            self._comment_expand_overrides = overrides
+        shown_this_card = getattr(self, "_current_card_shown_comments", None)
+        if shown_this_card is None:
+            shown_this_card = set()
+            self._current_card_shown_comments = shown_this_card
+        last_collapsed: dict = {}
 
         html = "<body>"
         start_move_offset = self.repertoire_manager.get_repertoire_start_move() - 1
@@ -2169,7 +2233,29 @@ class MainWindow(QMainWindow):
             meta_lang = self.repertoire_manager.get_comment_language("de")
             if meta_lang and meta_lang != "auto":
                 repo_default_lang = meta_lang
-        
+
+        # Read comment auto-collapse settings (all toggles default to False)
+        tm = self.training_manager
+
+        def _bool_setting(key: str) -> bool:
+            return (tm.get_setting(key) is True) if tm else False
+
+        def _int_setting(key: str, default: int) -> int:
+            if not tm:
+                return default
+            val = tm.get_setting(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return int(val)
+            return default
+
+        collapse_before_var = _bool_setting("comment_collapse_before_variation_enabled")
+        collapse_ancestors = _bool_setting("comment_collapse_ancestors_enabled")
+        collapse_session_dup = _bool_setting("comment_collapse_session_duplicates_enabled")
+        collapse_min_len = _int_setting("comment_collapse_min_length", 150)
+        active_repo = getattr(self.repertoire_manager, "active_repertoire_name", "") or ""
+        var_entry_idx = find_variation_entry_index(hist)
+        last_visible_idx = len(hist) - 1 if reveal_move else max(0, len(hist) - 2)
+
         # Determine if the first move in history is Black (to adjust numbering/dots)
         # In hist, 'fen' is the position AFTER the move. If 'w' follows, Black just moved.
         first_fen = hist[0].get('fen', "")
@@ -2204,22 +2290,87 @@ class MainWindow(QMainWindow):
             if item.get('comment'):
                 comment_text = parse_comment(item['comment'], comment_lang, default_lang=repo_default_lang)
                 if comment_text:
-                    from opening_fenix.core.utils import clean_chessbase_annotations
                     clean_text = clean_chessbase_annotations(comment_text)
                     if clean_text:
-                        import re
-                        lines = clean_text.split('\n')
-                        formatted_lines = []
-                        for line in lines:
-                            m = re.match(r'^(\[[A-Za-z]{2,3}\])\s*(.*)$', line)
-                            if m:
-                                formatted_lines.append(f"<b>{m.group(1)}</b> {m.group(2)}")
-                            else:
-                                formatted_lines.append(line)
-                        formatted_comment = "<br>".join(formatted_lines)
-                        html += f"<p style='font-style: italic; color: {COLORS['light_text']}; margin: 0 0 10px 15px;'>{formatted_comment}</p>"
+                        item_fen = item.get('fen', '') or ''
+                        norm_fen = " ".join(item_fen.strip().split()[:4]) if item_fen else ""
+                        is_explanatory = bool(item.get('is_explanatory_comment', False))
+                        manual_override = overrides.get(norm_fen) if norm_fen else None
+
+                        already_seen_expl = False
+                        if is_explanatory and tm and active_repo and norm_fen and hasattr(tm, "has_seen_explanatory_comment"):
+                            already_seen_expl = (
+                                tm.has_seen_explanatory_comment(active_repo, norm_fen)
+                                and norm_fen not in shown_this_card
+                            )
+
+                        already_seen_sess = False
+                        if collapse_session_dup and tm and active_repo and norm_fen and hasattr(tm, "has_seen_comment_in_session"):
+                            already_seen_sess = (
+                                tm.has_seen_comment_in_session(active_repo, norm_fen)
+                                and norm_fen not in shown_this_card
+                            )
+
+                        collapse_kwargs = dict(
+                            clean_text=clean_text,
+                            move_idx=i,
+                            last_visible_idx=last_visible_idx,
+                            var_entry_idx=var_entry_idx,
+                            is_explanatory=is_explanatory,
+                            already_seen_explanatory=already_seen_expl,
+                            already_seen_in_session=already_seen_sess,
+                            collapse_before_var=collapse_before_var,
+                            collapse_ancestors=collapse_ancestors,
+                            collapse_session_dup=collapse_session_dup,
+                            min_length=collapse_min_len,
+                        )
+                        is_collapsed = should_collapse_comment(manual_override=manual_override, **collapse_kwargs)
+                        is_collapsible = is_explanatory or would_auto_collapse_comment(**collapse_kwargs)
+                        if norm_fen:
+                            last_collapsed[norm_fen] = is_collapsed
+
+                        if not is_collapsed and tm and active_repo and norm_fen:
+                            if is_explanatory and hasattr(tm, "mark_explanatory_comment_seen"):
+                                shown_this_card.add(norm_fen)
+                                tm.mark_explanatory_comment_seen(active_repo, norm_fen)
+                            if collapse_session_dup and hasattr(tm, "mark_comment_seen_in_session"):
+                                shown_this_card.add(norm_fen)
+                                tm.mark_comment_seen_in_session(active_repo, norm_fen)
+
+                        enc_fen = bytes(QUrl.toPercentEncoding(norm_fen)).decode('ascii') if norm_fen else ""
+                        toggle_style = f"text-decoration:none; color:{COLORS['burnt_orange']}; font-weight:bold; font-style:normal;"
+
+                        if is_collapsed and norm_fen:
+                            preview = _html.escape(truncate_comment_one_line(clean_text, max_chars=90))
+                            prefix = "📖 " if is_explanatory else ""
+                            html += (
+                                f"<p style='font-style: italic; color: {COLORS['light_text']}; margin: 0 0 8px 15px;'>"
+                                f"{prefix}{preview} <a href='toggle-comment:{enc_fen}' style='{toggle_style}'>...</a></p>"
+                            )
+                        else:
+                            lines = clean_text.split('\n')
+                            formatted_lines = []
+                            for line in lines:
+                                m = re.match(r'^(\[[A-Za-z]{2,3}\])\s*(.*)$', line)
+                                if m:
+                                    formatted_lines.append(f"<b>{m.group(1)}</b> {m.group(2)}")
+                                else:
+                                    formatted_lines.append(line)
+                            formatted_comment = "<br>".join(formatted_lines)
+                            fold_link = (
+                                f" <a href='toggle-comment:{enc_fen}' style='{toggle_style}'>▴</a>"
+                                if (is_collapsible and norm_fen)
+                                else ""
+                            )
+                            html += f"<p style='font-style: italic; color: {COLORS['light_text']}; margin: 0 0 10px 15px;'>{formatted_comment}{fold_link}</p>"
+        self._last_collapsed_state = last_collapsed
         html += "</body>"
         self.txt_notation.setHtml(html)
+        if preserve_scroll and sb_saved is not None:
+            sb = self.txt_notation.verticalScrollBar()
+            if sb is not None:
+                sb.setValue(sb_saved)
+            return
         # Use a singleShot timer to ensure the layout is complete before scrolling.
         # moveCursor(End) is more robust than manually setting scrollbar values.
         from PyQt6.QtCore import QObject

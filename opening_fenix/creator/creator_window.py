@@ -992,6 +992,27 @@ class CreatorWindow(
             self.symbol_buttons[s] = btn
         sym_layout.addStretch()
 
+        # Explanatory Comment Toggle Button (positioned left of language selector)
+        self.btn_explanatory_comment = QPushButton(tr_ui("creator.btn_explanatory_comment", "📖 Erklärend"))
+        self.btn_explanatory_comment.setObjectName("BtnExplanatoryComment")
+        self.btn_explanatory_comment.setCheckable(True)
+        self.btn_explanatory_comment.setFixedHeight(scale(30))
+        self.btn_explanatory_comment.setProperty("class", "SymbolButton")
+        self.btn_explanatory_comment.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_explanatory_comment.setToolTip(
+            tr_ui(
+                "creator.btn_explanatory_comment_tooltip",
+                "Markiert diesen Kommentar als erklärend: Im Trainer wird er beim ersten Mal vollständig gezeigt und danach auf eine Zeile mit '...' eingeklappt."
+            )
+        )
+        self.btn_explanatory_comment.setStyleSheet(
+            f"#BtnExplanatoryComment:checked {{ background-color: {COLORS['selection_soft_hover_bg']}; "
+            f"color: {COLORS['selection_soft_text']}; border: 1px solid {COLORS['burnt_orange']}; font-weight: bold; }}"
+        )
+        self.repolish(self.btn_explanatory_comment)
+        self.btn_explanatory_comment.clicked.connect(self.on_toggle_explanatory_comment)
+        sym_layout.addWidget(self.btn_explanatory_comment)
+
         # Multilingual Comment Language Selector Button (positioned on the right side of sym_layout)
         self.btn_lang_comment = QPushButton(f"🌐 {self.active_comment_lang.upper()}")
         self.btn_lang_comment.setFixedHeight(scale(30))

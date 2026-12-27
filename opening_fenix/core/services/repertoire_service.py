@@ -154,6 +154,13 @@ class RepertoireManager:
                         'fen': to_pos.fen,
                         'comment': to_pos.comment,
                         'nag': curr.nag,
+                        'is_explanatory_comment': bool(getattr(to_pos, 'is_explanatory_comment', False)),
+                        'variation_1': getattr(to_pos, 'variation_1', None),
+                        'variation_2': getattr(to_pos, 'variation_2', None),
+                        'variation_3': getattr(to_pos, 'variation_3', None),
+                        'cached_v1': getattr(to_pos, 'cached_v1', None),
+                        'cached_v2': getattr(to_pos, 'cached_v2', None),
+                        'cached_v3': getattr(to_pos, 'cached_v3', None),
                     })
                     from_id = curr.from_position_id
                     if from_id in visited_pos:

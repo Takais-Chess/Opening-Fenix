@@ -1549,6 +1549,9 @@ _PAGE_ATTR_MAP = {
     # page_trainer_behavior
     "box_spinboxes": "page_trainer_behavior",
     "box_unit_combos": "page_trainer_behavior",
+    "chk_collapse_ancestors": "page_trainer_behavior",
+    "chk_collapse_before_var": "page_trainer_behavior",
+    "chk_collapse_session_dup": "page_trainer_behavior",
     "chk_leadup_once_per_session": "page_trainer_behavior",
     "chk_limit_after_var": "page_trainer_behavior",
     "combo_alt_policy": "page_trainer_behavior",
@@ -1557,6 +1560,7 @@ _PAGE_ATTR_MAP = {
     "combo_leadup_new_moves": "page_trainer_behavior",
     "combo_leadup_style": "page_trainer_behavior",
     "combo_prio_order": "page_trainer_behavior",
+    "spin_collapse_min_len": "page_trainer_behavior",
     "spin_delay": "page_trainer_behavior",
     "spin_leadup_box": "page_trainer_behavior",
     "spin_leadup_session_limit": "page_trainer_behavior",

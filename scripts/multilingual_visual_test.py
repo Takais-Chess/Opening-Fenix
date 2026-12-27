@@ -283,6 +283,32 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
             record_item(key, title, "Settings Pages", fname)
             print(f"     [SAVED] {title} ({settings_dlg.width()}x{settings_dlg.height()})")
 
+            if key == "settings_08_trainer_behavior":
+                try:
+                    from PyQt6.QtWidgets import QScrollArea
+                    sa = target_page.findChild(QScrollArea) if target_page is not None else None
+                    if sa is None and target_page is not None:
+                        p = target_page.parentWidget()
+                        while p is not None and not isinstance(p, QScrollArea):
+                            p = p.parentWidget()
+                        sa = p
+                    sb = sa.verticalScrollBar() if sa is not None else None
+                    if sb is not None:
+                        sb.setValue(sb.maximum())
+                        app.processEvents()
+                    c_fname = "settings_08_trainer_behavior_comments.png"
+                    c_out = os.path.join(lang_dir, c_fname)
+                    capture_widget(settings_dlg, c_out, width=1440, height=840, delay_ms=150)
+                    record_item(
+                        "settings_08_trainer_behavior_comments",
+                        "Settings: Trainer - Training Behavior (Comments)",
+                        "Settings Pages",
+                        c_fname,
+                    )
+                    print(f"     [SAVED] Settings: Trainer - Training Behavior (Comments) ({settings_dlg.width()}x{settings_dlg.height()})")
+                except Exception as scroll_err:
+                    print(f"     [ERROR] settings_08_trainer_behavior_comments: {scroll_err}")
+
     except Exception as e:
         print(f"     [ERROR] UnifiedSettingsDialog: {e}")
     finally:
@@ -601,6 +627,48 @@ def capture_all_for_language(lang_code: str, items_manifest: List[Dict[str, Any]
         dlg.deleteLater()
     except Exception as e:
         print(f"     [ERROR] GameReviewDialog: {e}")
+
+    # D17. Help Handbook Dialog (Guidebook & Help Center)
+    print("  -> Capturing HelpHandbookDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.gui.dialogs.help_dialog import HelpHandbookDialog
+        dlg = HelpHandbookDialog(parent=None)
+        fname = "dialog_19_help_handbook.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=1060, height=700)
+        record_item("help_handbook_dialog", "Guidebook & Help Center", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] HelpHandbookDialog: {e}")
+
+    # D18. Ask Question Dialog
+    print("  -> Capturing AskQuestionDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.gui.dialogs.help_dialog import AskQuestionDialog
+        dlg = AskQuestionDialog(parent=None, topic_id="levels")
+        fname = "dialog_20_ask_question.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=540, height=400)
+        record_item("ask_question_dialog", "Ask Handbook Question Dialog", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] AskQuestionDialog: {e}")
+
+    # D19. Variation Translation Dialog
+    print("  -> Capturing VariationTranslationDialog...")
+    try:
+        translator.load_language(lang_code)
+        from opening_fenix.gui.dialogs.variation_translation_dialog import VariationTranslationDialog
+        dlg = VariationTranslationDialog(repo_name=chosen_repo, parent=None, auto_load=False)
+        fname = "dialog_21_variation_translation.png"
+        capture_widget(dlg, os.path.join(lang_dir, fname), width=820, height=620)
+        record_item("variation_translation_dialog", "Variation Name Translation Dialog", "Dialogs", fname)
+        dlg.close()
+        dlg.deleteLater()
+    except Exception as e:
+        print(f"     [ERROR] VariationTranslationDialog: {e}")
 
     # Restore original method
     TrainingManager.get_setting = orig_get_setting
@@ -1097,7 +1165,8 @@ def check_dialog_coverage() -> List[Tuple[str, str]]:
         "RepertoireStatisticsDialog", "UpdateDialog", "FAQDialog",
         "CourseIntroDialog", "DeleteLevelDialog", "DiagnosticDialog",
         "HoleRecommendationSettingsDialog", "AddLevelDialog", "TaskCenterDialog", "BugReportDialog",
-        "StockfishUpdateDialog", "BundledRepertoireUpdateDialog", "GameReviewDialog"
+        "StockfishUpdateDialog", "BundledRepertoireUpdateDialog", "GameReviewDialog",
+        "HelpHandbookDialog", "AskQuestionDialog", "VariationTranslationDialog",
     }
     uncovered = []
     if os.path.exists(dialogs_dir):

@@ -486,7 +486,23 @@
     "creator_workspace_page_sub": "Configure visible tabs and the comment editor for the Creator view (applies to all courses).",
     "cloud_btn_history_tip": "View & restore previous cloud versions",
     "nav_trainer_online_games": "🌐 Online Games",
-    "nav_keybindings": "⌨️ Keybindings & Controls"
+    "nav_keybindings": "⌨️ Keybindings & Controls",
+    "comment_collapse_title": "💬 Comment Display (Auto-Collapse)",
+    "collapse_before_var_title": "Long intros before a variation starts:",
+    "collapse_before_var_sub": "Shortens long overview comments on early moves leading into the current variation. Example: When training the 'Advance Variation' (3. e5), a long intro note on 1... c6 ('Caro-Kann') collapses to one line.",
+    "collapse_ancestors_title": "Earlier moves in the current line:",
+    "collapse_ancestors_sub": "Collapses comments on all moves before the move you are currently training, keeping focus on the active move. Example: On move 6, comments on moves 1–5 are collapsed.",
+    "collapse_session_dup_title": "Repeats within the same session:",
+    "collapse_session_dup_sub": "Shows each comment in full the first time it appears in your current training session. If another line passes through the same position later in that session, it collapses automatically.",
+    "collapse_min_len_label": "↳ Minimum length for 'long' text:",
+    "collapse_min_len_sub": "Applies to 'Long intros' above. Short tactical tips (e.g. 'Watch out for Qa5+!') always stay fully visible.",
+    "collapse_min_len_suffix": " chars",
+    "collapse_example_header": "💡 Example in the Trainer (click '...' to try it):",
+    "collapse_example_collapsed": "The Caro-Kann belongs to the most solid defenses against 1. e4",
+    "collapse_example_full": "The Caro-Kann belongs to the most solid defenses against 1. e4. Black prepares the d5 push and, unlike the French Defense, keeps the c8-bishop open. Black's only drawback is a lack of space — which is exactly what we exploit in this chapter.",
+    "collapse_example_hint": "Tip: Comments marked '📖 Explanatory' in the Creator always show in full the first time and auto-collapse afterwards. The rules below apply additionally to all regular comments.",
+    "chk_collapse_enable": "Enable",
+    "comment_collapse_intro": "Long position comments (such as introductory notes at the start of an opening) often repeat across every single variation in the Trainer. Here you can choose when position comments automatically shorten to one line with '...' — clicking it always expands the full text."
   },
   "themes": {
     "Dunkel (Modern)": "Dark (Modern)",
@@ -1661,7 +1677,9 @@
     "transpos_card_scan_cta": "Scan →",
     "menu_hide_tab": "Hide tab '{tab}'",
     "tab_add_tooltip": "Show or hide tabs",
-    "menu_tab_settings": "⚙️ Open Workspace Settings…"
+    "menu_tab_settings": "⚙️ Open Workspace Settings…",
+    "btn_explanatory_comment": "📖 Explanatory",
+    "btn_explanatory_comment_tooltip": "Marks this comment as explanatory: In the Trainer it is shown in full the first time and then collapsed to one line with '...'."
   },
   "main_window": {
     "window_title": "Opening Fenix - {profile}",
@@ -2579,7 +2597,8 @@
     "ask_sent_body": "Thank you! Your question has been submitted.",
     "ask_error_prefix": "Failed to send:",
     "topic_btn_tooltip": "Read about this in the Handbook",
-    "experimental_badge": "Experimental"
+    "experimental_badge": "Experimental",
+    "ai_notice_banner": "ℹ️ Note: All explanations in this guidebook are currently AI-generated and will be manually revised."
   },
   "var_translate": {
     "dlg_title": "Translate Variation Names — {repo}",

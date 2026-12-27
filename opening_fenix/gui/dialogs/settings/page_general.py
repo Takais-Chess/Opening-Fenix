@@ -53,10 +53,12 @@ class GeneralPagesMixin:
         v_engine = QVBoxLayout(g_engine)
         v_engine.setSpacing(0)
 
-        self.txt_engine_path = QLineEdit(self.get_config().get("engine_path", ""))
-        self.txt_engine_path.setMinimumWidth(scale(240))
+        init_engine_path = self.get_config().get("engine_path", "")
+        self.txt_engine_path = QLineEdit(init_engine_path)
+        self.txt_engine_path.setMinimumWidth(scale(280))
+        self.txt_engine_path.setToolTip(init_engine_path)
         self.txt_engine_path.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.txt_engine_path.textChanged.connect(lambda t: self.set_setting("engine_path", t))
+        self.txt_engine_path.textChanged.connect(lambda t: (self.txt_engine_path.setToolTip(t), self.set_setting("engine_path", t)))
         btn_browse = QPushButton(tr_widget("common.browse", "Durchsuchen..."))
         btn_browse.clicked.connect(self.browse_engine_path)
         btn_download = QPushButton(tr_widget("settings.btn_download_engine", "⚡ Stockfish herunterladen"))
@@ -64,12 +66,18 @@ class GeneralPagesMixin:
         btn_download.clicked.connect(self.download_stockfish_engine)
 
         w_epath = QWidget()
-        h_epath = QHBoxLayout(w_epath)
-        h_epath.setContentsMargins(0, 0, 0, 0)
-        h_epath.setSpacing(scale(8))
-        h_epath.addWidget(self.txt_engine_path, 1)
-        h_epath.addWidget(btn_browse)
-        h_epath.addWidget(btn_download)
+        v_epath = QVBoxLayout(w_epath)
+        v_epath.setContentsMargins(0, 0, 0, 0)
+        v_epath.setSpacing(scale(6))
+        v_epath.addWidget(self.txt_engine_path)
+
+        h_ebtns = QHBoxLayout()
+        h_ebtns.setContentsMargins(0, 0, 0, 0)
+        h_ebtns.setSpacing(scale(8))
+        h_ebtns.addWidget(btn_browse)
+        h_ebtns.addWidget(btn_download)
+        h_ebtns.addStretch(1)
+        v_epath.addLayout(h_ebtns)
 
         v_engine.addWidget(self._make_hairline_row(
             tr_ui("settings.engine_path", "Engine Pfad (.exe):"),

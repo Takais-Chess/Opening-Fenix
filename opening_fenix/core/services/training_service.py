@@ -6,7 +6,7 @@ from collections import deque, OrderedDict
 from typing import List, Dict, Tuple, Any, Optional
 from dataclasses import dataclass
 from sqlalchemy.orm import Session
-from opening_fenix.core.db.models import Position, Move, TrainingData, UserBase, UserRepertoireSettings
+from opening_fenix.core.db.models import Position, Move, TrainingData, UserBase, UserRepertoireSettings, UserSeenComment
 from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
 from opening_fenix.core.utils import is_free_training_profile, get_user_dir
 from opening_fenix.core.logger import logger
@@ -24,6 +24,7 @@ class _CachedPosition:
     cached_v1: Optional[str]
     cached_v2: Optional[str]
     cached_v3: Optional[str]
+    is_explanatory_comment: bool = False
     _good_moves_set: Optional[frozenset] = None
 
 
@@ -134,6 +135,11 @@ class TrainingManager:
             "leadup_show_once_per_session": True,
             "leadup_new_moves_mode": "always_from_start",
             "leadup_skip_style": "instant",
+            # Comment Auto-Collapse (all toggles OFF by default)
+            "comment_collapse_before_variation_enabled": False,
+            "comment_collapse_ancestors_enabled": False,
+            "comment_collapse_session_duplicates_enabled": False,
+            "comment_collapse_min_length": 150,
             # Online Games Review (Lichess & Chess.com) — per-profile settings
             "profile_session_count": 0,
             "game_sync_enabled": False,
@@ -154,6 +160,8 @@ class TrainingManager:
         
         # Optimization Caches
         self._session_variation_seen_counts: Dict[Tuple[str, str], int] = {}
+        self._session_seen_comments: set[Tuple[str, str]] = set()
+        self._seen_comments_cache: Optional[set[Tuple[str, str]]] = None
         self._variation_move_ids = set()
         self._active_filter_name = None
         self._forward_moves_cache = None
@@ -577,6 +585,7 @@ class TrainingManager:
         if not target_repo: return False, "Kein Repertoire aktiv."
         try:
             num_deleted = self.user_session.query(TrainingData).filter(TrainingData.repertoire_name == target_repo).delete(synchronize_session=False)
+            self.user_session.query(UserSeenComment).filter(UserSeenComment.repertoire_name == target_repo).delete(synchronize_session=False)
             settings = self.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=target_repo).first()
             if settings:
                 settings.last_dist_json = None
@@ -588,6 +597,9 @@ class TrainingManager:
             # Invalidate caches
             self._td_cache = None
             self._norm_td_cache = None
+            if self._seen_comments_cache is not None:
+                self._seen_comments_cache = {k for k in self._seen_comments_cache if k[0] != target_repo}
+            self._session_seen_comments = {k for k in self._session_seen_comments if k[0] != target_repo}
             self._cached_elo = None
             self._last_stats_cache = None
             if self._all_user_settings_cache is not None:
@@ -601,6 +613,77 @@ class TrainingManager:
         except Exception as e:
             self.user_session.rollback()
             return False, f"Fehler: {e}"
+
+    def _ensure_seen_comments_cache(self) -> set[Tuple[str, str]]:
+        if self._seen_comments_cache is not None:
+            return self._seen_comments_cache
+        cache: set[Tuple[str, str]] = set()
+        if not is_free_training_profile(self.profile_name) and self.user_session is not None:
+            try:
+                rows = self.user_session.query(UserSeenComment.repertoire_name, UserSeenComment.fen).all()
+                cache = {(r[0], r[1]) for r in rows}
+            except Exception as e:
+                logger.warning(f"Failed to load seen comments cache: {e}")
+        self._seen_comments_cache = cache
+        return cache
+
+    def has_seen_explanatory_comment(self, repo_name: str, fen: str) -> bool:
+        if not repo_name or not fen:
+            return False
+        key = (repo_name, _norm_fen4(fen))
+        if is_free_training_profile(self.profile_name):
+            return key in self._session_seen_comments
+        return key in self._ensure_seen_comments_cache()
+
+    def mark_explanatory_comment_seen(self, repo_name: str, fen: str) -> None:
+        if not repo_name or not fen:
+            return
+        norm_fen = _norm_fen4(fen)
+        key = (repo_name, norm_fen)
+        self._session_seen_comments.add(key)
+        if is_free_training_profile(self.profile_name):
+            return
+        cache = self._ensure_seen_comments_cache()
+        if key in cache:
+            return
+        cache.add(key)
+        if self.user_session is None:
+            return
+        try:
+            exists = (
+                self.user_session.query(UserSeenComment.id)
+                .filter_by(repertoire_name=repo_name, fen=norm_fen)
+                .first()
+            )
+            if not exists:
+                self.user_session.add(UserSeenComment(repertoire_name=repo_name, fen=norm_fen))
+                commit_with_retry(self.user_session)
+        except Exception as e:
+            try:
+                self.user_session.rollback()
+            except Exception:
+                pass
+            logger.warning(f"Failed to persist seen explanatory comment: {e}")
+
+    def has_seen_comment_in_session(self, repo_name: str, fen: str) -> bool:
+        if not repo_name or not fen:
+            return False
+        return (repo_name, _norm_fen4(fen)) in self._session_seen_comments
+
+    def mark_comment_seen_in_session(self, repo_name: str, fen: str) -> None:
+        if not repo_name or not fen:
+            return
+        self._session_seen_comments.add((repo_name, _norm_fen4(fen)))
+
+    def get_move_srs_box(self, from_fen: str, uci: str) -> int:
+        if not from_fen or not uci:
+            return 0
+        try:
+            self._ensure_td_cache()
+            td = self._norm_td_cache.get((_norm_fen4(from_fen), uci)) if self._norm_td_cache is not None else None
+            return int(td.box or 0) if td is not None else 0
+        except Exception:
+            return 0
 
     def rename_repertoire_in_user_data(self, old_name: str, new_name: str) -> Tuple[bool, str]:
         """
@@ -709,8 +792,10 @@ class TrainingManager:
             cur.execute("SELECT value FROM metadata WHERE key = 'color'")
             c_row = cur.fetchone()
             side = (c_row[0] if c_row and c_row[0] else 'w').lower()
+            pos_cols = {r[1] for r in cur.execute("PRAGMA table_info(positions)").fetchall()}
+            expl_expr = "COALESCE(is_explanatory_comment, 0)" if "is_explanatory_comment" in pos_cols else "0"
             pos_rows = cur.execute(
-                "SELECT id, fen, comment, good_moves, variation_1, variation_2, variation_3, cached_v1, cached_v2, cached_v3 FROM positions"
+                f"SELECT id, fen, comment, good_moves, variation_1, variation_2, variation_3, cached_v1, cached_v2, cached_v3, {expl_expr} FROM positions"
             ).fetchall()
             move_rows = cur.execute(
                 "SELECT id, from_position_id, to_position_id, uci, san, priority_score, nag FROM moves ORDER BY COALESCE(priority_score, 0.0) DESC"
@@ -727,7 +812,7 @@ class TrainingManager:
                 except Exception:
                     pass
 
-        pos_cache = {r[0]: _CachedPosition(*r) for r in pos_rows}
+        pos_cache = {r[0]: _CachedPosition(*r[:10], bool(r[10])) for r in pos_rows}
         forward_moves_cache: Dict[int, list] = {}
         move_parent_cache: Dict[int, list] = {}
         move_by_id_cache: Dict[int, _CachedMove] = {}
@@ -955,12 +1040,14 @@ class TrainingManager:
             repo_sess = self.repertoire_manager.repo_session
             if isinstance(repo_sess, Session):
                 conn = repo_sess.connection()
+                pos_cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(positions)").fetchall()}
+                expl_expr = "COALESCE(is_explanatory_comment, 0)" if "is_explanatory_comment" in pos_cols else "0"
                 pos_rows = conn.exec_driver_sql(
-                    "SELECT id, fen, comment, good_moves, variation_1, variation_2, variation_3, cached_v1, cached_v2, cached_v3 FROM positions"
+                    f"SELECT id, fen, comment, good_moves, variation_1, variation_2, variation_3, cached_v1, cached_v2, cached_v3, {expl_expr} FROM positions"
                 ).fetchall()
                 pos_cache = self._pos_cache
                 for r in pos_rows:
-                    pos_cache[r[0]] = _CachedPosition(*r)
+                    pos_cache[r[0]] = _CachedPosition(*r[:10], bool(r[10]))
                 move_rows = conn.exec_driver_sql(
                     "SELECT id, from_position_id, to_position_id, uci, san, priority_score, nag FROM moves ORDER BY COALESCE(priority_score, 0.0) DESC"
                 ).fetchall()

@@ -60,6 +60,19 @@ class TreeNavigationService:
                 LIMIT 1
             """
 
+        try:
+            pos_cols = {
+                r[1]
+                for r in self.repo_session.execute(text("PRAGMA table_info(positions)")).fetchall()
+            }
+        except Exception:
+            pos_cols = set()
+        expl_sql = (
+            "COALESCE(p.is_explanatory_comment, 0) AS is_explanatory_comment"
+            if "is_explanatory_comment" in pos_cols
+            else "0 AS is_explanatory_comment"
+        )
+
         # Recursive CTE to find all ancestor moves
         # We start from move_id and work backwards
         query = text(f"""
@@ -74,7 +87,9 @@ class TreeNavigationService:
                 WHERE m.id = ({best_parent_subquery})
                 LIMIT 50 -- Safety limit for depth
             )
-            SELECT a.*, p.fen, p.comment
+            SELECT a.*, p.fen, p.comment, {expl_sql},
+                   p.variation_1, p.variation_2, p.variation_3,
+                   p.cached_v1, p.cached_v2, p.cached_v3
             FROM ancestors a
             JOIN positions p ON a.to_id = p.id
             ORDER BY a.level DESC
@@ -89,7 +104,14 @@ class TreeNavigationService:
                     'uci': r.uci, 
                     'fen': r.fen, 
                     'comment': r.comment,
-                    'nag': r.nag
+                    'nag': r.nag,
+                    'is_explanatory_comment': bool(r.is_explanatory_comment),
+                    'variation_1': r.variation_1,
+                    'variation_2': r.variation_2,
+                    'variation_3': r.variation_3,
+                    'cached_v1': r.cached_v1,
+                    'cached_v2': r.cached_v2,
+                    'cached_v3': r.cached_v3,
                 })
             return history
         except Exception as e:

@@ -211,9 +211,9 @@ class GameReviewDialog(QDialog):
             }}
             QPushButton:hover {{ background-color: #b84700; }}
             QPushButton:disabled {{
-                background-color: {'#2c323e' if is_dark_mode() else '#e2d9cd'};
-                color: {'#94a3b8' if is_dark_mode() else '#8d6e63'};
-                border: {'1px solid #3d4454' if is_dark_mode() else 'none'};
+                background-color: {'#2c323e' if is_dark_mode() else '#ece6dc'};
+                color: {'#94a3b8' if is_dark_mode() else '#6d5349'};
+                border: {'1px solid #3d4454' if is_dark_mode() else '1px solid #d5cab9'};
             }}
         """)
         self.btn_drill_all.clicked.connect(self._on_drill_all)

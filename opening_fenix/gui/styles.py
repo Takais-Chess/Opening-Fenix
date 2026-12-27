@@ -2120,7 +2120,7 @@ def get_bw_glass_style():
         left: {scale(4)}px; 
         top: {scale(2)}px;
         padding: 0 {scale(4)}px; 
-        color: #475569;
+        color: #334155;
         font-weight: 700;
         font-size: {scale(11)}px;
         background-color: transparent;

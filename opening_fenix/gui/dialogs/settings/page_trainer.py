@@ -938,7 +938,182 @@ class TrainerPagesMixin:
 
         self._update_leadup_controls_state()
         layout.addWidget(g_leadup)
+
+        # 5. Comment Display (Auto-Collapse) Card
+        from opening_fenix.gui.styles import COLORS
+
+        g_comments = QGroupBox(tr_widget("settings.comment_collapse_title", "💬 Kommentar-Anzeige (Automatisches Einklappen)"))
+        v_comments = QVBoxLayout(g_comments)
+        v_comments.setSpacing(0)
+
+        lbl_collapse_intro = QLabel(
+            tr_ui(
+                "settings.comment_collapse_intro",
+                "Lange Stellungskommentare (z. B. Einführungstexte am Anfang einer Eröffnung) erscheinen im Trainer oft bei jeder einzelnen Variante wieder. Hier kannst du festlegen, wann Stellungskommentare automatisch auf eine Zeile mit „...“ verkürzt werden – ein Klick darauf zeigt jederzeit wieder den ganzen Text.",
+            )
+        )
+        lbl_collapse_intro.setWordWrap(True)
+        lbl_collapse_intro.setStyleSheet(
+            f"font-size: {scale(12)}px; color: {COLORS['light_text']}; background: transparent; border: none;"
+        )
+        v_comments.addWidget(lbl_collapse_intro)
+        v_comments.addSpacing(scale(8))
+
+        # Interactive example preview box
+        example_frame = QFrame()
+        example_frame.setObjectName("CommentCollapseExampleBox")
+        example_frame.setStyleSheet(
+            f"#CommentCollapseExampleBox {{"
+            f" background-color: {COLORS['dark_beige']};"
+            f" border: 1px solid {COLORS['border']};"
+            f" border-radius: {scale(8)}px;"
+            f"}}"
+        )
+        ex_layout = QVBoxLayout(example_frame)
+        ex_layout.setContentsMargins(scale(12), scale(10), scale(12), scale(10))
+        ex_layout.setSpacing(scale(6))
+
+        lbl_ex_header = QLabel(
+            tr_ui("settings.collapse_example_header", "💡 Beispiel im Trainer (klicke auf „...“ zum Ausprobieren):")
+        )
+        lbl_ex_header.setWordWrap(True)
+        lbl_ex_header.setStyleSheet(
+            f"font-weight: 700; font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent; border: none;"
+        )
+        ex_layout.addWidget(lbl_ex_header)
+
+        self._collapse_example_expanded = False
+        self.lbl_collapse_example_preview = QLabel()
+        self.lbl_collapse_example_preview.setWordWrap(True)
+        self.lbl_collapse_example_preview.setTextFormat(Qt.TextFormat.RichText)
+        self.lbl_collapse_example_preview.setOpenExternalLinks(False)
+        self.lbl_collapse_example_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
+        self.lbl_collapse_example_preview.setStyleSheet(
+            f"font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent; border: none;"
+        )
+        self.lbl_collapse_example_preview.linkActivated.connect(lambda _link: self._toggle_collapse_example_preview())
+        self._update_collapse_example_preview()
+        ex_layout.addWidget(self.lbl_collapse_example_preview)
+
+        lbl_ex_hint = QLabel(
+            tr_ui(
+                "settings.collapse_example_hint",
+                "Tipp: Kommentare, die im Creator als „📖 Erklärend“ markiert sind, erscheinen beim ersten Mal immer komplett und klappen danach automatisch ein. Die Regeln unten gelten zusätzlich für alle normalen Kommentare.",
+            )
+        )
+        lbl_ex_hint.setWordWrap(True)
+        lbl_ex_hint.setStyleSheet(
+            f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent; border: none;"
+        )
+        ex_layout.addWidget(lbl_ex_hint)
+        v_comments.addWidget(example_frame)
+        v_comments.addSpacing(scale(8))
+
+        enable_label = tr_widget("settings.chk_collapse_enable", "Aktivieren")
+        ctrl_width = scale(140)
+
+        self.chk_collapse_before_var = QCheckBox(enable_label)
+        self.chk_collapse_before_var.setMinimumWidth(ctrl_width)
+        self.chk_collapse_before_var.setChecked(bool(self.get_setting("comment_collapse_before_variation_enabled", False)))
+        self.chk_collapse_before_var.toggled.connect(self._on_collapse_before_var_toggled)
+        v_comments.addWidget(self._make_hairline_row(
+            tr_ui("settings.collapse_before_var_title", "Lange Einleitungen vor einer Variante:"),
+            tr_ui(
+                "settings.collapse_before_var_sub",
+                "Verkürzt lange Grundlagentexte auf frühen Zügen, die noch vor dem Start der aktuellen Variante liegen. Beispiel: Du trainierst die „Vorstoßvariante“ (3. e5) – dann wird ein langer Einführungstext auf 1... c6 („Caro-Kann“) auf eine Zeile eingeklappt.",
+            ),
+            self.chk_collapse_before_var,
+        ))
+
+        self.spin_collapse_min_len = NoWheelSpinBox()
+        self.spin_collapse_min_len.setRange(40, 1000)
+        self.spin_collapse_min_len.setSingleStep(10)
+        self.spin_collapse_min_len.setMinimumWidth(ctrl_width)
+        self.spin_collapse_min_len.setSuffix(tr_ui("settings.collapse_min_len_suffix", " Zeichen"))
+        self.spin_collapse_min_len.setValue(int(self.get_setting("comment_collapse_min_length", 150)))
+        self.spin_collapse_min_len.setEnabled(self.chk_collapse_before_var.isChecked())
+        self.spin_collapse_min_len.valueChanged.connect(
+            lambda v: self.set_setting("comment_collapse_min_length", int(v))
+        )
+        v_comments.addWidget(self._make_hairline_row(
+            tr_ui("settings.collapse_min_len_label", "↳ Ab wann ein Text als „lang“ gilt:"),
+            tr_ui(
+                "settings.collapse_min_len_sub",
+                "Gilt für die Option „Lange Einleitungen“ darüber. Kurze taktische Hinweise (z. B. „Auf Da5+ achten!“) bleiben immer vollständig sichtbar.",
+            ),
+            self.spin_collapse_min_len,
+        ))
+
+        self.chk_collapse_ancestors = QCheckBox(enable_label)
+        self.chk_collapse_ancestors.setMinimumWidth(ctrl_width)
+        self.chk_collapse_ancestors.setChecked(bool(self.get_setting("comment_collapse_ancestors_enabled", False)))
+        self.chk_collapse_ancestors.toggled.connect(
+            lambda c: self.set_setting("comment_collapse_ancestors_enabled", bool(c))
+        )
+        v_comments.addWidget(self._make_hairline_row(
+            tr_ui("settings.collapse_ancestors_title", "Frühere Züge im Zugverlauf:"),
+            tr_ui(
+                "settings.collapse_ancestors_sub",
+                "Klappt alle Kommentare auf den Zügen vor dem aktuellen Trainingszug ein, damit nur der Kommentar zum gerade gespielten Zug im Fokus steht. Beispiel: Bei Zug 6 werden die Kommentare von Zug 1–5 eingeklappt.",
+            ),
+            self.chk_collapse_ancestors,
+        ))
+
+        self.chk_collapse_session_dup = QCheckBox(enable_label)
+        self.chk_collapse_session_dup.setMinimumWidth(ctrl_width)
+        self.chk_collapse_session_dup.setChecked(bool(self.get_setting("comment_collapse_session_duplicates_enabled", False)))
+        self.chk_collapse_session_dup.toggled.connect(
+            lambda c: self.set_setting("comment_collapse_session_duplicates_enabled", bool(c))
+        )
+        v_comments.addWidget(self._make_hairline_row(
+            tr_ui("settings.collapse_session_dup_title", "Wiederholungen in derselben Sitzung:"),
+            tr_ui(
+                "settings.collapse_session_dup_sub",
+                "Zeigt jeden Kommentar beim ersten Auftreten in deiner laufenden Trainingssitzung komplett. Kommt dieselbe Stellung in einer anderen Variante erneut vor, wird er für den Rest der Sitzung eingeklappt.",
+            ),
+            self.chk_collapse_session_dup,
+            is_last=True,
+        ))
+
+        layout.addWidget(g_comments)
         layout.addStretch()
+
+    def _toggle_collapse_example_preview(self):
+        self._collapse_example_expanded = not getattr(self, "_collapse_example_expanded", False)
+        self._update_collapse_example_preview()
+
+    def _update_collapse_example_preview(self):
+        lbl = getattr(self, "lbl_collapse_example_preview", None)
+        if lbl is None:
+            return
+        from opening_fenix.gui.styles import COLORS
+
+        link_style = f"color: {COLORS['burnt_orange']}; font-weight: bold; text-decoration: none;"
+        if getattr(self, "_collapse_example_expanded", False):
+            full_text = tr_ui(
+                "settings.collapse_example_full",
+                "Die Caro-Kann-Verteidigung gehört zu den solidesten Antworten auf 1. e4. Schwarz bereitet den Vorstoß d5 vor und hält im Gegensatz zur Französischen Verteidigung den Läufer auf c8 offen. Das einzige Problem ist der etwas geringere Raum – genau das nutzen wir in diesem Kapitel aus.",
+            )
+            lbl.setText(
+                f"<b>1.</b> <span style='color:{COLORS['brown_text']}; font-weight:bold;'>e4 c6</span>"
+                f"<div style='font-style: italic; color: {COLORS['light_text']}; margin-left: 14px; margin-top: 2px;'>"
+                f"{full_text} <a href='toggle' style='{link_style}'>▴</a></div>"
+            )
+        else:
+            collapsed_text = tr_ui(
+                "settings.collapse_example_collapsed",
+                "Die Caro-Kann-Verteidigung gehört zu den solidesten Antworten auf 1. e4",
+            )
+            lbl.setText(
+                f"<b>1.</b> <span style='color:{COLORS['brown_text']}; font-weight:bold;'>e4 c6</span>"
+                f"<div style='font-style: italic; color: {COLORS['light_text']}; margin-left: 14px; margin-top: 2px;'>"
+                f"📖 {collapsed_text} <a href='toggle' style='{link_style}'>...</a></div>"
+            )
+
+    def _on_collapse_before_var_toggled(self, checked: bool):
+        self.set_setting("comment_collapse_before_variation_enabled", bool(checked))
+        if hasattr(self, "spin_collapse_min_len") and self.spin_collapse_min_len is not None:
+            self.spin_collapse_min_len.setEnabled(bool(checked))
 
     def _on_leadup_mode_changed(self):
         self.set_setting("leadup_skip_mode", self.combo_leadup_mode.currentData())

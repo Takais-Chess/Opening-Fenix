@@ -64,6 +64,16 @@ class EditorPanelMixin:
             if hasattr(self, 'update_hole_data_warning'):
                 self.update_hole_data_warning()
 
+    def on_toggle_explanatory_comment(self, checked: bool):
+        if not self._is_ui_valid() or not getattr(self, "backend", None):
+            return
+        fen = self.board_widget.board.fen()
+        ok = self.backend.set_position_explanatory_comment(fen, bool(checked))
+        if not ok and hasattr(self, "btn_explanatory_comment") and self.btn_explanatory_comment is not None:
+            self.btn_explanatory_comment.blockSignals(True)
+            self.btn_explanatory_comment.setChecked(False)
+            self.btn_explanatory_comment.blockSignals(False)
+
     def _on_splitter_moved(self, pos=None, index=None):
         self._auto_size_board = False
         ctrl = getattr(self, '_board_corner_controller', None)
@@ -843,8 +853,8 @@ class EditorPanelMixin:
             self.btn_lang_comment.setText(f"🌐 {all_btn_text}")
             self.btn_lang_comment.setStyleSheet(f"""
                 QPushButton {{
-                    background-color: {COLORS['glass_bg']};
-                    border: 1px solid {COLORS['glass_border']};
+                    background-color: {COLORS['white']};
+                    border: 1px solid {COLORS['border']};
                     border-radius: {scale(4)}px;
                     font-weight: bold;
                     font-size: {scale(13)}px;
@@ -852,7 +862,7 @@ class EditorPanelMixin:
                     padding: 0px {scale(6)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: rgba(255, 255, 255, 0.7);
+                    background-color: {COLORS['dark_beige']};
                 }}
             """)
             self.btn_lang_comment.setToolTip(tr_ui("creator.lang_all_tooltip", "Kommentar-Sprache: Alle Sprachen ([:de] ... [:en] ...)"))
@@ -896,8 +906,8 @@ class EditorPanelMixin:
             # Normal lowkey style matching SymbolButton
             self.btn_lang_comment.setStyleSheet(f"""
                 QPushButton {{
-                    background-color: {COLORS['glass_bg']};
-                    border: 1px solid {COLORS['glass_border']};
+                    background-color: {COLORS['white']};
+                    border: 1px solid {COLORS['border']};
                     border-radius: {scale(4)}px;
                     font-weight: bold;
                     font-size: {scale(13)}px;
@@ -905,7 +915,7 @@ class EditorPanelMixin:
                     padding: 0px {scale(6)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: rgba(255, 255, 255, 0.7);
+                    background-color: {COLORS['dark_beige']};
                 }}
             """)
             self.btn_lang_comment.setToolTip(tr_ui("creator.lang_select_tooltip", "Kommentar-Sprache wählen (Aktuell: {code_str})", code_str=code_str))
@@ -1834,6 +1844,12 @@ class EditorPanelMixin:
             
             self.update_comment_lang_button_style()
             self.update_symbol_buttons_style(self.get_current_position_eval_symbol())
+            if hasattr(self, 'btn_explanatory_comment') and self.btn_explanatory_comment is not None:
+                self.btn_explanatory_comment.blockSignals(True)
+                has_pos = bool(d and isinstance(d, dict) and d.get('id') is not None)
+                self.btn_explanatory_comment.setEnabled(has_pos)
+                self.btn_explanatory_comment.setChecked(bool(d.get('is_explanatory_comment', False)) if has_pos else False)
+                self.btn_explanatory_comment.blockSignals(False)
             
             # Ensure visibility is updated after text changes
             self._update_variant_visibility()
