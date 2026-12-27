@@ -2,6 +2,11 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.17] - 2026-12-27
+
+### Fixed
+- **Chessboard Border Visual Fix**: Removed the unintended inner rectangle box around the chessboard inside `#BoardPanel` by restoring transparent board padding and zero panel margins while preserving all 120 Hz+ piece-dragging and animation optimizations.
+
 ## [1.4.16] - 2026-12-27
 
 ### Added & Improved

@@ -702,7 +702,7 @@ class MainWindow(QMainWindow):
         self.board_panel = AspectRatioFrame()
         self.board_panel.setObjectName("BoardPanel")
         board_inner_layout = QVBoxLayout(self.board_panel)
-        board_inner_layout.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
+        board_inner_layout.setContentsMargins(0, 0, 0, 0)
         self.board_widget = ChessBoardWidget(self)
         self.board_widget.move_executed.connect(self.check_user_move)
         self.board_widget.board_clicked.connect(self.on_board_click_start)

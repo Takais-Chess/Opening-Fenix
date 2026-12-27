@@ -834,7 +834,6 @@ class ChessBoardWidget(QWidget):
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self.setMouseTracking(True)
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
 
         self.corner_resize_enabled = False
         self._is_corner_resizing = False
@@ -2101,52 +2100,20 @@ class ChessBoardWidget(QWidget):
             row = r if self.flipped else 7 - r
             self.draw_piece(painter, piece, col, row, square_size)
 
-    def _resolve_opaque_bg_color(self) -> QColor:
-        """Returns the exact opaque background color behind the board widget for WA_OpaquePaintEvent."""
-        parent = self.parentWidget()
-        if parent is not None and parent.objectName() == "BoardPanel":
-            try:
-                from opening_fenix.gui.styles import COLORS
-                base = QColor(COLORS.get("beige", "#fdf6e3"))
-                glass = COLORS.get("glass_bg", "")
-                if glass.startswith("rgba(") and glass.endswith(")"):
-                    parts = [p.strip() for p in glass[5:-1].split(",")]
-                    if len(parts) == 4:
-                        r, g, b, a = int(parts[0]), int(parts[1]), int(parts[2]), float(parts[3])
-                        inv = 1.0 - a
-                        return QColor(
-                            int(round(r * a + base.red() * inv)),
-                            int(round(g * a + base.green() * inv)),
-                            int(round(b * a + base.blue() * inv)),
-                            255,
-                        )
-                c = QColor(glass)
-                if c.isValid():
-                    c.setAlpha(255)
-                    return c
-                return base
-            except Exception:
-                pass
-        c = self.palette().color(self.backgroundRole())
-        c.setAlpha(255)
-        return c
-
     def _ensure_squares_pixmap(self, w_px, h_px, dpr, rem_dx_phys, rem_dy_phys, x_offset, y_offset, square_size):
-        """Caches the static opaque 8x8 checkerboard squares layer so snapshots avoid 64 rect fills per move."""
-        bg_color = self._resolve_opaque_bg_color()
+        """Caches the static 8x8 checkerboard squares layer so snapshots avoid 64 rect fills per move."""
         key = (
             w_px, h_px, round(dpr, 4),
             round(rem_dx_phys, 4), round(rem_dy_phys, 4),
             round(x_offset, 4), round(y_offset, 4), round(square_size, 4),
             self.light_color.rgba(), self.dark_color.rgba(),
-            bg_color.rgba(),
         )
         if self._squares_pixmap is not None and self._squares_pixmap_key == key:
             return self._squares_pixmap
 
         sq_pm = QPixmap(w_px, h_px)
         sq_pm.setDevicePixelRatio(dpr)
-        sq_pm.fill(bg_color)
+        sq_pm.fill(Qt.GlobalColor.transparent)
         p = QPainter(sq_pm)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         p.translate(rem_dx_phys / dpr + x_offset, rem_dy_phys / dpr + y_offset)
@@ -2311,8 +2278,7 @@ class ChessBoardWidget(QWidget):
                 patched = True
 
         if not patched:
-            if buf_reallocated or snapshot.hasAlphaChannel():
-                snapshot.fill(self._resolve_opaque_bg_color())
+            snapshot.fill(Qt.GlobalColor.transparent)
             painter = QPainter(snapshot)
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
@@ -2536,7 +2502,6 @@ class ChessBoardWidget(QWidget):
                 ox = -rem_dx_phys / dpr
                 oy = -rem_dy_phys / dpr
                 clip_rect = event.rect() if event is not None else QRect()
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, False)
                 if (
                     not clip_rect.isEmpty()
@@ -2553,7 +2518,6 @@ class ChessBoardWidget(QWidget):
                     painter.drawPixmap(t_rect, self._board_snapshot, s_rect)
                 else:
                     painter.drawPixmap(QPointF(ox, oy), self._board_snapshot)
-                painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 needs_coords = (
                     clip_rect.isEmpty()

@@ -723,7 +723,7 @@ class CreatorWindow(
         self.board_panel = AspectRatioFrame()
         self.board_panel.setObjectName("BoardPanel")
         board_layout = QVBoxLayout(self.board_panel)
-        board_layout.setContentsMargins(scale(6), scale(6), scale(6), scale(6))
+        board_layout.setContentsMargins(0, 0, 0, 0)
         self.board_widget = ChessBoardWidget(self)
         self.board_widget.clear_drawings_on_left_click = False
         self.board_widget.move_executed.connect(self.on_board_move)
