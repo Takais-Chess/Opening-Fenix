@@ -186,6 +186,11 @@ def prewarm_priority_repertoire_assets(
             predecode_scaled_qimage(None, sz_card, sz_card)
             for repo_name in priority_repos:
                 get_repertoire_card_meta_fast(repo_name)
+                try:
+                    from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast
+                    get_repertoire_lichess_elos_fast(repo_name)
+                except Exception:
+                    pass
                 cov = get_repertoire_cover_path(repo_name)
                 if cov:
                     predecode_repo_thumb_qimage(cov, sz_thumb, sz_thumb)
@@ -425,21 +430,10 @@ class RepertoireConfigCard(QFrame):
         self.combo_level.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_level.setMinimumWidth(scale(120))
         self.combo_level.setFixedHeight(scale(32))
-        from opening_fenix.core.services.repertoire_core_service import get_repertoire_card_meta_fast
-        prefetched_levels, prefetched_langs = get_repertoire_card_meta_fast(self.repo_name)
-        self.populate_levels(prefetched_levels=prefetched_levels)
-        self.lbl_elo.setText(f"🎓 {self.get_selected_level_elo()} Elo")
-        self.combo_level.currentIndexChanged.connect(self.on_level_changed)
-        self.info_layout.addWidget(self.combo_level)
-
         self.combo_lang = NoWheelComboBox()
         self.combo_lang.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_lang.setMinimumWidth(scale(120))
         self.combo_lang.setFixedHeight(scale(32))
-        self.populate_comment_languages(prefetched_langs=prefetched_langs)
-        self.combo_lang.currentIndexChanged.connect(self.on_lang_changed)
-        self.info_layout.addWidget(self.combo_lang)
-
         # Opponent-Elo switch: only exists for multi-Elo courses, single-Elo cards look unchanged
         self.combo_prio_elo = NoWheelComboBox()
         self.combo_prio_elo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
@@ -449,7 +443,14 @@ class RepertoireConfigCard(QFrame):
             "open_training.card_prio_elo_tooltip",
             "Gegner-Stärke, nach der die Zugreihenfolge gewichtet wird."
         ))
-        self.populate_priority_elos()
+
+        self._meta_loaded = False
+        if self.is_active:
+            self.ensure_meta_loaded()
+        self.combo_level.currentIndexChanged.connect(self.on_level_changed)
+        self.info_layout.addWidget(self.combo_level)
+        self.combo_lang.currentIndexChanged.connect(self.on_lang_changed)
+        self.info_layout.addWidget(self.combo_lang)
         self.combo_prio_elo.currentIndexChanged.connect(self.on_prio_elo_changed)
         self.info_layout.addWidget(self.combo_prio_elo)
         
@@ -577,6 +578,22 @@ class RepertoireConfigCard(QFrame):
         else:
             self.setMinimumHeight(scale(78))
             self.setMaximumHeight(scale(78))
+
+    def ensure_meta_loaded(self):
+        """Lazily loads level, comment language, and priority-Elo metadata on first activation."""
+        if getattr(self, "_meta_loaded", False):
+            return
+        self._meta_loaded = True
+        from opening_fenix.core.services.repertoire_core_service import get_repertoire_card_meta_fast
+        prefetched_levels, prefetched_langs = get_repertoire_card_meta_fast(self.repo_name)
+        self.combo_level.blockSignals(True)
+        self.combo_lang.blockSignals(True)
+        self.populate_levels(prefetched_levels=prefetched_levels)
+        self.lbl_elo.setText(f"🎓 {self.get_selected_level_elo()} Elo")
+        self.populate_comment_languages(prefetched_langs=prefetched_langs)
+        self.combo_level.blockSignals(False)
+        self.combo_lang.blockSignals(False)
+        self.populate_priority_elos()
 
     def populate_priority_elos(self):
         from opening_fenix.core.services.repertoire_core_service import get_repertoire_lichess_elos_fast

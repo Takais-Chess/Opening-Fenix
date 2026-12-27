@@ -351,3 +351,106 @@ def test_warm_rgba_banner_remap_and_icon_size(qapp):
         assert not pix.isNull()
         assert pix.deviceIndependentSize().width() == px_expected
         assert pix.deviceIndependentSize().height() == px_expected
+
+
+def test_splitter_handle_is_transparent_in_dark_mode(qapp):
+    from opening_fenix.gui.styles import get_dark_global_stylesheet
+
+    dark_global = get_dark_global_stylesheet()
+    assert "QSplitter::handle {" in dark_global
+    handle_block = dark_global.split("QSplitter::handle {", 1)[1].split("}", 1)[0]
+    assert "background-color: transparent" in handle_block
+    assert "#353b48" not in handle_block
+
+    setup_app_palette(qapp, dark_mode=True)
+    main_ss = get_main_window_style()
+    assert "QSplitter::handle {" in main_ss
+    main_handle_block = main_ss.split("QSplitter::handle {", 1)[1].split("}", 1)[0]
+    assert "background-color: transparent" in main_handle_block
+
+
+def test_dark_mode_text_hex_mappings_and_export_disabled_combobox(qapp):
+    from opening_fenix.gui.styles import (
+        get_export_dialog_style,
+        transform_html_colors_for_dark_mode,
+        transform_qss_for_dark_mode,
+    )
+
+    qss = "QLabel { color: #065f46; } QPushButton { color: #c93b2b; } QTextBrowser { color: #1f2328; }"
+    dark_qss = transform_qss_for_dark_mode(qss)
+    assert "#6ee7b7" in dark_qss
+    assert "#fca5a5" in dark_qss
+    assert "#e5e7eb" in dark_qss
+
+    html = '<p style="color: #1f2328;">Release notes</p><span style="color: #065f46;">OK</span>'
+    dark_html = transform_html_colors_for_dark_mode(html)
+    assert "#e5e7eb" in dark_html
+    assert "#6ee7b7" in dark_html
+
+    set_dark_mode(True)
+    export_ss = get_export_dialog_style()
+    disabled_block = export_ss.split("QComboBox:disabled {", 1)[1].split("}", 1)[0]
+    assert "#6b7280" in disabled_block
+    assert "rgba(62, 39, 35, 0.45)" not in disabled_block
+
+
+def test_update_dialogs_render_dark_changelog_html(qapp):
+    from opening_fenix.gui.dialogs.stockfish_update_dialog import StockfishUpdateDialog
+    from opening_fenix.gui.dialogs.update_dialog import UpdateDialog
+
+    setup_app_palette(qapp, dark_mode=True)
+    release = {"tag_name": "v9.9.9", "body": "### Highlights\n- Dark changelog test"}
+
+    d1 = UpdateDialog(release)
+    d2 = StockfishUpdateDialog(release)
+    try:
+        for dlg in (d1, d2):
+            ss = dlg.txt_notes.styleSheet()
+            assert "#1e222a" in ss
+            assert "background-color: #ffffff" not in ss
+            html = dlg.txt_notes.toHtml().lower()
+            assert "#ffffff" not in html
+            assert "#1e222a" in html
+            assert "#e5e7eb" in html
+    finally:
+        d1.close()
+        d2.close()
+
+
+def test_custom_painted_widgets_render_in_light_and_dark_mode(qapp):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtGui import QPixmap
+
+    from opening_fenix.creator.tabs.analysis_database_panel import SectionDividerSplitter
+    from opening_fenix.gui.dialogs.stats_dialog import BoxDistributionBar
+    from opening_fenix.gui.widgets.controls import ToggleSwitch
+
+    for dark in (False, True):
+        set_dark_mode(dark)
+
+        sw = ToggleSwitch()
+        sw.resize(44, 24)
+        pm = QPixmap(sw.size())
+        sw.render(pm)
+        assert not pm.isNull()
+        sw.setChecked(True)
+        sw.render(pm)
+        sw.deleteLater()
+
+        bar = BoxDistributionBar()
+        bar.resize(160, 16)
+        pm_bar = QPixmap(bar.size())
+        bar.render(pm_bar)  # empty state
+        bar.update_distribution({1: 2, 3: 5}, unlearned=4, total_trainable=11)
+        bar.render(pm_bar)  # populated + unlearned state
+        assert not pm_bar.isNull()
+        bar.deleteLater()
+
+        splitter = SectionDividerSplitter(Qt.Orientation.Vertical)
+        handle = splitter.createHandle()
+        handle.resize(200, 14)
+        pm_h = QPixmap(handle.size())
+        handle.render(pm_h)
+        assert not pm_h.isNull()
+        handle.deleteLater()
+        splitter.deleteLater()

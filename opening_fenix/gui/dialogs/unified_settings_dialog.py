@@ -459,10 +459,15 @@ class UnifiedSettingsDialog(
         # Re-synchronize live tab configuration and appearance controls without firing change signals
         self.sync_creator_tab_checkboxes()
         self.sync_appearance_controls()
-        if self._is_page_built(getattr(self, 'page_keybindings', None)):
-            self._reload_keybindings_page()
-        if self._is_page_built(getattr(self, 'page_trainer_online_games', None)):
-            self.refresh_online_games_page()
+        cur_page = self.pages.currentWidget() if hasattr(self, 'pages') and self.pages else None
+        for attr, flag, fn in (
+            ('page_keybindings', '_keybindings_dirty', self._reload_keybindings_page),
+            ('page_trainer_online_games', '_online_games_dirty', self.refresh_online_games_page),
+        ):
+            pg = getattr(self, attr, None)
+            if self._is_page_built(pg):
+                setattr(self, flag, cur_page != pg)
+                if cur_page == pg: fn()
 
     def sync_creator_tab_checkboxes(self):
         """Synchronizes tab checkboxes with the live creator_active_tabs config without triggering save signals."""
@@ -1860,8 +1865,11 @@ class UnifiedSettingsDialog(
                 if getattr(self, '_trainer_cards_dirty', False):
                     self._trainer_cards_dirty = False
                     self.refresh_trainer_repertoire_cards()
-                    if hasattr(self, 'update_trainer_card_selection_highlights'):
-                        self.update_trainer_card_selection_highlights()
+                    if hasattr(self, 'update_trainer_card_selection_highlights'): self.update_trainer_card_selection_highlights()
+            elif hasattr(self, 'page_keybindings') and idx == self.pages.indexOf(self.page_keybindings) and getattr(self, '_keybindings_dirty', False):
+                self._keybindings_dirty = False; self._reload_keybindings_page()
+            elif hasattr(self, 'page_trainer_online_games') and idx == self.pages.indexOf(self.page_trainer_online_games) and getattr(self, '_online_games_dirty', False):
+                self._online_games_dirty = False; self.refresh_online_games_page()
             if self.main_scroll:
                 self.main_scroll.verticalScrollBar().setValue(0)
             if hasattr(self, "txt_sidebar_search") and self.txt_sidebar_search.text().strip():
@@ -1874,9 +1882,10 @@ class UnifiedSettingsDialog(
         if hasattr(self, "sec_global"):
             self.sec_global.setExpanded(True)
         if hasattr(self, "item_storage") and self.item_storage is not None:
+            was_built = self._is_page_built(getattr(self, "page_storage", None))
             self.sidebar_tree.setCurrentItem(self.item_storage)
             self.on_tree_item_clicked(self.item_storage, 0)
-            if hasattr(self, "_refresh_cloud_storage_ui"):
+            if was_built and hasattr(self, "_refresh_cloud_storage_ui"):
                 self._refresh_cloud_storage_ui()
 
     def navigate_to_online_games(self):
@@ -1884,9 +1893,10 @@ class UnifiedSettingsDialog(
         if hasattr(self, "sec_trainer"):
             self.sec_trainer.setExpanded(True)
         if hasattr(self, "item_trainer_online_games") and self.item_trainer_online_games is not None:
+            was_built = self._is_page_built(getattr(self, "page_trainer_online_games", None))
             self.sidebar_tree.setCurrentItem(self.item_trainer_online_games)
             self.on_tree_item_clicked(self.item_trainer_online_games, 0)
-            if hasattr(self, "refresh_online_games_page"):
+            if was_built and hasattr(self, "refresh_online_games_page"):
                 self.refresh_online_games_page()
 
     def navigate_to_creator_workspace(self):

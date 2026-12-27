@@ -100,15 +100,24 @@ class TranspositionMixin:
             ).all()
             pos_by_fen = {self._normalize_fen(p.fen): p for p in matched_positions if p and p.fen}
 
-            # Fallback for legacy 6-part FENs if any candidate was in fen_index but not exact-matched
+            # Fallback for legacy 6-part FENs only if the DB actually contains any 6-part FENs
             if len(pos_by_fen) < len(target_fens):
-                for nf in target_fens:
-                    if nf not in pos_by_fen:
-                        p_fallback = self.session.query(Position).filter(
-                            Position.fen.between(nf + " ", nf + " ~")
-                        ).first()
-                        if p_fallback:
-                            pos_by_fen[nf] = p_fallback
+                has_6part = getattr(self, "_has_6part_fens", None)
+                if has_6part is None:
+                    has_6part = (
+                        self.session.query(Position.id)
+                        .filter(Position.fen.like("% % % % %"))
+                        .first() is not None
+                    )
+                    self._has_6part_fens = has_6part
+                if has_6part:
+                    for nf in target_fens:
+                        if nf not in pos_by_fen:
+                            p_fallback = self.session.query(Position).filter(
+                                Position.fen.between(nf + " ", nf + " ~")
+                            ).first()
+                            if p_fallback:
+                                pos_by_fen[nf] = p_fallback
 
             if pos_by_fen:
                 pos_ids = [p.id for p in pos_by_fen.values()]

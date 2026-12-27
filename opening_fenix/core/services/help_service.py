@@ -84,11 +84,14 @@ def _parse_section(raw: dict) -> HelpSection:
     )
 
 
+_HELP_CONTENT_CACHE: dict[tuple[str, bool, int], tuple[list[HelpCategory], list[HelpArticle]]] = {}
+
+
 def load_help_content(
     lang_code: Optional[str] = None,
     include_public_only: Optional[bool] = None,
 ) -> tuple[list[HelpCategory], list[HelpArticle]]:
-    """Loads localized help categories and articles from assets/help/<lang>.json."""
+    """Loads localized help categories and articles from assets/help/<lang>.json with mtime caching."""
     if lang_code is None:
         from opening_fenix.core.translation import translator
         lang_code = translator.current_lang or "de"
@@ -100,6 +103,15 @@ def load_help_content(
     if not os.path.exists(path):
         logger.warning(f"Help content file not found: {path}")
         return [], []
+
+    try:
+        mtime_ns = os.stat(path).st_mtime_ns
+    except OSError:
+        mtime_ns = 0
+    cache_key = (lang_code, bool(include_public_only), mtime_ns)
+    cached = _HELP_CONTENT_CACHE.get(cache_key)
+    if cached is not None:
+        return list(cached[0]), list(cached[1])
 
     try:
         with open(path, "r", encoding="utf-8") as f:
@@ -146,7 +158,8 @@ def load_help_content(
             )
         )
 
-    return categories, articles
+    _HELP_CONTENT_CACHE[cache_key] = (categories, articles)
+    return list(categories), list(articles)
 
 
 def _article_search_fields(article: HelpArticle) -> tuple[str, str, str, str, str]:

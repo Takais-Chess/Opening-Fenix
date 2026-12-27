@@ -375,6 +375,7 @@ def find_bundled_repertoire_updates(
     deleted_cloud_repos = _collect_deleted_cloud_repos(u_dir)
     checked_repos = set()
     updates: List[RepertoireDiffSummary] = []
+    seen_hashes_dirty = False
 
     for src in sources:
         src_folder = os.path.join(src, "repertoires")
@@ -426,6 +427,8 @@ def find_bundled_repertoire_updates(
                         compute_file_sha256(u_extras[k]) == compute_file_sha256(b_extras[k])
                         for k in b_extras
                     ):
+                        seen_hashes[item] = b_sha
+                        seen_hashes_dirty = True
                         continue
 
                 diff = compute_repertoire_diff(
@@ -438,8 +441,18 @@ def find_bundled_repertoire_updates(
                 )
                 if diff.has_changes:
                     updates.append(diff)
+                else:
+                    seen_hashes[item] = b_sha
+                    seen_hashes_dirty = True
             except Exception as ex:
                 logger.warning(f"Bundled repertoire diff failed for '{item}': {ex}")
+
+    if seen_hashes_dirty:
+        try:
+            cfg["bundled_repertoire_seen_hashes"] = seen_hashes
+            config_service.save_config(cfg, user_dir=u_dir)
+        except Exception as ex:
+            logger.debug(f"Could not persist seen bundled hashes: {ex}")
 
     return updates
 

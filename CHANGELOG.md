@@ -2,6 +2,15 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.18] - 2026-12-27
+
+### Added & Improved
+- **Chess-Aware Variation Name Translator**: Added a Variation Name Translator (`variation_translation_service.py`, `variation_translation_dialog.py`, `assets/translations/opening_glossary.json`) in Creator settings to translate repertoire variation names (`V1`–`V3`) across languages using chess-aware move detection, ECO position lookup, and a curated chess glossary, with an editable preview, filters, and jump-to-position support.
+- **Database, Creator & Transposition Performance Optimizations**: Added bulk move insertion (`add_moves_bulk`), target-level preloading and improved cache handling in the Transpositions tab, new composite SQLite indexes (user schema v5), file-signature DB initialization caching, and streamlined Hole Finder, Training, and Repertoire Core queries.
+
+### Fixed
+- **Dark Mode Polish across Dialogs & Widgets**: Fixed dark mode styling, contrast, splitter handles, HTML changelog rendering, and custom-painted widgets across update, Stockfish, Lichess token, login, stats, settings, and game review dialogs, board previews, and piece set previews, with expanded regression tests (`tests/test_dark_mode.py`).
+
 ## [1.4.17] - 2026-12-27
 
 ### Fixed

@@ -31,7 +31,7 @@ from opening_fenix.core.services.update_service import get_config_dict
 from opening_fenix.core.threads import GameSyncThread
 from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon
+from opening_fenix.gui.styles import COLORS, get_bw_glass_style, set_consistent_icon, is_dark_mode
 from opening_fenix.gui.widgets.controls import NoWheelComboBox
 
 
@@ -126,6 +126,29 @@ class GameReviewDialog(QDialog):
         # ── Tabs ─────────────────────────────────────────────────────────────
         self.tabs = QTabWidget()
         self.tabs.setObjectName("GameReviewTabs")
+        self.tabs.setStyleSheet(f"""
+            QTabWidget#GameReviewTabs::pane {{
+                border: 1px solid {'#353b48' if is_dark_mode() else COLORS['border']};
+                border-radius: {scale(8)}px;
+                background-color: {'#1e222a' if is_dark_mode() else 'transparent'};
+            }}
+            QTabWidget#GameReviewTabs QTabBar::tab {{
+                background-color: {'#22262e' if is_dark_mode() else COLORS['dark_beige']};
+                color: {'#9ca3af' if is_dark_mode() else COLORS['light_text']};
+                border: 1px solid {'#353b48' if is_dark_mode() else COLORS['border']};
+                border-bottom: none;
+                border-top-left-radius: {scale(6)}px;
+                border-top-right-radius: {scale(6)}px;
+                padding: {scale(6)}px {scale(14)}px;
+                margin-right: {scale(4)}px;
+                font-weight: 600;
+            }}
+            QTabWidget#GameReviewTabs QTabBar::tab:selected {{
+                background-color: {'#262b35' if is_dark_mode() else '#ffffff'};
+                color: {'#f1f5f9' if is_dark_mode() else COLORS['brown_text']};
+                border-bottom: 2px solid {COLORS['burnt_orange']};
+            }}
+        """)
 
         self.tab_deviations = self._build_deviations_tab()
         self.tab_opponent = self._build_opponent_placeholder_tab()
@@ -187,7 +210,11 @@ class GameReviewDialog(QDialog):
                 font-weight: 800;
             }}
             QPushButton:hover {{ background-color: #b84700; }}
-            QPushButton:disabled {{ background-color: #e2d9cd; color: #8d6e63; }}
+            QPushButton:disabled {{
+                background-color: {'#2c323e' if is_dark_mode() else '#e2d9cd'};
+                color: {'#94a3b8' if is_dark_mode() else '#8d6e63'};
+                border: {'1px solid #3d4454' if is_dark_mode() else 'none'};
+            }}
         """)
         self.btn_drill_all.clicked.connect(self._on_drill_all)
         c_lay.addWidget(self.btn_drill_all, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -458,7 +485,14 @@ class GameReviewDialog(QDialog):
         sess = getattr(self.training_manager, "user_session", None) if self.training_manager else None
         last_dt = get_last_sync_timestamp(sess)
         games_count = count_imported_games(sess)
-        pending_count = sum(1 for r in get_pending_user_deviations(sess, include_resolved=False))
+        if getattr(self, "_deviation_rows", None) is not None and (
+            not self.combo_repo_filter.currentData()
+        ):
+            pending_count = sum(
+                1 for r in self._deviation_rows if getattr(r, "status", "pending") == "pending"
+            )
+        else:
+            pending_count = sum(1 for _ in get_pending_user_deviations(sess, include_resolved=False))
         self.tabs.setTabText(
             0,
             tr_ui("online_games.tab_my_deviations_count", "🎯 Meine Abweichungen ({count})", count=pending_count),

@@ -1296,6 +1296,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
     ).all()
 
     rep_moves_from_id = collections.defaultdict(list)
+    incoming_active_moves_by_pos = collections.defaultdict(list)
     rep_adj_fen = collections.defaultdict(set)
     inactive_adj_fen = collections.defaultdict(set)
     active_move_ids = set()
@@ -1311,6 +1312,8 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
         if rm.is_active:
             active_move_ids.add(move.id)
             rep_moves_from_id[move.from_position_id].append(move)
+            if move.to_position_id is not None:
+                incoming_active_moves_by_pos[move.to_position_id].append(move)
             if f_fen:
                 rep_adj_fen[f_fen].update(alts)
         else:
@@ -1422,13 +1425,13 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
         else:
             p_reach = reach_probs.get(from_pos_id) or reach_probs_fen.get(from_fen, 0.0)
             if p_reach <= 0.0 and from_pos_id:
-                p_obj = fen_to_pos.get(from_fen)
-                if p_obj and p_obj.incoming_moves:
+                inc_moves = incoming_active_moves_by_pos.get(from_pos_id)
+                if inc_moves:
                     p_reach = max(
                         (
                             m.priority_score or 0.0
-                            for m in p_obj.incoming_moves
-                            if m.id in active_move_ids and m.from_position_id in visited_ids
+                            for m in inc_moves
+                            if m.from_position_id in visited_ids
                         ),
                         default=0.0,
                     )
@@ -1480,22 +1483,19 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
     results = []
     seen_keys = set()
 
-    # Fast bitboard transposition keys for 5x-6x faster lookups
+    # Fast bitboard transposition keys for 5x-6x faster lookups (compute once, reuse for reachable_keys)
     all_rep_keys = {}
+    fen_to_key = {}
     for clean_f in fen_to_pos:
         try:
             b = chess.Board(clean_f + " 0 1")
-            all_rep_keys[b._transposition_key()] = clean_f
+            tk = b._transposition_key()
+            all_rep_keys[tk] = clean_f
+            fen_to_key[clean_f] = tk
         except Exception:
             pass
 
-    reachable_keys = set()
-    for clean_f in reachable_fens:
-        try:
-            b = chess.Board(clean_f + " 0 1")
-            reachable_keys.add(b._transposition_key())
-        except Exception:
-            pass
+    reachable_keys = {fen_to_key[clean_f] for clean_f in reachable_fens if clean_f in fen_to_key}
 
     # We only scan from positions where it is the OPPONENT's turn
     opponent_reachable_fens = [
@@ -1515,15 +1515,17 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
         prob = reach_probs_fen.get(f, 0.0)
         if prob <= 0.0 and pid:
             prob = reach_probs.get(pid, 0.0)
-        if prob <= 0.0 and p_obj and p_obj.incoming_moves:
-            prob = max(
-                (
-                    m.priority_score or 0.0
-                    for m in p_obj.incoming_moves
-                    if m.id in active_move_ids and m.from_position_id in visited_ids
-                ),
-                default=0.0,
-            )
+        if prob <= 0.0 and pid:
+            inc_moves = incoming_active_moves_by_pos.get(pid)
+            if inc_moves:
+                prob = max(
+                    (
+                        m.priority_score or 0.0
+                        for m in inc_moves
+                        if m.from_position_id in visited_ids
+                    ),
+                    default=0.0,
+                )
         return prob or 0.0
 
     def get_position_total_games(f):
@@ -1569,7 +1571,12 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                     st = lichess_moves_1.get(alt)
             return st.get('total', 0) if st else 0
 
-        for m1 in sorted(board_1.legal_moves, key=m1_popularity_key, reverse=True):
+        if max_transpositions is None or only_1move:
+            m1_iter = list(board_1.legal_moves)
+        else:
+            m1_iter = sorted(board_1.legal_moves, key=m1_popularity_key, reverse=True)
+
+        for m1 in m1_iter:
             if max_transpositions is not None and len(results) >= max_transpositions:
                 break
             if cancel_check and cancel_check():
@@ -2053,7 +2060,7 @@ def is_transposition_path_in_repertoire(
         return False
 
 
-def save_cached_transpositions(session: Session, items: list, merge: bool = True) -> int:
+def save_cached_transpositions(session: Session, items: list, merge: bool = True, validate: bool = True) -> int:
     """
     Saves unadded transposition items to repertoire metadata, pruning already-added moves.
     Returns the count of saved items.
@@ -2073,12 +2080,13 @@ def save_cached_transpositions(session: Session, items: list, merge: bool = True
         if items:
             candidate_items.extend(items)
 
-        active_edges = _build_active_edge_index(session) if candidate_items else {}
+        should_validate = validate or merge
+        active_edges = _build_active_edge_index(session) if (should_validate and candidate_items) else {}
         dedup = {}
         for h in candidate_items:
             if not isinstance(h, dict):
                 continue
-            if is_transposition_path_in_repertoire(session, h, active_edges=active_edges):
+            if should_validate and is_transposition_path_in_repertoire(session, h, active_edges=active_edges):
                 continue
             f = " ".join((h.get("fen") or h.get("search_fen") or "").strip().split()[:4])
             ucis = tuple(h.get("path_ucis") or ([h.get("move_uci")] if h.get("move_uci") else []))

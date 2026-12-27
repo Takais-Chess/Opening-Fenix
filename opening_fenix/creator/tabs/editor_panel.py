@@ -111,6 +111,7 @@ class EditorPanelMixin:
             QTimer.singleShot(0, self.resize_common_moves_columns)
             QTimer.singleShot(0, self.adjust_engine_columns)
         if widget == self.tab_holes:
+            self._holes_tab_dirty = False
             self.update_hole_level_combo()
             self.update_hole_variation_combo()
             self.on_hole_mode_change()
@@ -120,14 +121,16 @@ class EditorPanelMixin:
             if hasattr(self, "_refresh_hole_exemption_ui"):
                 self._refresh_hole_exemption_ui()
         if widget == self.tab_kontrolle:
+            force_kontrolle = getattr(self, "_kontrolle_tab_dirty", False)
+            self._kontrolle_tab_dirty = False
             levels = self.backend.get_repertoire_levels() if self.backend else []
             current_combo_levels = [
                 (self.combo_overhaul_level.itemData(i), self.combo_overhaul_level.itemText(i))
                 for i in range(1, self.combo_overhaul_level.count())
             ] if hasattr(self, "combo_overhaul_level") else []
             db_levels = [(lvl.get("order"), f"Level {lvl.get('order')} ({lvl.get('name')})") for lvl in levels]
-            if current_combo_levels != db_levels:
-                self.init_management_slots(preserve_current=True)
+            if force_kontrolle or current_combo_levels != db_levels:
+                self.init_management_slots(preserve_current=not force_kontrolle)
             self.update_overhaul_progress()
 
         QTimer.singleShot(0, self.trigger_board_adjust)
@@ -233,7 +236,6 @@ class EditorPanelMixin:
             return
         active_tabs = self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
         menu = QMenu(self)
-        menu.setStyleSheet(self.styleSheet())
         hide_action = menu.addAction(
             tr_ui("creator.menu_hide_tab", "Tab '{tab}' ausblenden", tab=self.tabs.tabText(index))
         )
@@ -309,7 +311,6 @@ class EditorPanelMixin:
 
     def show_comment_lang_menu(self):
         menu = QMenu(self)
-        menu.setStyleSheet(self.styleSheet())
         
         # Dual Translation Mode Submenu
         menu_split = menu.addMenu(tr_ui("creator.menu_translation_split", "🪟 Übersetzungs-Ansicht (Split-View)"))
@@ -1464,6 +1465,8 @@ class EditorPanelMixin:
             return
         if not hasattr(self, 'enrichment_queue'):
             self.enrichment_queue = []
+        if not hasattr(self, '_enrichment_queue_set'):
+            self._enrichment_queue_set = set()
         if not hasattr(self, 'enrichment_threads'):
             self.enrichment_threads = []
 
@@ -1476,12 +1479,12 @@ class EditorPanelMixin:
             if getattr(t, "fen", None) and " ".join(t.fen.strip().split()[:4]) == clean_fen:
                 return
 
-        # Check if already in queue
-        for queued_fen in self.enrichment_queue:
-            if " ".join(queued_fen.strip().split()[:4]) == clean_fen:
-                return
+        # O(1) duplicate check against queued FENs
+        if clean_fen in self._enrichment_queue_set:
+            return
 
         self.enrichment_queue.append(fen)
+        self._enrichment_queue_set.add(clean_fen)
         self._process_next_enrichment()
 
     def _process_next_enrichment(self):
@@ -1506,12 +1509,16 @@ class EditorPanelMixin:
 
         if not self.backend or not self.backend.active_repo_name:
             self.enrichment_queue.clear()
+            if hasattr(self, '_enrichment_queue_set'):
+                self._enrichment_queue_set.clear()
             return
 
         if isinstance(self.enrichment_queue, collections.deque):
             fen = self.enrichment_queue.popleft()
         else:
             fen = self.enrichment_queue.pop(0)
+        if hasattr(self, '_enrichment_queue_set') and fen:
+            self._enrichment_queue_set.discard(" ".join(fen.strip().split()[:4]))
         ep = self.config.get("engine_path")
         cat = self.combo_lichess_cat.currentText() if hasattr(self, "combo_lichess_cat") else "high"
 
@@ -2362,15 +2369,16 @@ class EditorPanelMixin:
 
         menu.addSeparator()
         self._build_nag_menu(menu, uci)
+        levels = self.backend.get_repertoire_levels()
         lvl_menu = menu.addMenu(tr_ui("creator.menu_set_level", "Setze Level"))
-        for lvl in self.backend.get_repertoire_levels():
+        for lvl in levels:
             a = QAction(lvl['name'], self)
             a.triggered.connect(lambda checked, l=lvl['order']: self.set_level_action(mid, l))
             lvl_menu.addAction(a)
             
         if mid:
             lvl_stark_menu = menu.addMenu(tr_ui("creator.menu_set_level_strong", "Setze Level stark"))
-            for lvl in self.backend.get_repertoire_levels():
+            for lvl in levels:
                 a = QAction(lvl['name'], self)
                 a.triggered.connect(lambda checked, l=lvl['order']: self.set_level_strong_action(mid, l))
                 lvl_stark_menu.addAction(a)

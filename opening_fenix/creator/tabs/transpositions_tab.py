@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QTimer, QPoint, QSize, QThread
 from PyQt6.QtGui import QColor, QFont
 
-from opening_fenix.core.models import Move, RepertoireMove, LichessData
+from sqlalchemy import func
+from opening_fenix.core.models import Position, Move, RepertoireMove, LichessData
 from opening_fenix.core.utils import get_repertoire_db_path, format_move_notation, resolve_engine_hash, AUX_PATH_QUALITY_MAX_HASH_MB
 from opening_fenix.core.threads import HoleFinderThread, FenIndexBuilderThread, BfsTranspositionThread, PathQualityEvalThread
 
@@ -505,12 +506,12 @@ class TranspositionsTabMixin:
             if footer is not None:
                 footer.setVisible(False)
 
-    def _save_cached_transpositions(self, items: list, merge: bool = False):
+    def _save_cached_transpositions(self, items: list, merge: bool = False, validate: bool = True):
         """Saves unadded transposition items to repertoire metadata, pruning already-added moves."""
         if not self.backend or not self.backend.session:
             return
         from opening_fenix.core.services.hole_finder_service import save_cached_transpositions
-        save_cached_transpositions(self.backend.session, items, merge=merge)
+        save_cached_transpositions(self.backend.session, items, merge=merge, validate=validate)
 
     def _load_cached_transpositions(self) -> list:
         """Loads saved unadded transpositions from repertoire metadata, pruning any already added."""
@@ -1119,6 +1120,8 @@ class TranspositionsTabMixin:
                 self.table_transpositions.setItem(sep_r, 0, sep_item)
                 self.table_transpositions.setSpan(sep_r, 0, 1, 5)
 
+                if hasattr(self, "_preload_target_level_cache"):
+                    self._preload_target_level_cache([h.get("target_fen") for h in global_items if h.get("target_fen")])
                 for h in global_items:
                     self._add_single_global_transpos_row(h)
 
@@ -1254,7 +1257,7 @@ class TranspositionsTabMixin:
 
             if sep_row == -1:
                 self._update_transpos_1move_btn()
-            self._adjust_transposition_table_columns()
+                self._adjust_transposition_table_columns()
         finally:
             self.table_transpositions.setUpdatesEnabled(True)
 
@@ -1630,15 +1633,73 @@ class TranspositionsTabMixin:
 
     # ── Level Suggestion & Addition for Transpositions ─────────────────────────
 
-    def clear_transposition_caches(self):
+    def clear_transposition_caches(self, reset_min_reach: bool = True):
         """Clears all in-memory transposition level suggestion and target level caches."""
         if hasattr(self, "_transpos_suggestion_cache"):
             self._transpos_suggestion_cache.clear()
         if hasattr(self, "_target_level_cache"):
             self._target_level_cache.clear()
         if hasattr(self, "backend") and self.backend:
-            self.backend._min_reachable_level_cache = None
+            if reset_min_reach:
+                self.backend._min_reachable_level_cache = None
             self.backend._outgoing_transpositions_cache = {}
+
+    def _preload_target_level_cache(self, target_fens):
+        """Batch-preloads _target_level_cache for many target FENs in 1-2 SQL queries (eliminates N+1)."""
+        if not self.backend or not self.backend.session or not target_fens:
+            return
+        if not hasattr(self, "_target_level_cache"):
+            self._target_level_cache = {}
+        missing = []
+        seen = set()
+        for tf in target_fens:
+            if not tf:
+                continue
+            cf = " ".join(tf.strip().split()[:4])
+            if cf and cf not in self._target_level_cache and cf not in seen:
+                seen.add(cf)
+                missing.append(cf)
+        if not missing:
+            return
+
+        fen_to_id = {}
+        for i in range(0, len(missing), 500):
+            chunk = missing[i:i + 500]
+            rows = self.backend.session.query(Position.id, Position.fen).filter(Position.fen.in_(chunk)).all()
+            for pid, pfen in rows:
+                if pfen:
+                    fen_to_id[" ".join(pfen.strip().split()[:4])] = pid
+
+        ids = list(set(fen_to_id.values()))
+        out_min = {}
+        in_min = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            for pid, min_lvl in (
+                self.backend.session.query(Move.from_position_id, func.min(RepertoireMove.level))
+                .join(RepertoireMove, RepertoireMove.move_id == Move.id)
+                .filter(Move.from_position_id.in_(chunk), RepertoireMove.is_active == True)
+                .group_by(Move.from_position_id)
+                .all()
+            ):
+                out_min[pid] = min_lvl
+            missing_out = [pid for pid in chunk if pid not in out_min]
+            if missing_out:
+                for pid, min_lvl in (
+                    self.backend.session.query(Move.to_position_id, func.min(RepertoireMove.level))
+                    .join(RepertoireMove, RepertoireMove.move_id == Move.id)
+                    .filter(Move.to_position_id.in_(missing_out), RepertoireMove.is_active == True)
+                    .group_by(Move.to_position_id)
+                    .all()
+                ):
+                    in_min[pid] = min_lvl
+
+        for cf in missing:
+            pid = fen_to_id.get(cf)
+            if pid is None:
+                self._target_level_cache[cf] = None
+            else:
+                self._target_level_cache[cf] = out_min.get(pid, in_min.get(pid))
 
     def suggest_transposition_level(self, data: dict, min_reach_level: int = None):
         """
@@ -1859,18 +1920,25 @@ class TranspositionsTabMixin:
                             break
                     temp_b = chess.Board(search_fen)
 
+                bulk_steps = []
                 for u, s in steps:
                     curr_fen = temp_b.fen()
                     try:
                         m = chess.Move.from_uci(u)
                         if m in temp_b.legal_moves:
-                            self.backend.add_move(curr_fen, u, s, level_order=level_order)
+                            bulk_steps.append((curr_fen, u, s, level_order))
                             temp_b.push(m)
                             added_fens.append(temp_b.fen())
                         else:
                             break
                     except Exception:
                         break
+                if bulk_steps:
+                    if hasattr(self.backend, "add_moves_bulk"):
+                        self.backend.add_moves_bulk(bulk_steps)
+                    else:
+                        for curr_fen, u, s, lo in bulk_steps:
+                            self.backend.add_move(curr_fen, u, s, level_order=lo)
 
                 move_label = " ".join(path_sans) if path_sans else " ".join(path_ucis)
 
@@ -1903,7 +1971,7 @@ class TranspositionsTabMixin:
                     and (h.get("target_fen") == data.get("target_fen") or h.get("move_san") == move_label)
                 )
             ]
-        self._save_cached_transpositions(getattr(self, "_global_transpos_results", []), merge=False)
+        self._save_cached_transpositions(getattr(self, "_global_transpos_results", []), merge=False, validate=False)
 
         # Remove matching transposition from table_global_transpositions if present
         if hasattr(self, "table_global_transpositions") and self.table_global_transpositions:
@@ -1994,6 +2062,9 @@ class TranspositionsTabMixin:
             from opening_fenix.core.services.hole_finder_service import find_repertoire_transpositions
             candidates = find_repertoire_transpositions(self.backend.session, elo_range=elo, only_1move=True)
 
+        # Preload target level cache in 1-2 SQL queries before computing suggestions (no N+1)
+        self._preload_target_level_cache([c.get("target_fen") for c in candidates if c.get("target_fen")])
+
         # Filter candidates and compute suggested level for each
         items_to_add = []
         seen_keys = set()
@@ -2058,10 +2129,21 @@ class TranspositionsTabMixin:
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        # 3. Add all moves to the repertoire
+        # 3. Add all moves to the repertoire in a single bulk transaction
+        existing_fens = set()
+        if getattr(self.backend, "_fen_index", None) is not None:
+            existing_fens = set(self.backend._fen_index)
+        else:
+            existing_fens = {
+                " ".join(r[0].split()[:4])
+                for r in self.backend.session.query(Position.fen).all()
+                if r[0]
+            }
+
         added_count = 0
         added_fens = []
         added_pairs = set()
+        bulk_items = []
 
         for c_copy, lvl_order, uci, san in items_to_add:
             orig_fen = c_copy.get("search_fen") or c_copy.get("fen")
@@ -2075,7 +2157,7 @@ class TranspositionsTabMixin:
                 except Exception:
                     san = uci
 
-            self.backend.add_move(orig_fen, uci, san or uci, level_order=lvl_order)
+            bulk_items.append((orig_fen, uci, san or uci, lvl_order))
             added_count += 1
             added_pairs.add((clean_orig, uci))
             if san:
@@ -2092,7 +2174,17 @@ class TranspositionsTabMixin:
                 except Exception:
                     pass
             if target_fen:
-                added_fens.append(target_fen)
+                clean_target = " ".join(target_fen.strip().split()[:4])
+                # Skip redundant enrichment for target positions already in the repertoire
+                if clean_target not in existing_fens:
+                    added_fens.append(target_fen)
+
+        if bulk_items:
+            if hasattr(self.backend, "add_moves_bulk"):
+                self.backend.add_moves_bulk(bulk_items)
+            else:
+                for orig_fen, uci, san_val, lvl_order in bulk_items:
+                    self.backend.add_move(orig_fen, uci, san_val, level_order=lvl_order)
 
         # 4. Clean up UI and global results
         if hasattr(self, "_global_transpos_results") and self._global_transpos_results:
@@ -2103,12 +2195,12 @@ class TranspositionsTabMixin:
                 return (h_fen, h_uci) in added_pairs or (h_fen, h_san) in added_pairs
 
             self._global_transpos_results = [h for h in self._global_transpos_results if not was_added(h)]
-            self._save_cached_transpositions(self._global_transpos_results, merge=False)
+            self._save_cached_transpositions(self._global_transpos_results, merge=False, validate=False)
 
-        # Clear suggestion cache
-        self.clear_transposition_caches()
+        # Clear suggestion cache (keep min reachable level cache warm)
+        self.clear_transposition_caches(reset_min_reach=False)
 
-        # Re-render table (rebuilding global rows so newly added moves disappear immediately)
+        # Refresh UI once (update_ui_from_fen refreshes transpositions table unless absent)
         curr_fen = self.board_widget.board.fen() if hasattr(self, "board_widget") and self.board_widget else None
         if curr_fen:
             self._current_outgoing_items = self.backend.find_outgoing_transpositions(curr_fen) or []

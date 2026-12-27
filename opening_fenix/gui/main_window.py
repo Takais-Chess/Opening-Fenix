@@ -1064,7 +1064,16 @@ class MainWindow(QMainWindow):
             or get_config_dict().get("theme")
             or "Braun (Klassisch)"
         )
-        self._filter_popover.set_board_appearance(theme_name, bool(self.board_widget.flipped))
+        bw = self.board_widget
+        self._filter_popover.set_board_appearance(
+            theme_name,
+            bool(bw.flipped),
+            custom_light=getattr(bw, "custom_board_light", None),
+            custom_dark=getattr(bw, "custom_board_dark", None),
+            custom_themes=getattr(bw, "custom_board_themes", None),
+            piece_set=getattr(bw, "piece_set", None),
+            piece_scale=getattr(bw, "piece_scale", None),
+        )
         root_label = tr_ui("main_window.filter_all_repo", "Alle {repo}", repo=active_repo)
         self._filter_popover.set_data(
             tree_data,
@@ -2213,8 +2222,18 @@ class MainWindow(QMainWindow):
         self.txt_notation.setHtml(html)
         # Use a singleShot timer to ensure the layout is complete before scrolling.
         # moveCursor(End) is more robust than manually setting scrollbar values.
+        from PyQt6.QtCore import QObject
         self._scroll_notation_to_bottom()
-        QTimer.singleShot(50, self._scroll_notation_to_bottom)
+        if isinstance(self, QObject):
+            scroll_timer = getattr(self, "_notation_scroll_timer", None)
+            if scroll_timer is None:
+                scroll_timer = QTimer(self)
+                scroll_timer.setSingleShot(True)
+                scroll_timer.timeout.connect(self._scroll_notation_to_bottom)
+                self._notation_scroll_timer = scroll_timer
+            scroll_timer.start(50)
+        else:
+            QTimer.singleShot(50, self._scroll_notation_to_bottom)
 
     def _scroll_notation_to_bottom(self):
         doc = self.txt_notation.document()
@@ -2302,8 +2321,6 @@ class MainWindow(QMainWindow):
         self.open_settings(initial_page="online_games")
         if already_created and hasattr(self.settings_dialog, 'navigate_to_online_games'):
             self.settings_dialog.navigate_to_online_games()
-        elif hasattr(self.settings_dialog, 'refresh_online_games_page'):
-            self.settings_dialog.refresh_online_games_page()
 
     def _init_online_games_banners(self, side_layout):
         # 1. Non-intrusive Session 3+ discovery strip

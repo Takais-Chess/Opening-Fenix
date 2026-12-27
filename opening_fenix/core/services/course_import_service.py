@@ -1407,7 +1407,7 @@ def execute_course_import(
         if progress_callback:
             progress_callback(95, tr_ui("course_import.status_health_check", "Führe Konsistenzprüfung durch..."))
 
-        repair_repertoire_health(session, fast=True)
+        repair_repertoire_health(session, fast=True, auto_commit=False)
 
         set_meta(session, "ana_cache_count", "-1")
         set_meta(session, "cov_cache_count", "-1")

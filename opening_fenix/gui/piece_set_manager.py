@@ -294,16 +294,50 @@ def bake_piece_pixmaps(
     return pixmaps
 
 
+_PREVIEW_ICON_CACHE: Dict[Tuple[str, int, int, str], QIcon] = {}
+
+
 def make_piece_set_preview_icon(
     set_id: Optional[str],
     size_px: int = 20,
     piece_key: str = "wN",
 ) -> QIcon:
-    """Renders a crisp 2x DPR preview icon for a piece set dropdown item."""
-    assets = load_piece_set_assets(set_id)
-    asset = assets.get(piece_key) or next(iter(assets.values()), None)
-    if asset is None:
+    """Renders and caches a crisp 2x DPR preview icon loading ONLY the requested piece file."""
+    eff_id = set_id if (isinstance(set_id, str) and set_id.strip()) else DEFAULT_PIECE_SET
+    target_dir = resolve_piece_set_dir(eff_id)
+    default_dir = os.path.join(get_base_path(), "assets", "pieces")
+    try:
+        dir_mtime = os.stat(target_dir).st_mtime_ns
+    except OSError:
+        dir_mtime = 0
+
+    cache_key = (eff_id, dir_mtime, int(size_px), str(piece_key))
+    cached_icon = _PREVIEW_ICON_CACHE.get(cache_key)
+    if cached_icon is not None and not cached_icon.isNull():
+        return cached_icon
+
+    # Reuse already-loaded asset cache if present; otherwise load ONLY the single requested piece
+    asset: Optional[PieceAsset] = None
+    cached_assets = _PIECE_ASSET_CACHE.get((eff_id, dir_mtime))
+    if cached_assets is not None:
+        asset = cached_assets.get(piece_key) or next(iter(cached_assets.values()), None)
+    if asset is None or not asset.isValid():
+        for ext in SUPPORTED_PIECE_EXTS:
+            candidate = os.path.join(target_dir, f"{piece_key}{ext}")
+            if os.path.isfile(candidate):
+                asset = _load_single_piece_asset(candidate)
+                if asset is not None:
+                    break
+        if (asset is None or not asset.isValid()) and target_dir != default_dir:
+            for ext in SUPPORTED_PIECE_EXTS:
+                fallback_path = os.path.join(default_dir, f"{piece_key}{ext}")
+                if os.path.isfile(fallback_path):
+                    asset = _load_single_piece_asset(fallback_path)
+                    if asset is not None:
+                        break
+    if asset is None or not asset.isValid():
         return QIcon()
+
     dpr = 2.0
     phys = max(2, int(round(size_px * dpr)))
     pm = QPixmap(phys, phys)
@@ -315,7 +349,11 @@ def make_piece_set_preview_icon(
     pad = max(1.0, size_px * 0.06)
     asset.render(painter, QRectF(pad, pad, size_px - 2 * pad, size_px - 2 * pad))
     painter.end()
-    return QIcon(pm)
+    icon = QIcon(pm)
+    if len(_PREVIEW_ICON_CACHE) > 64:
+        _PREVIEW_ICON_CACHE.clear()
+    _PREVIEW_ICON_CACHE[cache_key] = icon
+    return icon
 
 
 def match_canonical_piece_key(filename: str) -> Optional[Tuple[str, str]]:

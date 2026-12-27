@@ -612,7 +612,7 @@ def apply_level_health_repair(session, gap_strategy: str = "none", variation_fil
     return summary
 
 
-def repair_repertoire_health(session, fast=False):
+def repair_repertoire_health(session, fast=False, auto_commit: bool = True):
     """
     Runs a set of maintenance tasks to ensure the repertoire is logically consistent.
     1. Repairs Gaps (Broken move chains)
@@ -692,7 +692,10 @@ def repair_repertoire_health(session, fast=False):
     # 3. Canonicalize Castling UCIs (Chess960 e1h1 -> Standard e1g1)
     repair_castling_ucis(session, auto_commit=False)
 
-    session.commit()
+    if auto_commit:
+        session.commit()
+    else:
+        session.flush()
     return gaps_fixed, levels_updated
 
 def repair_castling_ucis(session, auto_commit: bool = True) -> int:

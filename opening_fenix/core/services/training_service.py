@@ -1202,6 +1202,8 @@ class TrainingManager:
         if not stats_updated_at or not self.user_session:
             return due_c, dist
         now = datetime.datetime.now()
+        if stats_updated_at >= now:
+            return due_c, dist
         lookahead = now + datetime.timedelta(minutes=5)
         newly_due = self.user_session.query(TrainingData).filter(
             TrainingData.repertoire_name == repo_name,
@@ -1223,7 +1225,11 @@ class TrainingManager:
             and self.repertoire_manager.repo_session
         ):
             return self.get_stats(variation_filter=None)
-        settings = self.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=repo_name).first()
+        settings = (
+            self._get_repo_user_settings(repo_name)
+            if hasattr(self, "_get_repo_user_settings")
+            else self.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=repo_name).first()
+        )
         if settings and settings.last_dist_json:
             try:
                 dist = json.loads(settings.last_dist_json)
@@ -1251,7 +1257,11 @@ class TrainingManager:
             self.repertoire_manager.active_repertoire_name == repo_name and 
             self._cached_elo is not None):
             return float(self._cached_elo)
-        settings = self.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=repo_name).first()
+        settings = (
+            self._get_repo_user_settings(repo_name)
+            if hasattr(self, "_get_repo_user_settings")
+            else self.user_session.query(UserRepertoireSettings).filter_by(repertoire_name=repo_name).first()
+        )
         if settings and settings.rating is not None:
             return float(settings.rating)
         return 800.0
@@ -1261,8 +1271,15 @@ class TrainingManager:
         if not self.user_session:
             return {}
         try:
-            settings = self.user_session.query(UserRepertoireSettings).all()
-            ratings = {s.repertoire_name: float(s.rating) if s.rating is not None else 800.0 for s in settings}
+            cache = getattr(self, "_all_user_settings_cache", None)
+            if cache is not None:
+                ratings = {
+                    name: float(s.rating) if s.rating is not None else 800.0
+                    for name, s in cache.items()
+                }
+            else:
+                settings = self.user_session.query(UserRepertoireSettings).all()
+                ratings = {s.repertoire_name: float(s.rating) if s.rating is not None else 800.0 for s in settings}
         except Exception:
             ratings = {}
         if (self.repertoire_manager and 

@@ -642,9 +642,15 @@ class RepoLifecycleMixin:
             self._structure_popover.item_selected.connect(self.on_structure_item_selected)
         lang = getattr(self, "active_comment_lang", "de")
         tree_data = self.backend.get_repertoire_structure_tree(lang=lang)
+        bw = self.board_widget
         self._structure_popover.set_board_appearance(
             self.get_setting("theme", "Braun (Klassisch)"),
-            bool(self.board_widget.flipped),
+            bool(bw.flipped),
+            custom_light=getattr(bw, "custom_board_light", None),
+            custom_dark=getattr(bw, "custom_board_dark", None),
+            custom_themes=getattr(bw, "custom_board_themes", None),
+            piece_set=getattr(bw, "piece_set", None),
+            piece_scale=getattr(bw, "piece_scale", None),
         )
         self._structure_popover.set_data(
             tree_data,
@@ -817,12 +823,18 @@ class RepoLifecycleMixin:
             self.overhaul_paused = True
 
         self.init_management_slots(preserve_current=False)
-        self.update_hole_variation_combo()
-        self.update_hole_data_warning()
-        if hasattr(self, '_refresh_hole_hub_level_availability'):
-            self._refresh_hole_hub_level_availability()
-        if hasattr(self, '_refresh_hole_exemption_ui'):
-            self._refresh_hole_exemption_ui()
+        self._kontrolle_tab_dirty = False
+        cur_tab_widget = self.tabs.currentWidget() if hasattr(self, "tabs") and self.tabs else None
+        if cur_tab_widget is not None and cur_tab_widget == getattr(self, "tab_holes", None):
+            self._holes_tab_dirty = False
+            self.update_hole_variation_combo()
+            self.update_hole_data_warning()
+            if hasattr(self, '_refresh_hole_hub_level_availability'):
+                self._refresh_hole_hub_level_availability()
+            if hasattr(self, '_refresh_hole_exemption_ui'):
+                self._refresh_hole_exemption_ui()
+        else:
+            self._holes_tab_dirty = True
         self.setWindowTitle(f"Creator - {repo_name}")
         self.board_widget.flipped = (self.backend.get_repertoire_color() == 'b')
         self.board_widget.update()

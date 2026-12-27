@@ -9,7 +9,7 @@ from PyQt6.QtCore import Qt, QUrl, QThread, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, set_consistent_icon, get_bw_glass_style
+from opening_fenix.gui.styles import COLORS, set_consistent_icon, get_bw_glass_style, is_dark_mode
 from opening_fenix.core.translation import tr_ui, tr_widget
 from opening_fenix.core.services.lichess_service import (
     verify_lichess_token, clean_lichess_token, is_valid_token_string
@@ -161,21 +161,25 @@ class LichessTokenDialog(QDialog):
         self.btn_test = QPushButton(tr_widget("lichess_token.btn_test", "🧪 Verbindung testen"))
         self.btn_test.setFixedHeight(scale(38))
         self.btn_test.setCursor(Qt.CursorShape.PointingHandCursor)
+        test_bg = "#263b52" if is_dark_mode() else COLORS['dark_accent']
+        test_hover = "#1e3a5f" if is_dark_mode() else "#1a252f"
+        test_disabled = "#353b48" if is_dark_mode() else "#bdc3c7"
         self.btn_test.setStyleSheet(f"""
             QPushButton {{
-                background-color: {COLORS['dark_accent']};
-                color: white;
+                background-color: {test_bg};
+                color: #f1f5f9;
                 font-weight: 600;
                 font-size: {scale(12)}px;
                 padding: {scale(6)}px {scale(14)}px;
                 border-radius: {scale(6)}px;
-                border: none;
+                border: {'1px solid #3d5a7a' if is_dark_mode() else 'none'};
             }}
             QPushButton:hover {{
-                background-color: #1a252f;
+                background-color: {test_hover};
             }}
             QPushButton:disabled {{
-                background-color: #bdc3c7;
+                background-color: {test_disabled};
+                color: {'#6b7280' if is_dark_mode() else '#ffffff'};
             }}
         """)
         self.btn_test.clicked.connect(self.test_connection)

@@ -69,20 +69,31 @@ class UpdateDialog(QDialog):
         lbl_notes_hdr.setStyleSheet(f"color: {COLORS['brown_text']}; font-weight: bold; font-size: {scale(14)}px;")
         layout.addWidget(lbl_notes_hdr)
 
+        from opening_fenix.gui.styles import is_dark_mode
+        dark = is_dark_mode()
         self.txt_notes = QTextBrowser()
         self.txt_notes.setOpenExternalLinks(True)
         body_text = self.release_info.get("body", "").strip() or tr_ui("update.no_notes", "Keine Versionshinweise angegeben.")
         rendered_html = markdown_to_github_html(body_text, font_scale=scaler.factor)
+        if dark:
+            from opening_fenix.gui.styles import transform_html_colors_for_dark_mode
+            rendered_html = (
+                transform_html_colors_for_dark_mode(rendered_html)
+                .replace("background-color: #ffffff", "background-color: #1e222a")
+                .replace("background-color: #eff1f3", "background-color: #2c323e")
+                .replace("#d0d7de", "#353b48")
+                .replace("#0969da", "#60a5fa")
+            )
         self.txt_notes.setHtml(rendered_html)
         self.txt_notes.setStyleSheet(f"""
             QTextBrowser {{
-                background-color: #ffffff;
-                border: 1px solid rgba(0, 0, 0, 0.15);
+                background-color: {'#1e222a' if dark else '#ffffff'};
+                border: 1px solid {'#353b48' if dark else 'rgba(0, 0, 0, 0.15)'};
                 border-radius: {scale(10)}px;
                 padding: {scale(10)}px;
-                color: #1f2328;
-                selection-background-color: #b4d5fe;
-                selection-color: #1f2328;
+                color: {'#e5e7eb' if dark else '#1f2328'};
+                selection-background-color: {'#264f78' if dark else '#b4d5fe'};
+                selection-color: {'#ffffff' if dark else '#1f2328'};
             }}
         """)
         layout.addWidget(self.txt_notes, 1)

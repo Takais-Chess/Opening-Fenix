@@ -2105,6 +2105,14 @@ class CreatorPagesMixin:
             tr_ui("repo_settings.lbl_transfer_var_row", "Variantennamen zwischen Sprachen kopieren / verschieben"),
             tr_ui("repo_settings.lbl_transfer_var_sub", "Kopiert alle Variantennamen (V1, V2, V3) von einer Sprache (z. B. DE) in eine andere (z. B. EN)."),
             btn_trans_var,
+            is_last=False
+        ))
+        btn_translate_var = QPushButton(tr_widget("repo_settings.btn_translate_variations", "🌐 Variantennamen übersetzen..."))
+        btn_translate_var.clicked.connect(self.open_variation_translation_dialog)
+        v_clean.addWidget(self._make_hairline_row(
+            tr_ui("repo_settings.lbl_translate_var_row", "Variantennamen schachbewusst übersetzen"),
+            tr_ui("repo_settings.lbl_translate_var_sub", "Übersetzt alle Variantennamen (V1, V2, V3) mit Zugerkennung, ECO-Datenbank & Schachglossar und zeigt vorher eine bearbeitbare Vorschau."),
+            btn_translate_var,
             is_last=True
         ))
         layout.addWidget(g_clean)
@@ -2572,6 +2580,25 @@ class CreatorPagesMixin:
                 QMessageBox.warning(self, tr_ui("repo_settings.dlg_cleanup_title", "Hinweis"), msg)
         btn.clicked.connect(_exec)
         v.addWidget(btn); dlg.exec()
+
+    def open_variation_translation_dialog(self):
+        backend = self.ensure_backend_for_active_repo()
+        if not backend or not backend.active_repo_name:
+            return
+        from opening_fenix.gui.dialogs.variation_translation_dialog import VariationTranslationDialog
+
+        dlg = VariationTranslationDialog(
+            backend.active_repo_name,
+            parent=self,
+            main_window=getattr(self, "main_window", None),
+        )
+        if dlg.exec():
+            self.refresh_creator_info()
+            cw = getattr(getattr(self, "main_window", None), "creator_window", None)
+            if cw:
+                cw.update_structure_tree()
+                if hasattr(cw, "_update_variant_inputs_display"):
+                    cw._update_variant_inputs_display()
 
     # ─── PAGE 4.6: Database Diagnostics (Creator) ───────────────────────────
 

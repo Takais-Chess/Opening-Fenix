@@ -24,7 +24,7 @@ from PyQt6.QtWidgets import (
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.core.utils import get_elo_display, localize_san
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, get_chevron_icon_path, get_tooltip_style
+from opening_fenix.gui.styles import COLORS, get_chevron_icon_path, get_tooltip_style, is_dark_mode
 
 ROLE_IN_REPERTOIRE = Qt.ItemDataRole.UserRole + 1
 ROLE_WDL_DATA = Qt.ItemDataRole.UserRole + 2
@@ -391,8 +391,12 @@ class _SectionDividerHandle(QSplitterHandle):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         w = self.width()
         mid_y = self.height() / 2.0
-        line_color = QColor(211, 84, 0, 115) if self._hovered else QColor(62, 39, 35, 38)
-        dot_color = QColor(211, 84, 0, 175) if self._hovered else QColor(62, 39, 35, 85)
+        if is_dark_mode():
+            line_color = QColor(204, 111, 51, 145) if self._hovered else QColor(229, 231, 235, 42)
+            dot_color = QColor(204, 111, 51, 210) if self._hovered else QColor(229, 231, 235, 105)
+        else:
+            line_color = QColor(211, 84, 0, 115) if self._hovered else QColor(62, 39, 35, 38)
+            dot_color = QColor(211, 84, 0, 175) if self._hovered else QColor(62, 39, 35, 85)
 
         # Full-width hairline with a small gap around the 3 centered grip dots
         center_x = w / 2.0

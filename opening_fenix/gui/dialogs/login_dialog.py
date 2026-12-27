@@ -10,7 +10,7 @@ from PyQt6.QtCore import Qt, QSize, QTimer, pyqtSignal
 
 from opening_fenix.core.utils import get_base_path, get_user_dir, is_free_training_profile
 # Import centralized styles
-from opening_fenix.gui.styles import get_login_dialog_style, COLORS, set_consistent_icon, get_tooltip_style
+from opening_fenix.gui.styles import get_login_dialog_style, COLORS, set_consistent_icon, get_tooltip_style, is_dark_mode
 from opening_fenix.gui.scaling import scale
 from opening_fenix.gui.display_utils import start_window_system_move
 from opening_fenix.core.translation import tr_ui
@@ -281,8 +281,8 @@ class RepertoireSelectionDialog(QDialog):
                 background-color: #ba4a00;
             }}
             QPushButton#PrimaryAction:disabled {{
-                background-color: rgba(121, 85, 72, 0.25);
-                color: rgba(62, 39, 35, 0.45);
+                background-color: {'#2c323e' if is_dark_mode() else 'rgba(121, 85, 72, 0.25)'};
+                color: {'#94a3b8' if is_dark_mode() else 'rgba(62, 39, 35, 0.45)'};
             }}
         """)
         self.btn_ok.setEnabled(False)

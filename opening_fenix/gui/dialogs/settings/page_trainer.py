@@ -301,16 +301,22 @@ class TrainerPagesMixin:
             card.combo_level.setVisible(is_active)
             card.combo_lang.setVisible(is_active)
             if is_active:
-                card.populate_levels()
-                card.populate_comment_languages()
-                card.populate_priority_elos()
+                if hasattr(card, "ensure_meta_loaded") and not getattr(card, "_meta_loaded", True):
+                    card.ensure_meta_loaded()
+                else:
+                    card.populate_levels()
+                    card.populate_comment_languages()
+                    card.populate_priority_elos()
             card._apply_prio_elo_visibility()
             card._apply_active_card_height()
             card._last_title_font_key = None
             card.adjust_title_font()
         elif is_active:
-            # Refresh Elo list in-place in case a new Elo was imported while the dialog stayed open
-            card.populate_priority_elos()
+            if hasattr(card, "ensure_meta_loaded") and not getattr(card, "_meta_loaded", True):
+                card.ensure_meta_loaded()
+            else:
+                # Refresh Elo list in-place in case a new Elo was imported while the dialog stayed open
+                card.populate_priority_elos()
             card._apply_prio_elo_visibility()
             card._apply_active_card_height()
         card.update_style()

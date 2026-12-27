@@ -339,7 +339,7 @@ def import_pgn_to_db(pgn_path: str, repo_name: str, side: str, level_name: str, 
         if new_moves_count > 0 or comments_to_append or moves_to_update_nag or rep_moves_to_update_level:
             # 7. AUTOMATED HEALTH REPAIR
             # This ensures no holes were created and levels are consistent.
-            repair_repertoire_health(session, fast=True)
+            repair_repertoire_health(session, fast=True, auto_commit=False)
 
             set_meta(session, "ana_cache_count", "-1")
             set_meta(session, "cov_cache_count", "-1")

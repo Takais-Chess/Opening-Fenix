@@ -3,7 +3,7 @@ import sqlite3
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 from typing import List, Dict, Any, Optional, Tuple, Set
-from opening_fenix.core.db.models import RepertoireLevel, Base, Move, RepertoireMove, Position, LichessData
+from opening_fenix.core.db.models import RepertoireLevel, Base, Move, RepertoireMove, Position, LichessData, Metadata
 from opening_fenix.core.db.database import DatabaseManager
 from opening_fenix.core.db.meta_utils import get_meta, set_meta, delete_repertoire_db
 from opening_fenix.core.utils import (
@@ -783,17 +783,27 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
     levels_objs = session.query(RepertoireLevel).order_by(RepertoireLevel.order).all()
     levels = [{"name": l.name, "order": l.order, "target_elo": l.target_elo} for l in levels_objs]
     
+    # Batch-load all metadata keys in 1 SQL query instead of 10 individual get_meta() calls
+    try:
+        all_meta = {k: v for k, v in session.query(Metadata.key, Metadata.value).all()}
+    except Exception:
+        all_meta = {}
+
+    def _m(key: str, default: str = ""):
+        val = all_meta.get(key)
+        return val if val is not None else default
+
     if fast_only:
         return {
-            "name": get_meta(session, "name", repo_name),
-            "color": get_meta(session, "color", "w"),
+            "name": _m("name", repo_name),
+            "color": _m("color", "w"),
             "levels": [lvl['name'] for lvl in levels],
             "level_details": [], # Defer counts
             "depth": tr_ui("analysis.loading", "Laden..."), 
-            "elo": get_meta(session, "lichess_elo", "N/A"),
+            "elo": _m("lichess_elo", "N/A"),
             "coverage_pct": 0,
             "moves": tr_ui("analysis.loading", "Laden..."),
-            "description": get_meta(session, "description", "")
+            "description": _m("description", "")
         }
 
     # 1. Fetch move counts for all levels in a single query
@@ -816,14 +826,14 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
     
     # Calculate coverage %
     total_pos = session.query(func.count(Position.id)).scalar() or 0
-    elo_cat = get_meta(session, "lichess_elo", "N/A")
+    elo_cat = _m("lichess_elo", "N/A")
     total_ld = session.query(func.count(LichessData.id)).filter(LichessData.elo_range == elo_cat).scalar() or 0
     
-    cached_count = get_meta(session, "cov_cache_count", "-1")
-    cached_ld = get_meta(session, "cov_cache_ld", "-1")
-    cached_pct = get_meta(session, "cov_cache_pct", "")
-    cached_elo = get_meta(session, "cov_cache_elo", "")
-    cached_covered = get_meta(session, "cov_cache_covered", "")
+    cached_count = _m("cov_cache_count", "-1")
+    cached_ld = _m("cov_cache_ld", "-1")
+    cached_pct = _m("cov_cache_pct", "")
+    cached_elo = _m("cov_cache_elo", "")
+    cached_covered = _m("cov_cache_covered", "")
     
     db_path_for_cache = get_repertoire_db_path(repo_name) if repo_name else ""
     abs_db_for_cache = os.path.abspath(db_path_for_cache) if db_path_for_cache and os.path.exists(db_path_for_cache) else ""
@@ -876,7 +886,7 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
     
     # Per-Elo coverage (only computed for multi-Elo courses)
     from opening_fenix.core.utils import parse_elo_list
-    available_elos = parse_elo_list(get_meta(session, "lichess_elos", "") or "")
+    available_elos = parse_elo_list(_m("lichess_elos", "") or "")
     if not available_elos and elo_cat in ("low", "mid", "high", "masters"):
         available_elos = [elo_cat]
     elo_coverage: Dict[str, float] = {}
@@ -890,8 +900,8 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
             elo_coverage.setdefault(e, 0.0)
 
     return {
-        "name": get_meta(session, "name", repo_name),
-        "color": get_meta(session, "color", "w"),
+        "name": _m("name", repo_name),
+        "color": _m("color", "w"),
         "levels": [lvl['name'] for lvl in levels],
         "level_details": level_details,
         "depth": get_repertoire_analysis_status(repo_name, session),
@@ -902,7 +912,7 @@ def fetch_repertoire_info(session: Session, repo_name: str, fast_only: bool = Fa
         "covered_pos": covered_pos,
         "total_pos": total_pos,
         "moves": total_moves,
-        "description": get_meta(session, "description", "")
+        "description": _m("description", "")
     }
 
 class RepertoireService:

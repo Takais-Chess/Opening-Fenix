@@ -3,11 +3,12 @@ from typing import Optional
 from PyQt6 import sip
 from PyQt6.QtWidgets import QWidget, QFrame, QBoxLayout, QGroupBox
 from PyQt6.QtCore import Qt, QPointF, QRectF, QSize
-from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QMouseEvent
+from PyQt6.QtGui import QPainter, QColor, QPen, QPainterPath, QMouseEvent, QPixmap
 from PyQt6.QtSvg import QSvgRenderer
 
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.styles import is_dark_mode
 from opening_fenix.gui.piece_set_manager import (
     DEFAULT_PIECE_SET,
     load_piece_set_assets,
@@ -153,13 +154,36 @@ class ResizablePreviewBoardFrame(QFrame):
         )
 
     def _draw_preview_piece(self, painter: QPainter, cell_rect: QRectF, piece_key: str, extra_inset_ratio: float = 0.0) -> None:
-        assets = load_piece_set_assets(self.piece_set)
-        asset = assets.get(piece_key)
-        if asset is None:
-            return
+        dpr = max(1.0, float(self.devicePixelRatioF()))
         scale_pct = clamp_piece_scale(self.piece_scale)
-        inset = cell_rect.width() * ((1.0 - scale_pct / 100.0) / 2.0 + extra_inset_ratio)
-        asset.render(painter, cell_rect.adjusted(inset, inset, -inset, -inset))
+        phys_w = max(2, int(round(cell_rect.width() * dpr)))
+        phys_h = max(2, int(round(cell_rect.height() * dpr)))
+        cache = getattr(self, "_preview_piece_pix_cache", None)
+        if cache is None:
+            cache = {}
+            self._preview_piece_pix_cache = cache
+        key = (self.piece_set, piece_key, phys_w, phys_h, round(dpr, 2), scale_pct, round(extra_inset_ratio, 4))
+        pm = cache.get(key)
+        if pm is None:
+            assets = load_piece_set_assets(self.piece_set)
+            asset = assets.get(piece_key)
+            if asset is None:
+                return
+            pm = QPixmap(phys_w, phys_h)
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            p = QPainter(pm)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            log_w = phys_w / dpr
+            log_h = phys_h / dpr
+            inset = log_w * ((1.0 - scale_pct / 100.0) / 2.0 + extra_inset_ratio)
+            asset.render(p, QRectF(inset, inset, max(1.0, log_w - 2.0 * inset), max(1.0, log_h - 2.0 * inset)))
+            p.end()
+            if len(cache) > 48:
+                cache.clear()
+            cache[key] = pm
+        painter.drawPixmap(cell_rect.topLeft(), pm)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self._is_in_corner_grip(event.position()):
@@ -249,7 +273,7 @@ class ResizablePreviewBoardFrame(QFrame):
         self._paint_preview_board(painter, ox, oy, bw, bh, sq, light_col, dark_col)
         painter.restore()
 
-        painter.setPen(QColor("#cbd5e1"))
+        painter.setPen(QColor("#353b48") if is_dark_mode() else QColor("#cbd5e1"))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(QRectF(ox, oy, bw, bh), scale(8), scale(8))
 

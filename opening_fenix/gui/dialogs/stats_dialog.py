@@ -8,7 +8,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal, QRectF
 from PyQt6.QtGui import QColor, QPainter, QPainterPath
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import set_consistent_icon, get_chevron_icon_path
+from opening_fenix.gui.styles import set_consistent_icon, get_chevron_icon_path, is_dark_mode
 from opening_fenix.core.translation import tr_ui, tr_widget, translator
 from opening_fenix.core.services.statistics_service import (
     calculate_repertoire_statistics,
@@ -99,7 +99,8 @@ class BoxDistributionBar(QWidget):
 
         total = sum(self.box_counts.values()) + self.unlearned_count
         if total <= 0:
-            painter.fillRect(QRectF(0, 0, w, h), QColor("#f1f5f9"))
+            empty_color = QColor("#2c323e") if is_dark_mode() else QColor("#f1f5f9")
+            painter.fillRect(QRectF(0, 0, w, h), empty_color)
             return
 
         cur_x = 0.0
@@ -112,7 +113,8 @@ class BoxDistributionBar(QWidget):
 
         if self.unlearned_count > 0:
             seg_w = (self.unlearned_count / total) * w
-            painter.fillRect(QRectF(cur_x, 0, seg_w, h), self.BOX_COLORS["unlearned"])
+            unlearned_color = QColor("#3d4454") if is_dark_mode() else self.BOX_COLORS["unlearned"]
+            painter.fillRect(QRectF(cur_x, 0, seg_w, h), unlearned_color)
 
 
 class StatisticsWorker(QThread):

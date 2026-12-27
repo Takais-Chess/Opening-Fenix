@@ -129,6 +129,7 @@ class TrainingData(UserBase):
     __table_args__ = (
         UniqueConstraint('repertoire_name', 'fen', 'move_uci', name='_user_rep_move_uc'),
         Index('ix_training_data_repo_due', 'repertoire_name', 'next_due'),
+        Index('ix_training_data_repo_uci', 'repertoire_name', 'move_uci'),
     )
 
 class UserRepertoireSettings(UserBase):
@@ -190,6 +191,7 @@ class ImportedGame(UserBase):
 
     __table_args__ = (
         UniqueConstraint('platform', 'external_game_id', name='_imp_game_plat_ext_uc'),
+        Index('ix_imported_games_repo_dev_played', 'matched_repertoire', 'deviation_type', 'played_at'),
     )
 
 
@@ -211,4 +213,5 @@ class UserDeviationItem(UserBase):
 
     __table_args__ = (
         UniqueConstraint('repertoire_name', 'fen', 'expected_uci', name='_user_dev_repo_fen_uci_uc'),
+        Index('ix_user_dev_repo_status_seen', 'repertoire_name', 'status', 'last_seen_at'),
     )

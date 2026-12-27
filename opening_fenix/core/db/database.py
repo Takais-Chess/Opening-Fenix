@@ -12,8 +12,9 @@ from opening_fenix.core.db.models import Base, UserBase
 
 _db_init_lock = threading.RLock()
 _verified_db_keys: set[tuple[str, int]] = set()
+_verified_db_sigs: dict[tuple[str, int], tuple[int, int]] = {}
 _REPO_SCHEMA_VERSION = 3
-_USER_SCHEMA_VERSION = 4
+_USER_SCHEMA_VERSION = 5
 
 def commit_with_retry(session: Session, max_retries: int = 15, initial_delay: float = 0.1) -> None:
     """
@@ -164,12 +165,19 @@ class DatabaseManager:
 
             try:
                 norm_key = (os.path.abspath(db_filename), id(base)) if db_filename != ":memory:" else None
-                had_existing_db = (
-                    norm_key is not None
-                    and os.path.exists(db_filename)
-                    and os.path.getsize(db_filename) > 0
-                )
+                db_sig = None
+                had_existing_db = False
+                if norm_key is not None:
+                    try:
+                        st = os.stat(db_filename)
+                        had_existing_db = st.st_size > 0
+                        db_sig = (st.st_size, st.st_mtime_ns)
+                    except OSError:
+                        had_existing_db = False
                 if had_existing_db and norm_key in _verified_db_keys:
+                    return
+                if had_existing_db and db_sig is not None and _verified_db_sigs.get(norm_key) == db_sig:
+                    _verified_db_keys.add(norm_key)
                     return
                 expected_ver = _REPO_SCHEMA_VERSION if base is Base else _USER_SCHEMA_VERSION
                 schema_up_to_date = False
@@ -202,6 +210,14 @@ class DatabaseManager:
                         pass
                 if norm_key is not None:
                     _verified_db_keys.add(norm_key)
+                    if db_sig is not None and not schema_up_to_date:
+                        try:
+                            st_after = os.stat(db_filename)
+                            _verified_db_sigs[norm_key] = (st_after.st_size, st_after.st_mtime_ns)
+                        except OSError:
+                            pass
+                    elif db_sig is not None:
+                        _verified_db_sigs[norm_key] = db_sig
             except DatabaseError as e:
                 from opening_fenix.core.logger import logger
                 logger.error(f"Database error during initialization: {e}")
@@ -364,10 +380,13 @@ class DatabaseManager:
                         if 'stats_updated_at' not in urs_columns:
                             conn.execute(text("ALTER TABLE user_repertoire_settings ADD COLUMN stats_updated_at DATETIME"))
 
-                    # Ensure composite index on TrainingData(repertoire_name, next_due) for existing user databases
+                    # Ensure composite indexes on existing user databases
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_training_data_repo_due ON training_data (repertoire_name, next_due)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_training_data_repo_uci ON training_data (repertoire_name, move_uci)"))
                     # Ensure online game review tables exist on existing user databases
                     UserBase.metadata.create_all(bind=conn)
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_imported_games_repo_dev_played ON imported_games (matched_repertoire, deviation_type, played_at)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_user_dev_repo_status_seen ON user_deviation_items (repertoire_name, status, last_seen_at)"))
                     conn.execute(text(f"PRAGMA user_version = {_USER_SCHEMA_VERSION}"))
                     conn.commit()
 

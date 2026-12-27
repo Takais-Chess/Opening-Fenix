@@ -874,9 +874,230 @@ class MoveEditorMixin:
             if hasattr(self, "window") and self.window:
                 if hasattr(self.window, "clear_transposition_caches"):
                     try:
+                        self.window.clear_transposition_caches(reset_min_reach=False)
+                    except TypeError:
+                        try:
+                            self.window.clear_transposition_caches()
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+    def add_moves_bulk(self, items):
+        """
+        Adds/updates multiple moves in a single database transaction with preloaded caches.
+        Each item is (from_fen, move_uci, move_san, level_order) or (..., nag).
+        Returns the number of moves processed.
+        """
+        if not self.session or not items:
+            return 0
+
+        from opening_fenix.core.utils import normalize_castling_uci, CASTLING_ALT, CASTLING_SANS
+
+        clean_root = " ".join(chess.STARTING_FEN.split(" ")[:4])
+        m_color = self.session.query(Metadata).filter_by(key="color").first()
+        player_color = (m_color.value[0].lower() if (m_color and m_color.value) else "w")
+        max_level_in_db = self.session.query(func.max(RepertoireLevel.order)).scalar()
+        max_level_val = max_level_in_db if max_level_in_db is not None else 1
+
+        # Warm min reachable level cache once so every move uses O(1) lookup
+        if self._min_reachable_level_cache is None:
+            self.get_position_min_reachable_level(clean_root)
+
+        # Pre-compute normalized moves and preload referenced Positions
+        prepared = []
+        all_fens = set()
+        for entry in items:
+            if len(entry) >= 5:
+                from_fen, move_uci, move_san, level_order, nag = entry[:5]
+            else:
+                from_fen, move_uci, move_san, level_order = entry[:4]
+                nag = 0
+            if not from_fen or not move_uci:
+                continue
+            clean_from = " ".join(from_fen.split(" ")[:4])
+            try:
+                board = chess.Board(from_fen)
+                move = chess.Move.from_uci(move_uci)
+                if move not in board.legal_moves:
+                    continue
+                board.push(move)
+                clean_to = " ".join(board.fen().split(" ")[:4])
+            except Exception:
+                continue
+            norm_uci = normalize_castling_uci(move_uci, move_san)
+            prepared.append((clean_from, clean_to, norm_uci, move_san, level_order, nag))
+            all_fens.add(clean_from)
+            all_fens.add(clean_to)
+
+        if not prepared:
+            return 0
+
+        pos_by_fen = {}
+        fen_list = list(all_fens)
+        for i in range(0, len(fen_list), 500):
+            chunk = fen_list[i:i + 500]
+            rows = self.session.query(Position).filter(Position.fen.in_(chunk)).all()
+            for p in rows:
+                if p and p.fen:
+                    pos_by_fen[" ".join(p.fen.split(" ")[:4])] = p
+
+        # Ensure all needed Position rows exist
+        new_positions = []
+        for clean_from, clean_to, _, _, _, _ in prepared:
+            if clean_from not in pos_by_fen:
+                fp = self._get_pos_by_fen(clean_from)
+                if not fp:
+                    fp = Position(fen=clean_from)
+                    self.session.add(fp)
+                    new_positions.append((clean_from, fp))
+                pos_by_fen[clean_from] = fp
+            if clean_to not in pos_by_fen:
+                tp = self._get_pos_by_fen(clean_to)
+                if not tp:
+                    tp = Position(fen=clean_to)
+                    fp = pos_by_fen[clean_from]
+                    if fp.cached_v1: tp.cached_v1 = fp.cached_v1
+                    if fp.cached_v2: tp.cached_v2 = fp.cached_v2
+                    if fp.cached_v3: tp.cached_v3 = fp.cached_v3
+                    self.session.add(tp)
+                    new_positions.append((clean_to, tp))
+                pos_by_fen[clean_to] = tp
+
+        changed = bool(new_positions)
+        if new_positions:
+            self.session.flush()
+            if getattr(self, "_fen_index", None) is not None:
+                for cf, _ in new_positions:
+                    self._fen_index.add(cf)
+
+        # Preload existing moves & repertoire_moves for all referenced from/to positions
+        from_ids = list({pos_by_fen[cf].id for cf, _, _, _, _, _ in prepared if pos_by_fen[cf].id is not None})
+        to_ids = list({pos_by_fen[ct].id for _, ct, _, _, _, _ in prepared if pos_by_fen[ct].id is not None})
+        moves_by_from_uci = {}
+        active_out_by_from = {}
+        for i in range(0, len(from_ids), 500):
+            chunk = from_ids[i:i + 500]
+            rows = (
+                self.session.query(Move, RepertoireMove)
+                .outerjoin(RepertoireMove, RepertoireMove.move_id == Move.id)
+                .filter(Move.from_position_id.in_(chunk))
+                .all()
+            )
+            for mv, rm in rows:
+                moves_by_from_uci[(mv.from_position_id, mv.uci)] = (mv, rm)
+                if rm and rm.is_active:
+                    active_out_by_from.setdefault(mv.from_position_id, []).append((mv, rm))
+
+        active_out_by_to = {}
+        for i in range(0, len(to_ids), 500):
+            chunk = to_ids[i:i + 500]
+            rows = (
+                self.session.query(Move, RepertoireMove)
+                .join(RepertoireMove, Move.id == RepertoireMove.move_id)
+                .filter(Move.from_position_id.in_(chunk), RepertoireMove.is_active == True)
+                .all()
+            )
+            for mv, rm in rows:
+                active_out_by_to.setdefault(mv.from_position_id, []).append((mv, rm))
+
+        processed = 0
+        pending_edges = []
+        for clean_from, clean_to, move_uci, move_san, level_order, nag in prepared:
+            from_pos = pos_by_fen[clean_from]
+            to_pos = pos_by_fen[clean_to]
+            db_move, rep_move = moves_by_from_uci.get((from_pos.id, move_uci), (None, None))
+            if not db_move and move_san in CASTLING_SANS:
+                alt_uci = CASTLING_ALT.get(move_uci)
+                if alt_uci:
+                    alt_pair = moves_by_from_uci.get((from_pos.id, alt_uci))
+                    if alt_pair:
+                        db_move, rep_move = alt_pair
+                        db_move.uci = move_uci
+                        moves_by_from_uci[(from_pos.id, move_uci)] = (db_move, rep_move)
+                        changed = True
+
+            if not db_move:
+                db_move = Move(from_position_id=from_pos.id, to_position_id=to_pos.id, uci=move_uci, san=move_san, nag=nag)
+                self.session.add(db_move)
+                self.session.flush()
+                moves_by_from_uci[(from_pos.id, move_uci)] = (db_move, None)
+                changed = True
+            elif nag != 0 and db_move.nag != nag:
+                db_move.nag = nag
+                changed = True
+
+            from_lvl = (
+                self._min_reachable_level_cache.get(clean_from, 1)
+                if (self._min_reachable_level_cache is not None and clean_from != clean_root)
+                else 1
+            )
+
+            if not rep_move:
+                if level_order is None:
+                    has_siblings = bool(active_out_by_from.get(from_pos.id))
+                    final_level = max_level_val if has_siblings else (from_lvl if clean_from != clean_root else 1)
+                else:
+                    final_level = max(level_order, from_lvl) if clean_from != clean_root else level_order
+                rep_move = RepertoireMove(move_id=db_move.id, level=final_level)
+                self.session.add(rep_move)
+                moves_by_from_uci[(from_pos.id, move_uci)] = (db_move, rep_move)
+                active_out_by_from.setdefault(from_pos.id, []).append((db_move, rep_move))
+                active_out_by_to.setdefault(from_pos.id, []).append((db_move, rep_move))
+                changed = True
+            else:
+                clamped_order = (max(level_order, from_lvl) if (level_order is not None and clean_from != clean_root) else level_order)
+                if clamped_order is not None and clamped_order < rep_move.level:
+                    final_level = clamped_order
+                    rep_move.level = clamped_order
+                    changed = True
+                else:
+                    final_level = rep_move.level
+
+            # Ensure at least one reply on our turn at target is <= reach_to
+            reach_to = max(from_lvl, final_level if final_level is not None else 1)
+            to_parts = clean_to.split(" ")
+            if len(to_parts) > 1 and to_parts[1].lower() == player_color and reach_to > 0:
+                existing_out = active_out_by_to.get(to_pos.id)
+                if existing_out and all((rm.level or 1) > reach_to for _, rm in existing_out):
+                    _, best_rm = max(
+                        existing_out,
+                        key=lambda pair: (pair[0].priority_score or 0.0, -(pair[1].level or 1), -(pair[0].id or 0)),
+                    )
+                    best_rm.level = reach_to
+                    changed = True
+
+            # Incrementally update min reachable level cache immediately for subsequent items in batch
+            if self._min_reachable_level_cache is not None:
+                if clean_to in self._min_reachable_level_cache:
+                    self._min_reachable_level_cache[clean_to] = min(self._min_reachable_level_cache[clean_to], reach_to)
+                else:
+                    self._min_reachable_level_cache[clean_to] = reach_to
+
+            pending_edges.append((clean_from, clean_to))
+            processed += 1
+
+        if changed:
+            self.session.flush()
+            commit_with_retry(self.session)
+            if getattr(self, "_repo_adj", None) is not None:
+                for cf, ct in pending_edges:
+                    self._repo_adj.setdefault(cf, []).append(ct)
+            self.clear_cache(graph_changed=False)
+            self._outgoing_transpositions_cache = {}
+            self._reachable_ids_cache = {}
+            if hasattr(self, "window") and self.window and hasattr(self.window, "clear_transposition_caches"):
+                try:
+                    self.window.clear_transposition_caches(reset_min_reach=False)
+                except TypeError:
+                    try:
                         self.window.clear_transposition_caches()
                     except Exception:
                         pass
+                except Exception:
+                    pass
+
+        return processed
 
     def get_delete_impact(self, from_pos_id, uci):
         """Iteratively built set of move_ids and pos_ids that will be orphaned."""
@@ -1156,15 +1377,37 @@ class MoveEditorMixin:
         if not self.session: return False, "No repo."
         game = chess.pgn.read_game(io.StringIO(text))
         if not game: return False, "Invalid PGN."
-        def visit(node, board):
+        moves_to_add = []
+        comments_to_append = {}
+        board = game.board()
+
+        def visit(node):
+            pushed = False
             if node.move:
                 from_f = board.fen()
                 san, uci = board.san(node.move), node.move.uci()
-                self.add_move(from_f, uci, san, level, nag=list(node.nags)[0] if node.nags else 0)
+                nag = list(node.nags)[0] if node.nags else 0
+                moves_to_add.append((from_f, uci, san, level, nag))
                 board.push(node.move)
-                if node.comment: self.update_position_data(board.fen(), node.comment, "", "", "", append=True)
-            for v in node.variations: visit(v, board.copy())
-        visit(game, game.board())
+                pushed = True
+                if node.comment:
+                    clean_to = " ".join(board.fen().split(" ")[:4])
+                    comments_to_append.setdefault(clean_to, []).append(node.comment)
+            for v in node.variations:
+                visit(v)
+            if pushed:
+                board.pop()
+
+        visit(game)
+        if moves_to_add:
+            self.add_moves_bulk(moves_to_add)
+        if comments_to_append:
+            for fen_key, c_list in comments_to_append.items():
+                pos = self._get_pos_by_fen(fen_key)
+                if pos:
+                    for c in c_list:
+                        if c:
+                            self.update_position_data(fen_key, c, "", "", "", append=True)
         self.clear_cache()
         return True, "Imported."
 

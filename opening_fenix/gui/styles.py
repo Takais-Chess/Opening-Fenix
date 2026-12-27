@@ -202,6 +202,7 @@ _DARK_TEXT_HEX_MAP = {
     "#3e2723": "#e5e7eb",
     "#2c3e50": "#e5e7eb",
     "#1f2937": "#e5e7eb",
+    "#1f2328": "#e5e7eb",
     "#334155": "#cbd5e1",
     "#475569": "#9ca3af",
     "#555555": "#9ca3af",
@@ -218,10 +219,15 @@ _DARK_TEXT_HEX_MAP = {
     "#0369a1": "#7dd3fc",
     "#166534": "#86efac",
     "#15803d": "#86efac",
+    "#065f46": "#6ee7b7",
     "#92400e": "#fcd34d",
     "#b45309": "#fcd34d",
     "#b91c1c": "#fca5a5",
     "#991b1b": "#fca5a5",
+    "#7f1d1d": "#fca5a5",
+    "#c0392b": "#fca5a5",
+    "#c93b2b": "#fca5a5",
+    "#e74c3c": "#fca5a5",
 }
 
 _DARK_BORDER_HEX_MAP = {
@@ -337,7 +343,7 @@ def get_dark_global_stylesheet() -> str:
         border: 1px solid #353b48;
     }}
     QSplitter::handle {{
-        background-color: #353b48;
+        background-color: transparent;
     }}
     QScrollArea {{
         background-color: #181a1f;
@@ -792,12 +798,21 @@ DARK_COLORS = {
     "bw_accent": "#cc6f33",
 }
 
+_THEME_ADAPTED_ICON_CACHE = {}
+
+
 def get_theme_adapted_icon(icon_path: str, size: int = 20, dark_tint: str = "#e5e7eb") -> QIcon:
-    """Returns a QIcon from icon_path, tinting monochrome silhouettes light in Dark Mode."""
+    """Returns a cached QIcon from icon_path, tinting monochrome silhouettes light in Dark Mode."""
     if not icon_path or not os.path.exists(icon_path):
         return QIcon()
+    dark = is_dark_mode()
+    cache_key = (icon_path, int(size), dark, dark_tint if dark else "")
+    cached = _THEME_ADAPTED_ICON_CACHE.get(cache_key)
+    if cached is not None and not cached.isNull():
+        return cached
     base_icon = QIcon(icon_path)
-    if not is_dark_mode():
+    if not dark:
+        _THEME_ADAPTED_ICON_CACHE[cache_key] = base_icon
         return base_icon
     from PyQt6.QtCore import Qt, QRectF
     from PyQt6.QtGui import QPixmap, QPainter
@@ -839,7 +854,9 @@ def get_theme_adapted_icon(icon_path: str, size: int = 20, dark_tint: str = "#e5
         p.end()
         canvas.setDevicePixelRatio(dpr)
         out.addPixmap(canvas)
-    return out if not out.isNull() else base_icon
+    result = out if not out.isNull() else base_icon
+    _THEME_ADAPTED_ICON_CACHE[cache_key] = result
+    return result
 
 
 def get_chevron_icon_path():
@@ -856,14 +873,22 @@ def get_checkmark_icon_path():
     """Returns the forward-slash path to the checkmark icon for stylesheets."""
     return os.path.join(get_base_path(), "assets", "Icons", "checkmark.svg").replace("\\", "/")
 
+_SETTINGS_GEAR_ICON_CACHE = {}
+
+
 def get_settings_gear_icon(size: int = 22, color: str = None, y_offset: float = 0.0) -> QIcon:
-    """Renders a crisp SVG settings gear QIcon, avoiding Windows emoji font artifacts."""
+    """Renders and caches a crisp SVG settings gear QIcon, avoiding Windows emoji font artifacts."""
     from PyQt6.QtCore import Qt, QByteArray, QRectF
     from PyQt6.QtGui import QPixmap, QPainter
     from PyQt6.QtSvg import QSvgRenderer
 
     icon_color = color or "#a49dae"
     inner_ring_color = color or "#787183"
+    px_size = max(16, scale(size))
+    cache_key = (px_size, icon_color, round(float(y_offset), 3))
+    cached = _SETTINGS_GEAR_ICON_CACHE.get(cache_key)
+    if cached is not None and not cached.isNull():
+        return cached
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
         f'<path fill="{icon_color}" d="M19.14,12.94c0.04,-0.3 0.06,-0.61 0.06,-0.94c0,-0.32 -0.02,-0.64 -0.07,-0.94l2.03,-1.58'
@@ -894,6 +919,7 @@ def get_settings_gear_icon(size: int = 22, color: str = None, y_offset: float = 
         renderer.render(painter, QRectF(0, y_offset, px_size, px_size))
         painter.end()
         icon.addPixmap(pixmap)
+    _SETTINGS_GEAR_ICON_CACHE[cache_key] = icon
     return icon
 
 
@@ -1373,6 +1399,8 @@ def get_main_window_style():
         border-radius: {scale(15)}px; 
         border: 1px solid {COLORS['glass_border']}; 
     }}
+
+    QSplitter::handle {{ background-color: transparent; }}
     
     QTextBrowser#NotationView {{ 
         background-color: transparent; 
@@ -1994,9 +2022,9 @@ def get_export_dialog_style():
         border-color: {COLORS['burnt_orange']};
     }}
     QComboBox:disabled {{
-        background-color: rgba(255, 255, 255, 0.45);
-        color: rgba(62, 39, 35, 0.45);
-        border: 1px solid rgba(215, 204, 200, 0.65);
+        background-color: {'rgba(38, 43, 53, 0.6)' if is_dark_mode() else 'rgba(255, 255, 255, 0.45)'};
+        color: {'#6b7280' if is_dark_mode() else 'rgba(62, 39, 35, 0.45)'};
+        border: 1px solid {'#353b48' if is_dark_mode() else 'rgba(215, 204, 200, 0.65)'};
     }}
     QComboBox::drop-down {{
         subcontrol-origin: border;

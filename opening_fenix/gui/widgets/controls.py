@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt, QRectF
 from PyQt6.QtGui import QPainter, QColor, QBrush
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS
+from opening_fenix.gui.styles import COLORS, is_dark_mode
 
 
 class NoWheelComboBox(QComboBox):
@@ -130,7 +130,8 @@ class ToggleSwitch(QAbstractButton):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         
-        brush_color = QColor("#d35400") if self.isChecked() else QColor("#cbd5e1")
+        off_color = QColor("#3d4454") if is_dark_mode() else QColor("#cbd5e1")
+        brush_color = QColor(COLORS["burnt_orange"]) if self.isChecked() else off_color
         painter.setBrush(QBrush(brush_color))
         painter.setPen(Qt.PenStyle.NoPen)
         
