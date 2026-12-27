@@ -1032,6 +1032,12 @@ class RepertoireService:
         success, _ = delete_repertoire_db(repo_name)
         invalidate_all_repertoires_cache()
         invalidate_repertoire_levels_cache(repo_name, clear_comment_languages=True)
+        if success:
+            try:
+                from opening_fenix.core.services.lichess_todo_service import remove_todo_item
+                remove_todo_item(repo_name=repo_name)
+            except Exception as e:
+                logger.debug(f"Could not remove '{repo_name}' from Lichess To-Do list on delete: {e}")
         return success
 
     def rename_repertoire(self, old_name: str, new_name: str) -> Tuple[bool, str]:
@@ -1176,6 +1182,11 @@ class RepertoireService:
             invalidate_all_repertoires_cache()
             invalidate_repertoire_levels_cache(old_name, clear_comment_languages=True)
             invalidate_repertoire_levels_cache(new_name, clear_comment_languages=True)
+            try:
+                from opening_fenix.core.services.lichess_todo_service import rename_repo_in_todo
+                rename_repo_in_todo(old_name, new_name)
+            except Exception as e:
+                logger.debug(f"Could not rename '{old_name}' -> '{new_name}' in Lichess To-Do list: {e}")
 
             if active_was_old:
                 self.set_active_repertoire(new_name)

@@ -82,6 +82,7 @@ class EngineThread(QThread):
     info_signal = pyqtSignal(object) # Can be list of strings (status) or list of dicts (analysis)
     db_update_signal = pyqtSignal(str, int, int) # fen, depth, eval (cp)
     analysis_finished_signal = pyqtSignal(str, int, list) # fen, depth, lines_data
+    cache_snapshot_signal = pyqtSignal(str, int, list) # fen, depth, lines_data
 
     def __init__(self, engine_path, threads=4, depth=20, use_depth_limit=True, multipv=3, hash_size=None):
         super().__init__()
@@ -114,6 +115,9 @@ class EngineThread(QThread):
         
         # Performance state
         self._target_fen = None
+        self._position_infinite = False
+        self._effective_use_depth_limit = use_depth_limit
+        self._last_snapshot_depth = 0
         self._is_analyzing = False
         self._active_analysis = None
         self._config_dirty = False
@@ -288,15 +292,26 @@ class EngineThread(QThread):
         self._interrupt_active_analysis()
         self._close_engine_process()
 
-    def set_position(self, fen, force_restart=False):
+    def set_position(self, fen, force_restart=False, infinite=False):
+        inf_flag = bool(infinite)
         with self._lock:
-            if self._target_fen == fen and not force_restart:
+            if self._target_fen == fen and self._position_infinite == inf_flag and not force_restart:
                 return
-                
+            infinite_changed = (self._position_infinite != inf_flag)
             self._target_fen = fen
+            self._position_infinite = inf_flag
             self.board = chess.Board(fen)
-            if force_restart:
+            if force_restart or infinite_changed:
                 self._force_restart = True
+            self._wake_cond.notify_all()
+        self._interrupt_active_analysis()
+
+    def clear_position(self):
+        """Clears the active target position so Stockfish stays idle without disabling is_active."""
+        with self._lock:
+            self._target_fen = None
+            self.board = None
+            self._position_infinite = False
             self._wake_cond.notify_all()
         self._interrupt_active_analysis()
 
@@ -371,6 +386,7 @@ class EngineThread(QThread):
         current_multipv = None
         current_depth = None
         current_use_depth_limit = None
+        current_position_infinite = None
         current_threads = None
         current_hash_size = None
         info_flags = chess.engine.INFO_BASIC | chess.engine.INFO_SCORE | chess.engine.INFO_PV
@@ -383,6 +399,7 @@ class EngineThread(QThread):
                         (self.multipv != current_multipv)
                         or (self.target_depth != current_depth)
                         or (self.use_depth_limit != current_use_depth_limit)
+                        or (self._position_infinite != current_position_infinite)
                         or (self.threads != current_threads)
                         or (self.hash_size != current_hash_size)
                         or self._config_dirty
@@ -397,6 +414,7 @@ class EngineThread(QThread):
                     target_multipv = self.multipv
                     target_depth = self.target_depth
                     target_use_depth_limit = self.use_depth_limit
+                    target_position_infinite = self._position_infinite
                     target_threads = self.threads
                     target_hash = self.hash_size
                     config_dirty = self._config_dirty
@@ -440,8 +458,12 @@ class EngineThread(QThread):
                     current_multipv = target_multipv
                     current_depth = target_depth
                     current_use_depth_limit = target_use_depth_limit
+                    current_position_infinite = target_position_infinite
                     current_threads = target_threads
                     current_hash_size = target_hash
+                    effective_use_depth_limit = target_use_depth_limit and not target_position_infinite
+                    self._effective_use_depth_limit = effective_use_depth_limit
+                    self._last_snapshot_depth = 0
                     self.lines_cache = {}
                     self.current_iter_depth = 0
                     self.current_iter_lines = {}
@@ -453,7 +475,7 @@ class EngineThread(QThread):
                     self._last_emit_time.restart()
                     self._throttle_timer.restart()
                     
-                    limit = chess.engine.Limit(depth=target_depth) if target_use_depth_limit else None
+                    limit = chess.engine.Limit(depth=target_depth) if effective_use_depth_limit else None
                     
                     if not board_snapshot:
                         with self._lock:
@@ -505,6 +527,7 @@ class EngineThread(QThread):
                                     or self.multipv != current_multipv
                                     or self.target_depth != current_depth
                                     or self.use_depth_limit != current_use_depth_limit
+                                    or self._position_infinite != current_position_infinite
                                     or self.threads != current_threads
                                     or self.hash_size != current_hash_size
                                     or self._config_dirty
@@ -523,6 +546,7 @@ class EngineThread(QThread):
                                     self.multipv != current_multipv
                                     or self.target_depth != current_depth
                                     or self.use_depth_limit != current_use_depth_limit
+                                    or self._position_infinite != current_position_infinite
                                     or self.threads != current_threads
                                     or self.hash_size != current_hash_size
                                     or self._config_dirty
@@ -535,6 +559,21 @@ class EngineThread(QThread):
                         with self._lock:
                             self._searches_since_reset += 1
                             self._last_analyzed_board = board_snapshot
+
+                        # Emit final cache snapshot for any completed depth >= 16 (even if aborted)
+                        if (
+                            self._completed_depth >= 16
+                            and self._completed_depth > self._last_snapshot_depth
+                            and self.completed_lines
+                        ):
+                            snapshot_lines = [
+                                self.completed_lines[k].copy()
+                                for k in sorted(self.completed_lines.keys())
+                                if k <= actual_multipv and self.completed_lines[k].get("pv")
+                            ]
+                            if snapshot_lines:
+                                self._last_snapshot_depth = self._completed_depth
+                                self.cache_snapshot_signal.emit(current_board_fen, self._completed_depth, snapshot_lines)
                                 
                         # One final flush to ensure the UI gets the very last evaluation
                         if self._target_fen == current_board_fen and self.is_active and not self._force_restart:
@@ -552,6 +591,7 @@ class EngineThread(QThread):
                             self.multipv == current_multipv and 
                             self.target_depth == current_depth and
                             self.use_depth_limit == current_use_depth_limit and
+                            self._position_infinite == current_position_infinite and
                             self.threads == current_threads and
                             self.hash_size == current_hash_size and
                             not self._config_dirty):
@@ -606,6 +646,7 @@ class EngineThread(QThread):
                             and self.multipv == current_multipv
                             and self.target_depth == current_depth
                             and self.use_depth_limit == current_use_depth_limit
+                            and self._position_infinite == current_position_infinite
                             and self.threads == current_threads
                             and self.hash_size == current_hash_size
                             and not self._config_dirty
@@ -678,6 +719,19 @@ class EngineThread(QThread):
                     self._pending_depth_lines = {
                         d: b for d, b in self._pending_depth_lines.items() if d > depth
                     }
+                    if (
+                        not self._effective_use_depth_limit
+                        and depth >= 20
+                        and depth > self._last_snapshot_depth
+                    ):
+                        snapshot_lines = [
+                            self.completed_lines[k].copy()
+                            for k in sorted(self.completed_lines.keys())
+                            if k <= actual_multipv and self.completed_lines[k].get("pv")
+                        ]
+                        if snapshot_lines:
+                            self._last_snapshot_depth = depth
+                            self.cache_snapshot_signal.emit(board.fen(), depth, snapshot_lines)
                     if (
                         self._force_first_emit
                         or (depth >= 18 and depth > self._last_emitted_depth)

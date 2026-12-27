@@ -47,6 +47,10 @@ def _usd_mod():
     return _usd
 
 
+# Keeps background priority-calculation threads alive even if the settings dialog closes mid-run
+_prio_calc_workers_keepalive = []
+
+
 class CreatorPagesMixin:
     # ─── PAGE 4.1: Repertoire Identity & Levels (Creator) ───────────────────
 
@@ -542,21 +546,107 @@ class CreatorPagesMixin:
         internal_elo = get_elo_internal(val)
         backend.set_meta("elo", internal_elo)
         backend.set_meta("lichess_elo", internal_elo)
+        synced = False
         try:
-            # Multi-Elo: make Move.priority_score follow the new default (no-op if nothing stored for it yet)
+            # Multi-Elo: make Move.priority_score follow the new default if scores are already stored for it
             from opening_fenix.core.services.priority_service import sync_move_priorities_to_default_elo
-            sync_move_priorities_to_default_elo(backend.session, internal_elo)
+            synced = sync_move_priorities_to_default_elo(backend.session, internal_elo)
         except Exception:
-            pass
+            synced = False
         try:
             backend.session.commit()
         except Exception:
             pass
         self.refresh_creator_info()
+        self._notify_main_window_repertoire_elo(backend, internal_elo)
+        if not synced:
+            self._start_creator_prio_calculation(backend, internal_elo)
+
+    def _notify_main_window_repertoire_elo(self, backend, internal_elo):
         if self.main_window and hasattr(self.main_window, 'set_repertoire_elo'):
             mw_backend = getattr(self.main_window, 'backend', None)
             if mw_backend and getattr(mw_backend, 'active_repo_name', None) == getattr(backend, 'active_repo_name', None):
                 self.main_window.set_repertoire_elo(internal_elo)
+
+    def _start_creator_prio_calculation(self, backend, internal_elo):
+        """Calculates priority scores for an Elo that has none stored yet (in the background)."""
+        repo_name = getattr(backend, 'active_repo_name', None)
+        if not repo_name:
+            return
+        try:
+            from opening_fenix.core.db.models import LichessData
+            has_data = backend.session.query(LichessData.id).filter_by(elo_range=internal_elo).first() is not None
+        except Exception:
+            has_data = False
+        elo_display = get_elo_display(internal_elo)
+        if not has_data:
+            # Without Lichess data the calculation would only produce an even split and wipe useful scores
+            QMessageBox.information(
+                self,
+                tr_ui("repo_settings.prio_calc_no_data_title", "Keine Lichess-Daten"),
+                tr_ui(
+                    "repo_settings.prio_calc_no_data_msg",
+                    "Für '{elo}' sind noch keine Lichess-Daten vorhanden, daher können keine Prio-Scores berechnet werden.\n"
+                    "Die bisherigen Prio-Scores bleiben erhalten. Starte einen Lichess-Import für diese Elo im Task-Center.",
+                    elo=elo_display,
+                ),
+            )
+            return
+
+        from opening_fenix.core.threads import QThread, pyqtSignal as _pySig
+
+        class _PrioCalcWorker(QThread):
+            done = _pySig(bool, str)
+
+            def __init__(self, repo, elo):
+                super().__init__()
+                self._repo = repo
+                self._elo = elo
+
+            def run(self):
+                try:
+                    from opening_fenix.core.services.priority_service import calculate_priority_scores
+                    # update_move_column=None: Move.priority_score is only synced if this Elo is still the primary one
+                    self.done.emit(*calculate_priority_scores(self._repo, self._elo))
+                except Exception as e:
+                    self.done.emit(False, str(e))
+
+        worker = _PrioCalcWorker(repo_name, internal_elo)
+        _prio_calc_workers_keepalive.append(worker)
+        worker.finished.connect(
+            lambda w=worker: _prio_calc_workers_keepalive.remove(w) if w in _prio_calc_workers_keepalive else None
+        )
+        self._creator_prio_calc_worker = worker
+
+        if 'lbl_cr_db_cov' in self.__dict__ and not sip.isdeleted(self.lbl_cr_db_cov):
+            self.lbl_cr_db_cov.setText(tr_ui("repo_settings.prio_calc_running", "⏳ Berechne Prio-Scores für {elo}...", elo=elo_display))
+
+        def on_done(success, msg, w=worker):
+            if sip.isdeleted(self):
+                return
+            if getattr(self, '_creator_prio_calc_worker', None) is w:
+                self._creator_prio_calc_worker = None
+            cur_backend = self.ensure_backend_for_active_repo()
+            if cur_backend and getattr(cur_backend, 'active_repo_name', None) == repo_name:
+                try:
+                    # Scores were written via a separate connection; drop stale ORM state
+                    cur_backend.session.expire_all()
+                except Exception:
+                    pass
+                if hasattr(cur_backend, 'clear_cache'):
+                    try:
+                        cur_backend.clear_cache()
+                    except Exception:
+                        pass
+                self.refresh_creator_info()
+                current_elo = (cur_backend.get_meta("lichess_elo", "") or "").lower()
+                if success and current_elo == internal_elo:
+                    self._notify_main_window_repertoire_elo(cur_backend, internal_elo)
+            if not success:
+                QMessageBox.warning(self, tr_ui("repo_settings.prio_calc_failed_title", "Prio-Score-Berechnung fehlgeschlagen"), msg)
+
+        worker.done.connect(on_done)
+        worker.start()
 
 
     def save_creator_color(self):
@@ -908,9 +998,14 @@ class CreatorPagesMixin:
         self.btn_open_task_queue.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_open_task_queue.clicked.connect(lambda: self.open_task_center(initial_tab=2))
 
+        self.btn_open_task_todo = QPushButton(tr_ui("repo_settings.btn_open_task_todo", "📝 Lichess To-Do"))
+        self.btn_open_task_todo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_open_task_todo.clicked.connect(lambda: self.open_task_center(initial_tab=3))
+
         h_hub_btns.addWidget(self.btn_open_task_single, stretch=2)
         h_hub_btns.addWidget(self.btn_open_task_batch, stretch=2)
         h_hub_btns.addWidget(self.btn_open_task_queue, stretch=1)
+        h_hub_btns.addWidget(self.btn_open_task_todo, stretch=1)
         v_hub.addLayout(h_hub_btns)
 
         layout.addWidget(g_hub)
@@ -1030,6 +1125,7 @@ class CreatorPagesMixin:
         tm.task_progress.connect(lambda *_: self._refresh_hub_live_status())
         tm.task_finished.connect(lambda *_: self._refresh_hub_live_status())
         tm.queue_updated.connect(self._refresh_hub_live_status)
+        tm.todo_list_updated.connect(self._refresh_hub_live_status)
         self._refresh_hub_live_status()
 
     def _refresh_hub_live_status(self):
@@ -1039,7 +1135,17 @@ class CreatorPagesMixin:
         if sip.isdeleted(self.lbl_hub_live_status):
             return
         from opening_fenix.core.services.task_manager_service import get_task_manager
+        from opening_fenix.core.services.lichess_todo_service import get_todo_items, is_autostart_enabled
         tm = get_task_manager()
+        todo_items = get_todo_items()
+        todo_suffix = ""
+        if todo_items:
+            auto_txt = tr_ui("repo_settings.hub_todo_auto_on", "Auto-Start aktiv") if is_autostart_enabled() else tr_ui("repo_settings.hub_todo_auto_off", "Auto-Start aus")
+            todo_suffix = "<br>" + tr_ui(
+                "repo_settings.hub_todo_summary",
+                "📝 <b>Lichess To-Do:</b> {count} offen ({auto})",
+                count=len(todo_items), auto=auto_txt
+            )
         job = tm.get_current_job()
         if job:
             q_len = len(tm.get_queue())
@@ -1049,7 +1155,7 @@ class CreatorPagesMixin:
                 "⚡ <b>Aktiv im Hintergrund:</b> {title}{queue} — {pct}% ({status})",
                 title=job.title, queue=q_info, pct=job.progress, status=job.status_message or "..."
             )
-            self.lbl_hub_live_status.setText(status_txt)
+            self.lbl_hub_live_status.setText(status_txt + todo_suffix)
             self.lbl_hub_live_status.setStyleSheet(f"""
                 QLabel {{
                     background-color: rgba(2, 132, 199, 0.10);
@@ -1061,7 +1167,8 @@ class CreatorPagesMixin:
                 }}
             """)
         else:
-            self.lbl_hub_live_status.setText(tr_ui("repo_settings.hub_status_idle", "🟢 <b>Status:</b> Bereit – aktuell laufen keine Hintergrund-Aufgaben."))
+            idle_txt = tr_ui("repo_settings.hub_status_idle", "🟢 <b>Status:</b> Bereit – aktuell laufen keine Hintergrund-Aufgaben.")
+            self.lbl_hub_live_status.setText(idle_txt + todo_suffix)
             self.lbl_hub_live_status.setStyleSheet(f"""
                 QLabel {{
                     background-color: #f8fafc;

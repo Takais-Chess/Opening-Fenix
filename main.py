@@ -375,6 +375,11 @@ if __name__ == "__main__":
             except Exception:
                 pass
             try:
+                from opening_fenix.core.services.task_manager_service import BackgroundTaskManager
+                BackgroundTaskManager.shutdown_if_initialized(timeout_ms=3000)
+            except Exception:
+                pass
+            try:
                 from opening_fenix.core.thread_registry import shutdown_all_detached_threads
                 shutdown_all_detached_threads(timeout_ms=3000)
             except Exception:

@@ -2,6 +2,17 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.20] - 2026-12-28
+
+### Added & Improved
+- **Persistent Lichess Import To-Do List**: Added a `📝 Lichess To-Do` tab in the Task Center (`lichess_todo_service.py`) to queue single or batch repertoires with their Elo settings. Large courses auto-start and resume on the next app launch until all Lichess data is fetched (already fetched positions are skipped). Courses can also be queued directly after a course import.
+- **Lichess Cloud Eval & Analysis Cache**: The Creator engine panel can now reuse cached MultiPV analyses (`engine_cache_service.py`) and query the Lichess Cloud Evaluation API (`cloud_eval_service.py`), with `Cloud` / `Cache` badges, a "go deeper" infinite local analysis button, and options to toggle or clear the cache.
+- **Auto-Calculate Priority Scores on Elo Change**: Changing the Prio-Score Elo in Repertoire Identity now calculates priority scores in the background when none are stored yet for that Elo (if Lichess data exists), instead of silently keeping the old scores. Without Lichess data, a hint points to the Task Center.
+- **Transposition Scan Responsiveness**: Batched global transposition flushing and GIL yielding keep the Creator UI responsive during transposition scans.
+
+### Fixed
+- **Elo-Switch Priority Consistency**: Fixed priority scores not following a newly selected Prio-Score Elo for which no precomputed scores existed.
+
 ## [1.4.19] - 2026-12-27
 
 ### Added & Improved

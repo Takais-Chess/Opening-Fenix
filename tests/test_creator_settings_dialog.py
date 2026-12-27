@@ -313,6 +313,50 @@ class TestRepoSettingsGeneralPage:
         assert creator_backend.get_meta("elo") == "mid"
         assert creator_backend.get_meta("lichess_elo") == "mid"
 
+    def test_elo_change_without_stored_prios_or_lichess_data_skips_calc(self, settings_dialog, creator_backend, monkeypatch):
+        """Neue Elo ohne Lichess-Daten: keine Berechnung (Scores bleiben), Hinweis wird angezeigt."""
+        from opening_fenix.core.db.models import LichessData, MovePriority
+        from opening_fenix.core.utils import get_elo_display
+        creator_backend.session.query(LichessData).filter_by(elo_range="low").delete()
+        creator_backend.session.query(MovePriority).filter_by(elo_range="low").delete()
+        creator_backend.session.commit()
+        mock_info = MagicMock()
+        monkeypatch.setattr(QMessageBox, "information", mock_info)
+
+        settings_dialog.save_creator_elo(get_elo_display("low"))
+
+        assert mock_info.called
+        assert getattr(settings_dialog, "_creator_prio_calc_worker", None) is None
+
+    def test_elo_change_without_stored_prios_calculates_them(self, settings_dialog, creator_backend, qapp):
+        """Neue Elo mit Lichess-Daten aber ohne gespeicherte Prio-Scores: Berechnung läuft im Hintergrund."""
+        import json
+        import time
+        from opening_fenix.core.db.models import LichessData, MovePriority
+        from opening_fenix.core.utils import get_elo_display
+        sess = creator_backend.session
+        sess.query(MovePriority).filter_by(elo_range="low").delete()
+        if not sess.query(LichessData).filter_by(elo_range="low").first():
+            sess.add(LichessData(
+                fen="rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+                elo_range="low",
+                moves_json=json.dumps({"e2e4": {"total": 100}}),
+            ))
+        sess.commit()
+
+        settings_dialog.save_creator_elo(get_elo_display("low"))
+        worker = settings_dialog._creator_prio_calc_worker
+        assert worker is not None
+        deadline = time.time() + 20
+        while worker.isRunning() and time.time() < deadline:
+            qapp.processEvents()
+            time.sleep(0.02)
+        qapp.processEvents()
+        assert not worker.isRunning()
+
+        sess.expire_all()
+        assert sess.query(MovePriority).filter_by(elo_range="low").count() > 0
+
 
     def test_description_save_no_crash_with_none_backend(self, qapp):
         """save_description hält an wenn Backend None ist (Guard-Clause greift)."""

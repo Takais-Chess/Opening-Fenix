@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
     QApplication, QDialog, QVBoxLayout, QHBoxLayout, QWidget, QLabel, QPushButton,
     QTabWidget, QGroupBox, QComboBox, QSpinBox, QCheckBox, QProgressBar,
     QTableWidget, QTableWidgetItem, QHeaderView, QFrame, QMessageBox,
-    QAbstractItemView, QFormLayout
+    QAbstractItemView, QFormLayout, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QPoint
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QCursor
@@ -14,6 +14,16 @@ from PyQt6.QtGui import QColor, QFont, QFontMetrics, QCursor
 from opening_fenix.core.services.task_manager_service import (
     get_task_manager, LichessJob, EngineScanJob, CombinedSyncJob,
     BatchMaintenanceJob, JobStatus, JobType
+)
+from opening_fenix.core.services.lichess_todo_service import (
+    get_todo_items,
+    add_todo_item,
+    remove_todo_item,
+    move_todo_item,
+    clear_todo_items,
+    is_autostart_enabled,
+    set_autostart_enabled,
+    enqueue_pending_todos,
 )
 from opening_fenix.core.services.repertoire_service import RepertoireService
 from opening_fenix.core.services.maintenance_service import get_repertoire_elo
@@ -113,6 +123,7 @@ class TaskCenterDialog(QDialog):
         self._apply_dialog_styles()
         self._connect_signals()
         self._refresh_queue_display()
+        self._refresh_todo_display()
         self._sync_running_state_to_ui()
 
     def _apply_dialog_styles(self):
@@ -260,7 +271,7 @@ class TaskCenterDialog(QDialog):
                 background-color: #16a34a;
                 border-radius: {scale(4)}px;
             }}
-            QWidget#BatchDualModeCell, QWidget#BatchCellContainer {{
+            QWidget#BatchDualModeCell, QWidget#BatchCellContainer, QWidget#TodoActionsCell {{
                 background: transparent;
             }}
             QWidget#BatchDualModeCell QLabel {{
@@ -321,6 +332,11 @@ class TaskCenterDialog(QDialog):
         self.tab_queue = QWidget()
         self._init_tab_queue(self.tab_queue)
         self.tabs.addTab(self.tab_queue, tr_ui("task_center.tab_queue", "📋 Warteschlange && Verlauf").replace("&", "&&").replace("&&&&", "&&"))
+
+        # Tab 4: Lichess Import To-Do List (index 3)
+        self.tab_todo = QWidget()
+        self._init_tab_todo(self.tab_todo)
+        self.tabs.addTab(self.tab_todo, tr_ui("task_center.tab_todo", "📝 Lichess To-Do"))
 
         # Bottom Action Bar
         bottom_bar = QHBoxLayout()
@@ -484,12 +500,28 @@ class TaskCenterDialog(QDialog):
         self.chk_lich_reuse.setChecked(True)
         l_lich.addWidget(self.chk_lich_reuse)
 
+        h_lich_btns = QHBoxLayout()
+        h_lich_btns.setSpacing(scale(8))
+
         self.btn_start_lich = QPushButton(tr_ui("task_center.btn_start_lich", "🌐 Lichess-Import starten").replace("&", "&&").replace("&&&&", "&&"))
         self.btn_start_lich.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
         self.btn_start_lich.setFixedHeight(scale(32))
         self._style_single_btn(self.btn_start_lich, "#0284c7", "#0369a1")
         self.btn_start_lich.clicked.connect(self._on_start_single_lichess)
-        l_lich.addWidget(self.btn_start_lich)
+        h_lich_btns.addWidget(self.btn_start_lich, 2)
+
+        self.btn_add_lich_todo = QPushButton(tr_ui("task_center.btn_add_lich_todo", "📝 Zur To-Do-Liste"))
+        self.btn_add_lich_todo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_add_lich_todo.setFixedHeight(scale(32))
+        self.btn_add_lich_todo.setToolTip(tr_ui(
+            "task_center.tip_add_lich_todo",
+            "Reiht dieses Repertoire in die persistente Lichess To-Do-Liste ein (startet automatisch beim Programmstart)."
+        ))
+        self._style_single_btn(self.btn_add_lich_todo, "#0f766e", "#115e59")
+        self.btn_add_lich_todo.clicked.connect(self._on_add_single_lichess_to_todo)
+        h_lich_btns.addWidget(self.btn_add_lich_todo, 1)
+
+        l_lich.addLayout(h_lich_btns)
 
         # Inline Lichess Progress Bar & Status
         h_lich_prog = QHBoxLayout()
@@ -597,10 +629,15 @@ class TaskCenterDialog(QDialog):
                 font-weight: bold;
                 border: none;
                 border-radius: {scale(6)}px;
+                padding: 0px {scale(16)}px;
                 font-size: {scale(13)}px;
             }}
             QPushButton:hover {{
                 background-color: {hover};
+            }}
+            QPushButton:disabled {{
+                background-color: #e2e8f0;
+                color: #94a3b8;
             }}
         """)
 
@@ -854,6 +891,17 @@ class TaskCenterDialog(QDialog):
         v_batch_prog.addWidget(self.lbl_batch_overall)
         v_batch_prog.addWidget(self.pb_batch_overall)
         h_batch_bot.addLayout(v_batch_prog, 1)
+
+        self.btn_add_batch_to_todo = QPushButton(tr_ui("task_center.btn_add_batch_to_todo", "📝 Zur Lichess To-Do-Liste"))
+        self.btn_add_batch_to_todo.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_add_batch_to_todo.setFixedHeight(scale(38))
+        self.btn_add_batch_to_todo.setToolTip(tr_ui(
+            "task_center.tip_add_batch_to_todo",
+            "Fügt alle ausgewählten Repertoires mit den konfigurierten Elo-Einstellungen zur persistenten Lichess To-Do-Liste hinzu."
+        ))
+        self._style_single_btn(self.btn_add_batch_to_todo, "#0f766e", "#115e59")
+        self.btn_add_batch_to_todo.clicked.connect(self._on_add_batch_to_todo)
+        h_batch_bot.addWidget(self.btn_add_batch_to_todo)
 
         self.btn_run_batch = QPushButton(tr_ui("repo_settings.btn_start_batch_run", "🚀 Wartungs-Batch starten"))
         self.btn_run_batch.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
@@ -1393,6 +1441,498 @@ class TaskCenterDialog(QDialog):
         h_q_act.addWidget(btn_clear)
         layout.addLayout(h_q_act)
 
+    # ─── TAB 4: LICHESS IMPORT TO-DO LIST (PERSISTENT AUTOSTART) ───────────
+
+    def _init_tab_todo(self, tab: QWidget):
+        from opening_fenix.gui.widgets.elo_pills import EloPills
+
+        layout = QVBoxLayout(tab)
+        layout.setContentsMargins(scale(16), scale(12), scale(16), scale(12))
+        layout.setSpacing(scale(10))
+
+        # Auto-start header card
+        auto_card = QFrame()
+        auto_card.setObjectName("SubCard")
+        auto_card.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        v_auto = QVBoxLayout(auto_card)
+        v_auto.setContentsMargins(scale(12), scale(8), scale(12), scale(8))
+        v_auto.setSpacing(scale(3))
+
+        self.chk_todo_autostart = QCheckBox(
+            tr_ui("task_center.todo_autostart_chk", "🚀 Beim Programmstart automatisch starten / fortsetzen")
+        )
+        self.chk_todo_autostart.setChecked(is_autostart_enabled())
+        self.chk_todo_autostart.setStyleSheet(f"font-weight: 600; font-size: {scale(13)}px; color: #0f172a;")
+        self.chk_todo_autostart.toggled.connect(self._on_todo_autostart_toggled)
+        v_auto.addWidget(self.chk_todo_autostart)
+
+        lbl_auto_sub = QLabel(
+            tr_ui(
+                "task_center.todo_autostart_sub",
+                "Große Kurse werden automatisch beim nächsten Programmstart fortgesetzt, bis alle Lichess-Daten geladen sind. Bereits geladene Stellungen werden übersprungen."
+            )
+        )
+        lbl_auto_sub.setWordWrap(True)
+        lbl_auto_sub.setStyleSheet(f"font-size: {scale(11)}px; color: #64748b;")
+        v_auto.addWidget(lbl_auto_sub)
+        layout.addWidget(auto_card)
+
+        # Quick-add group box
+        add_box = QGroupBox(tr_ui("task_center.todo_add_box_title", "➕ Kurs zur Lichess To-Do-Liste hinzufügen"))
+        add_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        v_add = QVBoxLayout(add_box)
+        v_add.setContentsMargins(scale(12), scale(8), scale(12), scale(8))
+        v_add.setSpacing(scale(8))
+
+        # Row 1: Target Repertoire full width
+        h_row1 = QHBoxLayout()
+        h_row1.setSpacing(scale(8))
+
+        lbl_tr = QLabel(tr_ui("task_center.select_repo", "<b>Ziel-Repertoire:</b>"))
+        lbl_tr.setStyleSheet(f"color: #0f172a; font-size: {scale(12)}px;")
+        h_row1.addWidget(lbl_tr)
+
+        self.combo_todo_repo = QComboBox()
+        self.combo_todo_repo.setFixedHeight(scale(28))
+        self.combo_todo_repo.setMinimumWidth(scale(220))
+        all_repos = self._all_repos if self._all_repos else RepertoireService().get_all_repertoires()
+        for r in all_repos:
+            self.combo_todo_repo.addItem(r)
+        if self.active_repo_name and self.active_repo_name in all_repos:
+            self.combo_todo_repo.setCurrentText(self.active_repo_name)
+        self.combo_todo_repo.currentTextChanged.connect(self._on_todo_repo_selection_changed)
+        h_row1.addWidget(self.combo_todo_repo, 1)
+        v_add.addLayout(h_row1)
+
+        # Row 2: Elo Category + Max. Data Age
+        h_row2 = QHBoxLayout()
+        h_row2.setSpacing(scale(8))
+
+        lbl_te = QLabel(tr_ui("task_center.lbl_elo_category", "Elo-Kategorie:"))
+        lbl_te.setStyleSheet(f"color: #334155; font-size: {scale(12)}px; font-weight: 500;")
+        h_row2.addWidget(lbl_te)
+
+        self.combo_todo_elo = QComboBox()
+        self.combo_todo_elo.setFixedHeight(scale(28))
+        for k in ["low", "mid", "high", "masters"]:
+            self.combo_todo_elo.addItem(get_elo_display(k), k)
+        h_row2.addWidget(self.combo_todo_elo, 1)
+
+        h_row2.addSpacing(scale(10))
+
+        lbl_ta = QLabel(tr_ui("task_center.lbl_max_age", "Max. Datenalter:"))
+        lbl_ta.setStyleSheet(f"color: #334155; font-size: {scale(12)}px; font-weight: 500;")
+        h_row2.addWidget(lbl_ta)
+
+        self.combo_todo_max_age = QComboBox()
+        self.combo_todo_max_age.setFixedHeight(scale(28))
+        self.combo_todo_max_age.addItem(tr_ui("task_center.age_90", "90 Tage"), 90)
+        self.combo_todo_max_age.addItem(tr_ui("task_center.age_180", "180 Tage (Standard)"), 180)
+        self.combo_todo_max_age.addItem(tr_ui("task_center.age_365", "1 Jahr"), 365)
+        self.combo_todo_max_age.addItem(tr_ui("task_center.age_unlimited", "Unbegrenzt"), 9999)
+        self.combo_todo_max_age.setCurrentIndex(1)
+        h_row2.addWidget(self.combo_todo_max_age, 1)
+        v_add.addLayout(h_row2)
+
+        # Row 3: Also pills + Reuse + Add button
+        h_row3 = QHBoxLayout()
+        h_row3.setSpacing(scale(8))
+
+        lbl_tx = QLabel(tr_ui("task_center.lbl_extra_elos", "Zusätzlich:"))
+        lbl_tx.setStyleSheet(f"color: #334155; font-size: {scale(12)}px; font-weight: 500;")
+        h_row3.addWidget(lbl_tx)
+
+        self.pills_todo_extra_elos = EloPills(keys=["low", "mid", "high", "masters"], compact=True)
+        h_row3.addWidget(self.pills_todo_extra_elos)
+
+        h_row3.addSpacing(scale(8))
+
+        self.chk_todo_reuse = QCheckBox(tr_ui("task_center.reuse_courses", "Daten aus anderen Kursen wiederverwenden"))
+        self.chk_todo_reuse.setChecked(True)
+        h_row3.addWidget(self.chk_todo_reuse, 1)
+
+        self.btn_todo_add = QPushButton(tr_ui("task_center.todo_btn_add", "+ Hinzufügen"))
+        self.btn_todo_add.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_todo_add.setFixedHeight(scale(30))
+        self.btn_todo_add.setMinimumWidth(scale(140))
+        self._style_single_btn(self.btn_todo_add, "#0f766e", "#115e59")
+        self.btn_todo_add.clicked.connect(self._on_add_todo_from_tab)
+        h_row3.addWidget(self.btn_todo_add)
+        v_add.addLayout(h_row3)
+
+        self.combo_todo_elo.currentIndexChanged.connect(self._sync_todo_extra_elo_pills)
+        self._on_todo_repo_selection_changed(self.combo_todo_repo.currentText())
+        layout.addWidget(add_box)
+
+        # Pending To-Do table
+        self.table_todo = QTableWidget()
+        self.table_todo.setColumnCount(5)
+        self.table_todo.setHorizontalHeaderLabels([
+            "#",
+            tr_ui("task_center.col_repertoire", "Repertoire"),
+            tr_ui("task_center.lbl_elo_category", "Elo-Kategorie").rstrip(":"),
+            tr_ui("task_center.todo_col_status", "Status / Coverage"),
+            tr_ui("task_center.todo_col_actions", "Aktionen"),
+        ])
+        t_header = self.table_todo.horizontalHeader()
+        t_header.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table_todo.setColumnWidth(0, scale(38))
+        t_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        t_header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        self.table_todo.setColumnWidth(2, scale(190))
+        t_header.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table_todo.setColumnWidth(3, scale(190))
+        t_header.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table_todo.setColumnWidth(4, scale(116))
+        self.table_todo.verticalHeader().setVisible(False)
+        self.table_todo.verticalHeader().setDefaultSectionSize(scale(36))
+        self.table_todo.setAlternatingRowColors(True)
+        self.table_todo.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.table_todo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.table_todo.setShowGrid(False)
+        layout.addWidget(self.table_todo, 1)
+
+        self.lbl_todo_empty = QLabel(
+            tr_ui(
+                "task_center.todo_empty",
+                "Keine offenen Lichess-Imports in der To-Do-Liste.\nFüge oben oder in den anderen Tabs Kurse hinzu."
+            )
+        )
+        self.lbl_todo_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_todo_empty.setWordWrap(True)
+        self.lbl_todo_empty.setStyleSheet(f"color: #64748b; font-size: {scale(13)}px; padding: {scale(24)}px;")
+        layout.addWidget(self.lbl_todo_empty, 1)
+
+        # Bottom action bar
+        h_todo_btns = QHBoxLayout()
+        h_todo_btns.setSpacing(scale(10))
+
+        self.btn_todo_clear = QPushButton(tr_ui("task_center.todo_btn_clear", "Liste leeren"))
+        self.btn_todo_clear.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_todo_clear.setFixedHeight(scale(34))
+        self.btn_todo_clear.setStyleSheet(f"""
+            QPushButton {{
+                background-color: #ffffff;
+                color: #334155;
+                border: 1px solid #cbd5e1;
+                border-radius: {scale(6)}px;
+                padding: {scale(6)}px {scale(14)}px;
+                font-weight: 500;
+                font-size: {scale(12)}px;
+            }}
+            QPushButton:hover:enabled {{
+                background-color: #f1f5f9;
+            }}
+            QPushButton:disabled {{
+                background-color: #f8fafc;
+                color: #94a3b8;
+                border-color: #e2e8f0;
+            }}
+        """)
+        self.btn_todo_clear.clicked.connect(self._on_clear_todo_list)
+        h_todo_btns.addWidget(self.btn_todo_clear)
+
+        h_todo_btns.addStretch()
+
+        self.btn_todo_start_now = QPushButton(tr_ui("task_center.todo_btn_start_now", "▶ Alle jetzt starten"))
+        self.btn_todo_start_now.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+        self.btn_todo_start_now.setFixedHeight(scale(34))
+        self.btn_todo_start_now.setMinimumWidth(scale(190))
+        self._style_single_btn(self.btn_todo_start_now, "#0284c7", "#0369a1")
+        self.btn_todo_start_now.clicked.connect(self._on_start_todo_list_now)
+        h_todo_btns.addWidget(self.btn_todo_start_now)
+
+        layout.addLayout(h_todo_btns)
+
+    def _on_todo_autostart_toggled(self, checked: bool):
+        set_autostart_enabled(checked)
+
+    def _on_todo_repo_selection_changed(self, repo_name: str):
+        if not repo_name or not hasattr(self, "combo_todo_elo"):
+            return
+        elo_key = get_repertoire_elo(repo_name)
+        idx = self.combo_todo_elo.findData(elo_key)
+        if idx >= 0:
+            self.combo_todo_elo.blockSignals(True)
+            self.combo_todo_elo.setCurrentIndex(idx)
+            self.combo_todo_elo.blockSignals(False)
+        if hasattr(self, "pills_todo_extra_elos"):
+            try:
+                from opening_fenix.core.services.repertoire_core_service import (
+                    get_repertoire_elo_coverages_fast,
+                    MIN_MULTI_ELO_COVERAGE_RATIO,
+                )
+                cov_by_elo = get_repertoire_elo_coverages_fast(repo_name)
+                preselect = [
+                    e for e in ["low", "mid", "high", "masters"]
+                    if e != elo_key and cov_by_elo.get(e, 0.0) > MIN_MULTI_ELO_COVERAGE_RATIO
+                ]
+            except Exception:
+                preselect = []
+            self.pills_todo_extra_elos.set_selected(preselect)
+            self._sync_todo_extra_elo_pills()
+
+    def _sync_todo_extra_elo_pills(self, *_args):
+        if not hasattr(self, "pills_todo_extra_elos"):
+            return
+        primary = self.combo_todo_elo.currentData()
+        for k in ["low", "mid", "high", "masters"]:
+            self.pills_todo_extra_elos.set_key_hidden(k, k == primary)
+
+    def _selected_todo_import_elos(self) -> str:
+        primary = self.combo_todo_elo.currentData()
+        extras = []
+        if hasattr(self, "pills_todo_extra_elos"):
+            extras = [e for e in self.pills_todo_extra_elos.selected() if e != primary]
+        return ",".join([primary] + extras) if primary else (primary or "high")
+
+    def _on_add_todo_from_tab(self):
+        repo = self.combo_todo_repo.currentText().strip()
+        if not repo:
+            QMessageBox.warning(self, tr_ui("task_center.msg_hint", "Hinweis"), tr_ui("task_center.msg_select_repo", "Bitte wähle ein Repertoire aus."))
+            return
+        elo = self._selected_todo_import_elos()
+        max_age = self.combo_todo_max_age.currentData()
+        reuse = self.chk_todo_reuse.isChecked()
+        add_todo_item(repo, elo_category=elo, reuse_other_courses=reuse, max_data_age_days=max_age)
+
+    def _on_add_single_lichess_to_todo(self):
+        repo = self.combo_repo.currentText().strip()
+        if not repo:
+            QMessageBox.warning(self, tr_ui("task_center.msg_hint", "Hinweis"), tr_ui("task_center.msg_select_repo", "Bitte wähle ein Repertoire aus."))
+            return
+        elo = self._selected_import_elos()
+        max_age = self.combo_max_age.currentData()
+        reuse = self.chk_lich_reuse.isChecked()
+        _, created = add_todo_item(repo, elo_category=elo, reuse_other_courses=reuse, max_data_age_days=max_age)
+        if created:
+            self.lbl_single_lich_status.setText(tr_ui("task_center.todo_added_msg", "✓ Zur Lichess To-Do-Liste hinzugefügt"))
+        else:
+            self.lbl_single_lich_status.setText(tr_ui("task_center.todo_updated_msg", "✓ Eintrag in To-Do-Liste aktualisiert"))
+
+    def _on_add_batch_to_todo(self):
+        self._ensure_batch_table_populated()
+        selected_repos = []
+        for r in range(self.table_batch.rowCount()):
+            cb = self._get_batch_row_checkbox(r)
+            if cb and cb.isChecked():
+                item = self.table_batch.item(r, 1)
+                r_name = item.data(Qt.ItemDataRole.UserRole) or item.text()
+                selected_repos.append(r_name)
+
+        if not selected_repos:
+            QMessageBox.information(
+                self,
+                tr_ui("task_center.msg_info", "Info"),
+                tr_ui("task_center.msg_no_batch_repos", "Bitte wähle mindestens ein Repertoire für den Wartungs-Batch aus."),
+            )
+            return
+
+        planned = []
+        for name in selected_repos:
+            _eff_primary, ordered_elos, _is_ovr = self._compute_batch_repo_elos(name)
+            if not ordered_elos:
+                QMessageBox.warning(
+                    self,
+                    tr_ui("task_center.msg_hint", "Hinweis"),
+                    tr_ui("task_center.msg_select_batch_elo", "Bitte wähle mindestens eine Elo-Kategorie für den Lichess-Import aus."),
+                )
+                return
+            planned.append((name, ",".join(ordered_elos)))
+
+        reuse = self.chk_batch_reuse.isChecked()
+        max_age = self.combo_batch_max_age.currentData()
+        for name, elo_str in planned:
+            add_todo_item(name, elo_category=elo_str, reuse_other_courses=reuse, max_data_age_days=max_age)
+
+        self.lbl_batch_overall.setText(
+            tr_ui("task_center.todo_batch_added_msg", "✓ {count} Repertoire(s) zur Lichess To-Do-Liste hinzugefügt", count=len(planned))
+        )
+
+    def _on_move_todo(self, item_id: str, delta: int):
+        move_todo_item(item_id, delta)
+
+    def _on_remove_todo(self, item_id: str):
+        remove_todo_item(item_id=item_id)
+
+    def _on_clear_todo_list(self):
+        clear_todo_items()
+
+    def _on_start_todo_list_now(self):
+        items = get_todo_items()
+        if not items:
+            return
+        from opening_fenix.gui.dialogs.lichess_token_dialog import prompt_lichess_token_if_missing
+        proceed, _ = prompt_lichess_token_if_missing(self, self.config)
+        if not proceed:
+            return
+        enqueue_pending_todos(self.tm, autostart_only=False)
+
+    def _format_todo_status_text(self, repo_name: str, curr_job, queued_repos: set) -> str:
+        if curr_job and curr_job.status == JobStatus.RUNNING and curr_job.repo_name == repo_name and curr_job.job_type in (JobType.LICHESS, JobType.COMBINED):
+            pct = getattr(curr_job, "lichess_pct", curr_job.progress)
+            st = getattr(curr_job, "lichess_status", "") or curr_job.status_message or "..."
+            return f"▶ {pct}% ({st})"
+        if repo_name in queued_repos:
+            return f"⏳ {tr_ui('task_center.job_queued', 'In Warteschlange...')}"
+        try:
+            from opening_fenix.core.services.repertoire_core_service import get_repertoire_coverage_fast
+            cov = get_repertoire_coverage_fast(repo_name)
+            return tr_ui("task_center.todo_status_pending_cov", "📝 Ausstehend ({cov:.1f}%)", cov=cov)
+        except Exception:
+            return tr_ui("task_center.todo_status_pending", "📝 Ausstehend")
+
+    def _update_todo_tab_badge(self, count: int):
+        if not hasattr(self, "tabs") or self.tabs.count() <= 3:
+            return
+        base_title = tr_ui("task_center.tab_todo", "📝 Lichess To-Do")
+        self.tabs.setTabText(3, f"{base_title} ({count})" if count > 0 else base_title)
+
+    def _update_running_todo_row_status(self, job, pct: int, status_text: str):
+        if not hasattr(self, "table_todo") or sip.isdeleted(self.table_todo):
+            return
+        if job.job_type not in (JobType.LICHESS, JobType.COMBINED):
+            return
+        for row in range(self.table_todo.rowCount()):
+            item_name = self.table_todo.item(row, 1)
+            if item_name and item_name.data(Qt.ItemDataRole.UserRole) == job.repo_name:
+                st_item = self.table_todo.item(row, 3)
+                if st_item:
+                    txt = f"▶ {pct}% ({status_text or '...'})"
+                    st_item.setText(txt)
+                    st_item.setToolTip(txt)
+                break
+
+    def _refresh_todo_display(self):
+        if sip.isdeleted(self) or not hasattr(self, "table_todo"):
+            return
+        items = get_todo_items()
+        self._update_todo_tab_badge(len(items))
+
+        if hasattr(self, "chk_todo_autostart"):
+            enabled = is_autostart_enabled()
+            self.chk_todo_autostart.blockSignals(True)
+            self.chk_todo_autostart.setChecked(enabled)
+            self.chk_todo_autostart.blockSignals(False)
+
+        has_items = len(items) > 0
+        if hasattr(self, "lbl_todo_empty"):
+            self.lbl_todo_empty.setVisible(not has_items)
+        self.table_todo.setVisible(has_items)
+        if hasattr(self, "btn_todo_clear"):
+            self.btn_todo_clear.setEnabled(has_items)
+        if hasattr(self, "btn_todo_start_now"):
+            self.btn_todo_start_now.setEnabled(has_items)
+
+        curr_job = self.tm.get_current_job()
+        queued_repos = {
+            qj.repo_name for qj in self.tm.get_queue()
+            if qj.job_type in (JobType.LICHESS, JobType.COMBINED)
+        }
+
+        from opening_fenix.core.services.repertoire_core_service import get_repertoire_meta_fast
+
+        self.table_todo.setUpdatesEnabled(False)
+        try:
+            for old_r in range(self.table_todo.rowCount()):
+                old_w = self.table_todo.cellWidget(old_r, 4)
+                if old_w is not None:
+                    old_w.hide()
+                    self.table_todo.removeCellWidget(old_r, 4)
+                    old_w.deleteLater()
+            self.table_todo.clearContents()
+            self.table_todo.setRowCount(0)
+            self.table_todo.setRowCount(len(items))
+            for row, entry in enumerate(items):
+                item_id = entry["id"]
+                repo_name = entry["repo_name"]
+                elos = parse_elo_list([e.strip() for e in entry["elo_category"].split(",") if e.strip()]) or ["high"]
+                reuse = bool(entry.get("reuse_other_courses", True))
+                max_age = entry.get("max_data_age_days", 180)
+
+                # Col 0: Order #
+                idx_item = QTableWidgetItem(str(row + 1))
+                idx_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                idx_item.setFlags(idx_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table_todo.setItem(row, 0, idx_item)
+
+                # Col 1: Repertoire name + color icon
+                meta = get_repertoire_meta_fast(repo_name)
+                c_code = meta.get("color", "w") if meta else "w"
+                c_icon = "♔" if c_code == "w" else "♚"
+                name_item = QTableWidgetItem(f"{c_icon} {repo_name}")
+                name_item.setData(Qt.ItemDataRole.UserRole, repo_name)
+                name_item.setData(Qt.ItemDataRole.UserRole + 1, item_id)
+                name_item.setToolTip(repo_name)
+                name_item.setFlags(name_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table_todo.setItem(row, 1, name_item)
+
+                # Col 2: Elo brackets
+                elo_short = " + ".join(get_elo_short_display(e) for e in elos)
+                elo_full = " + ".join(get_elo_display(e) for e in elos)
+                age_txt = tr_ui("task_center.age_unlimited", "Unbegrenzt") if (max_age is None or max_age >= 9999) else f"{max_age}d"
+                reuse_txt = tr_ui("task_center.reuse_courses", "Daten aus anderen Kursen wiederverwenden") if reuse else "-"
+                elo_item = QTableWidgetItem(elo_short)
+                elo_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                elo_item.setToolTip(f"{elo_full}\n{age_txt} · {reuse_txt}")
+                elo_item.setFlags(elo_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table_todo.setItem(row, 2, elo_item)
+
+                # Col 3: Status / Coverage
+                st_txt = self._format_todo_status_text(repo_name, curr_job, queued_repos)
+                st_item = QTableWidgetItem(st_txt)
+                st_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                st_item.setToolTip(st_txt)
+                st_item.setFlags(st_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                self.table_todo.setItem(row, 3, st_item)
+
+                # Col 4: Up / Down / Remove action buttons
+                actions_w = QWidget()
+                actions_w.setObjectName("TodoActionsCell")
+                h_act = QHBoxLayout(actions_w)
+                h_act.setContentsMargins(scale(4), scale(2), scale(4), scale(2))
+                h_act.setSpacing(scale(4))
+                h_act.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+                btn_style = (
+                    f"QPushButton {{ background-color: #ffffff; border: 1px solid #cbd5e1; "
+                    f"border-radius: {scale(4)}px; font-size: {scale(11)}px; color: #334155; padding: 0px; }}"
+                    f"QPushButton:hover:enabled {{ background-color: #e2e8f0; }}"
+                    f"QPushButton:disabled {{ color: #94a3b8; border-color: #e2e8f0; }}"
+                )
+                del_style = (
+                    f"QPushButton {{ background-color: #ffffff; border: 1px solid #fca5a5; "
+                    f"border-radius: {scale(4)}px; font-size: {scale(11)}px; color: #dc2626; padding: 0px; }}"
+                    f"QPushButton:hover {{ background-color: #fee2e2; }}"
+                )
+
+                btn_up = QPushButton("↑")
+                btn_up.setFixedSize(scale(26), scale(24))
+                btn_up.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                btn_up.setEnabled(row > 0)
+                btn_up.setStyleSheet(btn_style)
+                btn_up.clicked.connect(lambda _checked=False, iid=item_id: self._on_move_todo(iid, -1))
+
+                btn_dn = QPushButton("↓")
+                btn_dn.setFixedSize(scale(26), scale(24))
+                btn_dn.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                btn_dn.setEnabled(row < len(items) - 1)
+                btn_dn.setStyleSheet(btn_style)
+                btn_dn.clicked.connect(lambda _checked=False, iid=item_id: self._on_move_todo(iid, 1))
+
+                btn_rm = QPushButton("✕")
+                btn_rm.setFixedSize(scale(26), scale(24))
+                btn_rm.setCursor(QCursor(Qt.CursorShape.PointingHandCursor))
+                btn_rm.setStyleSheet(del_style)
+                btn_rm.clicked.connect(lambda _checked=False, iid=item_id: self._on_remove_todo(iid))
+
+                h_act.addWidget(btn_up)
+                h_act.addWidget(btn_dn)
+                h_act.addWidget(btn_rm)
+                self.table_todo.setCellWidget(row, 4, actions_w)
+        finally:
+            self.table_todo.setUpdatesEnabled(True)
+
     def _on_repo_selection_changed(self, repo_name: str):
         if not repo_name or not hasattr(self, 'combo_elo'):
             return
@@ -1674,6 +2214,7 @@ class TaskCenterDialog(QDialog):
         self.tm.task_finished.connect(self._on_task_finished)
         self.tm.queue_updated.connect(self._refresh_queue_display)
         self.tm.all_completed.connect(self._on_all_completed)
+        self.tm.todo_list_updated.connect(self._refresh_todo_display)
 
     def _sync_running_state_to_ui(self):
         """Restores live progress bars and batch table cells if TaskCenterDialog is opened while a job is running."""
@@ -1781,6 +2322,7 @@ class TaskCenterDialog(QDialog):
 
         self._update_single_tab_for_current_job()
         self._refresh_queue_display()
+        self._refresh_todo_display()
 
     def _on_task_progress(self, job, pct, status_text):
         if sip.isdeleted(self):
@@ -1790,6 +2332,8 @@ class TaskCenterDialog(QDialog):
         if job.job_type == JobType.BATCH_MAINTENANCE:
             self.pb_batch_overall.setValue(pct)
             self.lbl_batch_overall.setText(status_text)
+        elif job.job_type == JobType.LICHESS:
+            self._update_running_todo_row_status(job, pct, status_text)
 
     def _on_sub_progress(self, job, stream_key: str, pct: int, status_text: str):
         if sip.isdeleted(self):
@@ -1800,6 +2344,7 @@ class TaskCenterDialog(QDialog):
         if stream_key == "lichess":
             self.pb_curr_lich.setValue(pct)
             self.lbl_curr_lich_st.setText(status_text or f"{pct}%")
+            self._update_running_todo_row_status(job, pct, status_text)
         elif stream_key == "engine":
             self.pb_curr_eng.setValue(pct)
             self.lbl_curr_eng_st.setText(status_text or f"{pct}%")
@@ -1944,6 +2489,7 @@ class TaskCenterDialog(QDialog):
 
         self._update_single_tab_for_current_job()
         self._refresh_queue_display()
+        self._refresh_todo_display()
 
     def _on_all_completed(self):
         if sip.isdeleted(self):
@@ -2008,6 +2554,7 @@ class TaskCenterDialog(QDialog):
                 self.table_queue.setItem(row, 2, QTableWidgetItem(st_label))
         finally:
             self.table_queue.setUpdatesEnabled(True)
+        self._refresh_todo_display()
 
     def closeEvent(self, event):
         if self.stats_worker and self.stats_worker.isRunning():

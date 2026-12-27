@@ -55,16 +55,23 @@ class BackgroundJob:
 
 
 class LichessJob(BackgroundJob):
-    def __init__(self, repo_name: str, elo_category: str, reuse_other_courses: bool = True, max_data_age_days: Optional[int] = 180):
+    def __init__(self, repo_name: str, elo_category: str, reuse_other_courses: bool = True,
+                 max_data_age_days: Optional[int] = 180, todo_item_id: Optional[str] = None):
         super().__init__(
             title=tr_ui("task_center.job_title_lichess", "Lichess-Import: {repo}", repo=repo_name),
             repo_name=repo_name,
             job_type=JobType.LICHESS,
-            details={"elo_category": elo_category, "reuse_other_courses": reuse_other_courses, "max_data_age_days": max_data_age_days}
+            details={
+                "elo_category": elo_category,
+                "reuse_other_courses": reuse_other_courses,
+                "max_data_age_days": max_data_age_days,
+                "todo_item_id": todo_item_id,
+            }
         )
         self.elo_category = elo_category
         self.reuse_other_courses = reuse_other_courses
         self.max_data_age_days = max_data_age_days
+        self.todo_item_id = todo_item_id
         self.lichess_pct: int = 0
         self.lichess_status: str = ""
 
@@ -503,6 +510,7 @@ class BackgroundTaskManager(QObject):
     task_finished = pyqtSignal(object, bool, str)
     queue_updated = pyqtSignal()
     all_completed = pyqtSignal()
+    todo_list_updated = pyqtSignal()
 
     _instance = None
     _init_lock = threading.RLock()
@@ -584,6 +592,63 @@ class BackgroundTaskManager(QObject):
         if should_emit:
             self.queue_updated.emit()
 
+    def notify_todo_list_updated(self) -> None:
+        """Emits todo_list_updated so open UI views refresh from persisted To-Do storage."""
+        self.todo_list_updated.emit()
+
+    def cancel_pending_todo_jobs(self) -> int:
+        """Removes queued jobs originated from the To-Do list without deleting persisted To-Do items."""
+        removed = 0
+        with self._lock:
+            new_queue = collections.deque()
+            for j in self._queue:
+                if getattr(j, "todo_item_id", None) is not None:
+                    j.status = JobStatus.CANCELED
+                    j.status_message = "Aus Warteschlange entfernt."
+                    self._history.append(j)
+                    removed += 1
+                else:
+                    new_queue.append(j)
+            if removed > 0:
+                if len(self._history) > 100:
+                    del self._history[:-100]
+                self._queue = new_queue
+        if removed > 0:
+            self.queue_updated.emit()
+        return removed
+
+    def shutdown(self, timeout_ms: int = 3000) -> None:
+        """Clears pending queue, cancels active job, and waits briefly for workers to finish cleanly."""
+        self.clear_queue()
+        self.cancel_current()
+        with self._lock:
+            workers = list(self._retired_workers)
+            if self._worker is not None and self._worker not in workers:
+                workers.append(self._worker)
+        deadline = time.monotonic() + (max(0, timeout_ms) / 1000.0)
+        for w in workers:
+            try:
+                remaining_ms = max(0, int((deadline - time.monotonic()) * 1000))
+                if w is not None and w.isRunning() and remaining_ms > 0:
+                    w.wait(remaining_ms)
+            except Exception:
+                pass
+
+    @classmethod
+    def shutdown_if_initialized(cls, timeout_ms: int = 3000) -> None:
+        """Shuts down the singleton manager only if it was already instantiated."""
+        with cls._init_lock:
+            inst = cls._instance
+        if inst is None:
+            return
+        try:
+            from PyQt6 import sip
+            if sip.isdeleted(inst):
+                return
+        except Exception:
+            pass
+        inst.shutdown(timeout_ms=timeout_ms)
+
     def clear_queue(self) -> None:
         """Clears all pending jobs in the queue."""
         with self._lock:
@@ -650,6 +715,39 @@ class BackgroundTaskManager(QObject):
                 del self._history[:-100]
             self._current_job = None
             logger.info(f"[TaskManager] Finished job: {job.title} | Success: {success} | Msg: {message}")
+
+        try:
+            if success and job.status == JobStatus.COMPLETED:
+                from opening_fenix.core.services.lichess_todo_service import remove_completed_todo_for_job
+                if job.job_type == JobType.LICHESS:
+                    remove_completed_todo_for_job(
+                        job.repo_name,
+                        getattr(job, "elo_category", ""),
+                        getattr(job, "todo_item_id", None),
+                    )
+                elif job.job_type == JobType.COMBINED:
+                    remove_completed_todo_for_job(
+                        job.repo_name,
+                        getattr(job, "elo_category", ""),
+                        None,
+                    )
+                elif job.job_type == JobType.BATCH_MAINTENANCE and getattr(job, "tasks_dict", {}).get("lichess"):
+                    completed_map = getattr(job, "completed_tasks", {})
+                    for cfg in getattr(job, "repo_configs", []):
+                        r_name = cfg.get("name", "")
+                        if r_name and "lichess" in completed_map.get(r_name, set()):
+                            remove_completed_todo_for_job(
+                                r_name,
+                                cfg.get("elos") or cfg.get("elo") or "",
+                                None,
+                            )
+            elif not success and job.status == JobStatus.FAILED and getattr(job, "todo_item_id", None):
+                if "401" in (message or ""):
+                    logger.warning("[TaskManager] Lichess 401 detected on To-Do job; pausing remaining auto-queued To-Do jobs for this session.")
+                    self.cancel_pending_todo_jobs()
+        except Exception as e:
+            logger.debug(f"[TaskManager] Could not sync Lichess To-Do state after job finish: {e}")
+
         self.task_finished.emit(job, success, message)
         self.queue_updated.emit()
 

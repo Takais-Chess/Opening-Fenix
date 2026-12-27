@@ -994,6 +994,27 @@ class CourseImportDialog(QDialog):
         """)
         cfg_layout.addWidget(self.chk_subvariations_to_comments)
 
+        # Add to Lichess Import To-Do List checkbox
+        self.chk_add_lichess_todo = QCheckBox(tr_ui(
+            "course_import.chk_add_lichess_todo",
+            "Nach dem Import zur Lichess-Import To-Do-Liste hinzufügen (startet automatisch)"
+        ))
+        self.chk_add_lichess_todo.setChecked(True)
+        self.chk_add_lichess_todo.setToolTip(tr_ui(
+            "course_import.chk_add_lichess_todo_tooltip",
+            "Reiht den importierten Kurs automatisch in die Lichess To-Do-Liste ein. Der Import läuft im Hintergrund und wird beim nächsten Programmstart automatisch fortgesetzt."
+        ))
+        self.chk_add_lichess_todo.setStyleSheet(f"""
+            QCheckBox {{
+                font-size: {scale(12)}px;
+                color: {COLORS['brown_text']};
+                background: transparent;
+                border: none;
+                padding-top: {scale(2)}px;
+            }}
+        """)
+        cfg_layout.addWidget(self.chk_add_lichess_todo)
+
         bottom_layout.addWidget(self.config_box)
 
         # Warning Card (Shown only if PGN parsing errors/ambiguities were detected)
@@ -2086,6 +2107,7 @@ class CourseImportDialog(QDialog):
         self.lang_combo.setEnabled(False)
         self.chk_archive_original.setEnabled(False)
         self.chk_subvariations_to_comments.setEnabled(False)
+        self.chk_add_lichess_todo.setEnabled(False)
         self.btn_import.setEnabled(False)
         self.btn_cancel.setEnabled(False)
 
@@ -2111,12 +2133,30 @@ class CourseImportDialog(QDialog):
         self.lang_combo.setEnabled(True)
         self.chk_archive_original.setEnabled(True)
         self.chk_subvariations_to_comments.setEnabled(True)
+        self.chk_add_lichess_todo.setEnabled(True)
         self.btn_import.setEnabled(True)
         self.btn_cancel.setEnabled(True)
         self.progress_container.setVisible(False)
 
         if success:
             self.imported_repo_name = self.name_input.text().strip()
+            if getattr(self, "chk_add_lichess_todo", None) and self.chk_add_lichess_todo.isChecked():
+                try:
+                    import sys
+                    from opening_fenix.core.services.lichess_todo_service import (
+                        add_todo_item,
+                        enqueue_pending_todos,
+                        is_autostart_enabled,
+                    )
+                    add_todo_item(
+                        repo_name=self.imported_repo_name,
+                        elo_category=self.elo_combo.currentData() or "high",
+                    )
+                    if "pytest" not in sys.modules and "PYTEST_CURRENT_TEST" not in os.environ and is_autostart_enabled():
+                        from opening_fenix.core.services.task_manager_service import get_task_manager
+                        enqueue_pending_todos(get_task_manager(), autostart_only=True)
+                except Exception:
+                    pass
             if result and getattr(result, "parsing_warnings", None):
                 QMessageBox.warning(self, tr_ui("course_import.dlg_warning_title", "Import mit Hinweisen"), message)
             else:

@@ -185,8 +185,8 @@ def test_load_next_challenge_reverifies_auto_continue(main_window):
     assert main_window.current_move_obj is None
 
 
-def test_variation_end_does_not_highlight_last_move_in_learning_mode(main_window):
-    """When a line finishes in learning mode ('new'), highlight_last must be False."""
+def test_variation_end_does_not_highlight_last_move(main_window):
+    """When a line finishes in either learning ('new') or review ('due') mode, highlight_last must be False."""
     captured = {}
     main_window.update_notation_display = lambda reveal_move=False, highlight_last=True: captured.update(
         reveal_move=reveal_move, highlight_last=highlight_last
@@ -201,9 +201,31 @@ def test_variation_end_does_not_highlight_last_move_in_learning_mode(main_window
     main_window._handle_variation_end_stop(MockMove())
     assert captured == {"reveal_move": True, "highlight_last": False}
 
+    captured.clear()
     main_window.training_mode = 'due'
     main_window._handle_variation_end_stop(MockMove())
-    assert captured == {"reveal_move": True, "highlight_last": True}
+    assert captured == {"reveal_move": True, "highlight_last": False}
+
+    # Verify limit_reached variation-end in load_next_challenge (preloaded path)
+    captured.clear()
+    main_window.repertoire_manager.set_active_repertoire("TestRepo")
+    main_window._is_training_limit_reached = lambda: True
+    main_window.training_manager.set_setting("enforce_limit_after_variation", True)
+    main_window._reveal_variation_end_drawings = lambda last_move: None
+    main_window._sync_board_click_to_start = lambda: None
+    main_window._preloaded_challenge = {
+        'type': 'stop_at_end',
+        'source_move_id': 7,
+    }
+    main_window.load_next_challenge(last_success=True, last_move=MockMove())
+    assert captured == {"reveal_move": True, "highlight_last": False}
+
+    # Verify limit_reached variation-end in load_next_challenge (non-preloaded path)
+    captured.clear()
+    main_window._preloaded_challenge = None
+    main_window.training_manager.get_next_move = lambda **kwargs: (None, [])
+    main_window.load_next_challenge(last_success=True, last_move=MockMove())
+    assert captured == {"reveal_move": True, "highlight_last": False}
 
 
 def test_preload_next_challenge_excludes_current_move(main_window):

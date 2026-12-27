@@ -575,6 +575,7 @@ class BfsTranspositionThread(QThread):
         all_results = []
         seen_targets = set()             # target FENs already reported
         nodes_explored = 0
+        last_yield_ts = time.monotonic()
 
         for depth in range(1, self.target_depth + 1):
             if self._stop:
@@ -616,9 +617,12 @@ class BfsTranspositionThread(QThread):
                         continue
                     
                     nodes_explored += 1
-                    # Yield GIL every 1000 nodes without incurring Windows 15.6ms sleep penalty
-                    if nodes_explored % 1000 == 0:
-                        time.sleep(0)
+                    # Time-sliced GIL yield so the UI thread stays responsive during deep BFS
+                    if nodes_explored % 500 == 0:
+                        now_ts = time.monotonic()
+                        if now_ts - last_yield_ts >= 0.012:
+                            time.sleep(0.001)
+                            last_yield_ts = time.monotonic()
                     
                     if nodes_explored > self.MAX_NODES:
                         break

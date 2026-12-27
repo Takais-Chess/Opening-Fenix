@@ -134,7 +134,7 @@ def test_task_progress_indicator_behavior(qapp):
 
 def test_task_center_dialog_initialization(qapp):
     dlg = TaskCenterDialog(None, active_repo_name=None)
-    assert dlg.tabs.count() == 3
+    assert dlg.tabs.count() == 4
     assert dlg.combo_repo is not None
     assert dlg.spin_depth.value() >= 8
 

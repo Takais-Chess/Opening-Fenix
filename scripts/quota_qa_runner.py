@@ -14,15 +14,19 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+_IO_LOCK = threading.Lock()
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_REPORTS_DIR = REPO_ROOT / "qa_reports"
@@ -56,8 +60,11 @@ QA_JOBS: Dict[str, Dict[str, str]] = {
         "title": "Visual QA Screenshot Audit (DE/EN & HiDPI)",
         "prompt": (
             "Run a report-only visual QA audit for Opening Fenix. "
-            "Execute `py .agent/skills/visual-qa/scripts/run_visual_qa.py` and inspect captured screenshots "
-            "for clipping, overflow, missing & escapes, unscoped QFrame borders, HiDPI scaling issues, or DE/EN parity glitches. "
+            "Execute `py ../.agent/skills/visual-qa/scripts/capture_visual_qa.py --clean --profiles 1080p_laptop 2.8k_oled --themes light dark` "
+            "(fallback if needed: `py .agent/skills/visual-qa/scripts/capture_visual_qa.py --clean --profiles 1080p_laptop 2.8k_oled`). "
+            "Read `Output/visual_qa/manifest.json` first for failures, `uncovered_dialogs`, and programmatic `CRITICAL`/`WARNING` flags, "
+            "then visually inspect all flagged screenshots plus key Trainer, Creator, Settings, and Dialog screenshots in both Light and Dark mode "
+            "for clipping, overflow, missing & escapes, unscoped QFrame borders, contrast/theme glitches, HiDPI scaling issues, or DE/EN parity glitches. "
             "DO NOT edit any source files, DO NOT commit, and DO NOT push. "
             "Output a concise markdown report grouped by severity with file paths and screenshot references."
         ),
@@ -65,9 +72,9 @@ QA_JOBS: Dict[str, Dict[str, str]] = {
     "maintainability": {
         "title": "Maintainability, Dead-Code & Architecture Boundary Audit",
         "prompt": (
-            "Run a focused, report-only maintainability audit of Opening Fenix (aim to finish in 2-4 tool calls). "
-            "1) Run `py -m pytest tests/test_architecture_boundaries.py -q` and `py -m ruff check opening_fenix`. "
-            "2) List the top 10 largest Python files in `opening_fenix/` by line count and inspect the top 2-3 for obvious dead code, duplicated logic, or refactor opportunities. "
+            "Run a focused, report-only maintainability audit of Opening Fenix. "
+            "1) Run `py -m pytest tests/test_architecture_boundaries.py -q`, `py -m ruff check opening_fenix`, and `py scripts/run_release_audit.py`. "
+            "2) List the top 10 largest Python files in `opening_fenix/` by line count and inspect the top 3 for dead code, duplicated logic, or refactor opportunities. "
             "DO NOT edit any source files, DO NOT commit, and DO NOT push. "
             "Output a concise, prioritized markdown report with exact file paths, findings, and recommended next steps."
         ),
@@ -76,8 +83,8 @@ QA_JOBS: Dict[str, Dict[str, str]] = {
         "title": "Test-Gap Analysis on Recent Changes & Critical Paths",
         "prompt": (
             "Run a report-only test-gap analysis for Opening Fenix. "
-            "Inspect recent git commits (`git log -n 15 --stat`) and map critical paths in `opening_fenix/core/services/` "
-            "against existing tests in `tests/`. "
+            "Inspect uncommitted working-tree changes (`git status --short` and `git diff --stat`) plus recent git commits (`git log -n 15 --stat`), "
+            "and map changed/critical paths in `opening_fenix/core/services/` against existing tests in `tests/`. "
             "DO NOT edit any source files, DO NOT commit, and DO NOT push. "
             "Output a concise markdown report listing the highest-value missing unit tests with proposed test names and assertions."
         ),
@@ -236,7 +243,7 @@ def load_state(reports_dir: Path) -> Dict[str, Any]:
 def save_state(reports_dir: Path, state: Dict[str, Any]) -> None:
     reports_dir.mkdir(parents=True, exist_ok=True)
     path = reports_dir / STATE_FILENAME
-    tmp = path.with_suffix(".json.tmp")
+    tmp = reports_dir / f"{STATE_FILENAME}.{os.getpid()}.{threading.get_ident()}.tmp"
     tmp.write_text(json.dumps(state, indent=2, sort_keys=True), encoding="utf-8")
     os.replace(tmp, path)
 
@@ -263,7 +270,16 @@ def select_next_jobs(
 
 
 def _resolve_agy_exe(agy_cmd: str = "agy") -> str:
-    return shutil.which(agy_cmd) or agy_cmd
+    found = shutil.which(agy_cmd)
+    if found:
+        return found
+    if agy_cmd == "agy":
+        gemini_bin = Path.home() / ".gemini" / "bin"
+        for name in ("agy.exe", "agy.cmd", "agy"):
+            candidate = gemini_bin / name
+            if candidate.is_file():
+                return str(candidate)
+    return agy_cmd
 
 
 def fetch_agy_usage(agy_cmd: str = "agy", timeout: int = 30) -> Dict[str, Any]:
@@ -283,11 +299,55 @@ def fetch_agy_usage(agy_cmd: str = "agy", timeout: int = 30) -> Dict[str, Any]:
     return json.loads(proc.stdout)
 
 
+def _parse_agy_json_output(stdout: str) -> Tuple[bool, Optional[str], List[str], List[str]]:
+    """
+    Parses JSON output from `agy -p --output-format json`.
+    Returns `(is_json, response_text, denied_action_names, meta_lines)`.
+    """
+    stripped = (stdout or "").strip()
+    if not stripped.startswith("{"):
+        return False, None, [], []
+    try:
+        data = json.loads(stripped)
+    except Exception:
+        return False, None, [], []
+    if not isinstance(data, dict):
+        return False, None, [], []
+
+    parsed_response = str(data.get("response") or "").strip()
+    denied_raw = data.get("denied_actions") or []
+    denied_names: List[str] = []
+    if isinstance(denied_raw, list):
+        for item in denied_raw:
+            if isinstance(item, dict):
+                denied_names.append(str(item.get("display_name") or item.get("action") or "unknown"))
+            else:
+                denied_names.append(str(item))
+
+    meta_lines: List[str] = []
+    dur = data.get("duration_seconds")
+    turns = data.get("num_turns")
+    tot_tok = (data.get("usage") or {}).get("total_tokens")
+    conv_id = data.get("conversation_id")
+    if dur is not None:
+        meta_lines.append(f"- **Duration:** {float(dur):.1f}s")
+    if turns is not None:
+        meta_lines.append(f"- **Turns:** {turns}")
+    if tot_tok is not None:
+        meta_lines.append(f"- **Total Tokens:** {int(tot_tok):,}")
+    if conv_id:
+        meta_lines.append(f"- **Conversation ID:** `{conv_id}`")
+    if denied_names:
+        meta_lines.append(f"- **Denied Actions:** {', '.join(denied_names)}")
+    return True, parsed_response, denied_names, meta_lines
+
+
 def run_qa_job(
     job_id: str,
     reports_dir: Path,
     agy_cmd: str = "agy",
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+    model: Optional[str] = None,
 ) -> Tuple[bool, Path, str]:
     """Executes a single report-only `agy -p` QA job and saves markdown output."""
     job = QA_JOBS[job_id]
@@ -308,6 +368,8 @@ def run_qa_job(
         f"{int(timeout_seconds)}s",
         "--disable-slash-commands",
     ]
+    if model:
+        cmd.extend(["--model", model])
     proc = subprocess.run(
         cmd,
         cwd=str(REPO_ROOT),
@@ -318,33 +380,25 @@ def run_qa_job(
         errors="replace",
         timeout=timeout_seconds + 30,
     )
-    meta_lines: List[str] = []
-    parsed_response: Optional[str] = None
-    if proc.stdout and proc.stdout.strip().startswith("{"):
-        try:
-            data = json.loads(proc.stdout)
-            parsed_response = str(data.get("response") or "").strip()
-            dur = data.get("duration_seconds")
-            turns = data.get("num_turns")
-            tot_tok = (data.get("usage") or {}).get("total_tokens")
-            conv_id = data.get("conversation_id")
-            if dur is not None:
-                meta_lines.append(f"- **Duration:** {float(dur):.1f}s")
-            if turns is not None:
-                meta_lines.append(f"- **Turns:** {turns}")
-            if tot_tok is not None:
-                meta_lines.append(f"- **Total Tokens:** {int(tot_tok):,}")
-            if conv_id:
-                meta_lines.append(f"- **Conversation ID:** `{conv_id}`")
-        except Exception:
-            parsed_response = None
-
-    ok = proc.returncode == 0 and bool(parsed_response or (proc.stdout or "").strip())
-    body = (
-        (parsed_response or (proc.stdout or "").strip())
-        if ok
-        else f"FAILED (rc={proc.returncode})\n\n```\n{(proc.stderr or proc.stdout or '').strip()}\n```"
-    )
+    is_json, parsed_response, denied_names, meta_lines = _parse_agy_json_output(proc.stdout or "")
+    if is_json:
+        ok = proc.returncode == 0 and bool(parsed_response) and not denied_names
+        body = (
+            parsed_response
+            if ok
+            else (
+                f"FAILED (rc={proc.returncode}, denied_actions={denied_names or 'none'})\n\n"
+                f"```\n{(proc.stderr or proc.stdout or '').strip()}\n```"
+            )
+        )
+    else:
+        raw_out = (proc.stdout or "").strip()
+        ok = proc.returncode == 0 and bool(raw_out)
+        body = (
+            raw_out
+            if ok
+            else f"FAILED (rc={proc.returncode})\n\n```\n{(proc.stderr or proc.stdout or '').strip()}\n```"
+        )
     meta_block = ("\n".join(meta_lines) + "\n") if meta_lines else ""
     header = (
         f"# {job['title']}\n\n"
@@ -359,14 +413,18 @@ def run_qa_job(
 
 
 def _append_summary(reports_dir: Path, job_id: str, ok: bool, report_path: Path) -> None:
-    summary_path = reports_dir / SUMMARY_FILENAME
-    if not summary_path.exists():
-        summary_path.write_text("# Automated QA Reports\n\n| Timestamp | Job | Status | Report |\n| :--- | :--- | :--- | :--- |\n", encoding="utf-8")
-    ts = datetime.now().strftime("%Y-%m-%d %H:%M")
-    status = "OK" if ok else "FAILED"
-    line = f"| {ts} | `{job_id}` | {status} | `{report_path.name}` |\n"
-    with summary_path.open("a", encoding="utf-8") as fh:
-        fh.write(line)
+    with _IO_LOCK:
+        summary_path = reports_dir / SUMMARY_FILENAME
+        if not summary_path.exists():
+            summary_path.write_text(
+                "# Automated QA Reports\n\n| Timestamp | Job | Status | Report |\n| :--- | :--- | :--- | :--- |\n",
+                encoding="utf-8",
+            )
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M")
+        status = "OK" if ok else "FAILED"
+        line = f"| {ts} | `{job_id}` | {status} | `{report_path.name}` |\n"
+        with summary_path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
 
 
 def build_task_scheduler_command() -> str:
@@ -383,10 +441,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--force", action="store_true", help="Bypass reset-time and remaining-fraction gates.")
     parser.add_argument("--job", choices=sorted(QA_JOBS.keys()), help="Run a specific QA job.")
     parser.add_argument("--max-jobs", type=int, default=1, help="Max QA jobs to run per invocation (default: 1).")
+    parser.add_argument("--workers", type=int, default=1, help="Max concurrent QA jobs when --max-jobs > 1 (default: 1).")
     parser.add_argument("--max-hours-to-reset", type=float, default=DEFAULT_MAX_HOURS_TO_RESET)
     parser.add_argument("--min-weekly-remaining", type=float, default=DEFAULT_MIN_WEEKLY_REMAINING)
     parser.add_argument("--min-5h-remaining", type=float, default=DEFAULT_MIN_5H_REMAINING)
     parser.add_argument("--timeout-seconds", type=int, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument("--model", default=None, help="Optional model override passed to `agy --model`.")
     parser.add_argument("--reports-dir", type=Path, default=DEFAULT_REPORTS_DIR)
     parser.add_argument("--print-task-command", action="store_true", help="Print Windows Task Scheduler setup command and exit.")
     args = parser.parse_args(argv)
@@ -405,16 +465,16 @@ def main(argv: Optional[List[str]] = None) -> int:
         force=args.force,
     )
 
-    print("=== agy Weekly Quota Gate ===")
+    print("=== agy Weekly Quota Gate ===", flush=True)
     for s in statuses:
         hrs = f"{s.hours_to_reset:.1f}h" if s.hours_to_reset is not None else "?"
         fh = "disabled" if s.five_hour_disabled else (f"{s.five_hour_remaining:.0%}" if s.five_hour_remaining is not None else "n/a")
         mark = "ELIGIBLE" if s.eligible else "SKIP"
-        print(f"  [{mark}] {s.bucket_id} ({s.group_name}): weekly={s.remaining_fraction:.0%}, reset_in={hrs}, 5h={fh} -> {s.reason}")
+        print(f"  [{mark}] {s.bucket_id} ({s.group_name}): weekly={s.remaining_fraction:.0%}, reset_in={hrs}, 5h={fh} -> {s.reason}", flush=True)
 
     chosen = next((s for s in statuses if s.eligible), None)
     if chosen is None:
-        print("No bucket eligible. Exiting (0 tokens spent).")
+        print("No bucket eligible. Exiting (0 tokens spent).", flush=True)
         return 0
 
     state = load_state(args.reports_dir)
@@ -426,27 +486,50 @@ def main(argv: Optional[List[str]] = None) -> int:
         max_jobs=args.max_jobs,
     )
     if not jobs:
-        print(f"All QA jobs already completed for window {window_key(chosen.bucket_id, chosen.reset_time_raw)}. Exiting (0 tokens spent).")
+        print(f"All QA jobs already completed for window {window_key(chosen.bucket_id, chosen.reset_time_raw)}. Exiting (0 tokens spent).", flush=True)
         return 0
 
-    print(f"Selected bucket: {chosen.bucket_id} | Planned job(s): {', '.join(jobs)}")
+    print(f"Selected bucket: {chosen.bucket_id} | Planned job(s): {', '.join(jobs)}", flush=True)
     if args.dry_run:
-        print("[DRY RUN] Would run the job(s) above and save reports under:", args.reports_dir)
+        print("[DRY RUN] Would run the job(s) above and save reports under:", args.reports_dir, flush=True)
         return 0
 
     wkey = window_key(chosen.bucket_id, chosen.reset_time_raw)
     done_list = state.setdefault("completed_by_window", {}).setdefault(wkey, [])
     rc = 0
-    for job_id in jobs:
-        print(f"Running report-only QA job: {job_id} ...")
-        ok, out_path, _ = run_qa_job(job_id, args.reports_dir, timeout_seconds=args.timeout_seconds)
-        print(f"  -> {'OK' if ok else 'FAILED'}: {out_path}")
+    workers = max(1, min(int(args.workers), len(jobs)))
+
+    def _run_one(jid: str) -> Tuple[str, bool, Path]:
+        print(f"Running report-only QA job: {jid} ...", flush=True)
+        ok, out_path, _ = run_qa_job(
+            jid,
+            args.reports_dir,
+            timeout_seconds=args.timeout_seconds,
+            model=args.model,
+        )
+        return jid, ok, out_path
+
+    def _record(jid: str, ok: bool, out_path: Path) -> None:
+        nonlocal rc
+        print(f"  -> {'OK' if ok else 'FAILED'}: {out_path}", flush=True)
         if ok:
-            if job_id not in done_list:
-                done_list.append(job_id)
-            save_state(args.reports_dir, state)
+            with _IO_LOCK:
+                if jid not in done_list:
+                    done_list.append(jid)
+                save_state(args.reports_dir, state)
         else:
             rc = 1
+
+    if workers > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [pool.submit(_run_one, jid) for jid in jobs]
+            for fut in concurrent.futures.as_completed(futs):
+                jid, ok, out_path = fut.result()
+                _record(jid, ok, out_path)
+    else:
+        for jid in jobs:
+            jid, ok, out_path = _run_one(jid)
+            _record(jid, ok, out_path)
     return rc
 
 

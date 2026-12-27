@@ -345,8 +345,25 @@ class CreatorWindow(
         # Start the Creator onboarding tour if not shown yet for this profile
         QTimer.singleShot(600, self.check_for_creator_onboarding)
 
+        # Trigger automatic Lichess To-Do import list (if enabled) 4 seconds after startup
+        QTimer.singleShot(4000, self._maybe_run_lichess_todo_autostart)
+
         # Support dropping .pgn / .zip files onto the Creator window
         self.setAcceptDrops(True)
+
+    def _maybe_run_lichess_todo_autostart(self):
+        import sys
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if sip.isdeleted(self) or getattr(self, "_is_closing", False):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        try:
+            from opening_fenix.core.services.lichess_todo_service import trigger_startup_autostart
+            trigger_startup_autostart()
+        except Exception as e:
+            logger.warning(f"CreatorWindow Lichess To-Do autostart failed: {e}")
 
     def check_for_creator_onboarding(self):
         """Show the Creator onboarding tour once per profile when first opening the Creator."""
@@ -992,22 +1009,25 @@ class CreatorWindow(
             self.symbol_buttons[s] = btn
         sym_layout.addStretch()
 
-        # Explanatory Comment Toggle Button (positioned left of language selector)
-        self.btn_explanatory_comment = QPushButton(tr_ui("creator.btn_explanatory_comment", "📖 Erklärend"))
+        # Auto-Collapse Comment Toggle Button (minimal square ⋯ matching SymbolButton)
+        self.btn_explanatory_comment = QPushButton("⋯")
         self.btn_explanatory_comment.setObjectName("BtnExplanatoryComment")
         self.btn_explanatory_comment.setCheckable(True)
-        self.btn_explanatory_comment.setFixedHeight(scale(30))
+        self.btn_explanatory_comment.setFixedSize(scale(30), scale(30))
         self.btn_explanatory_comment.setProperty("class", "SymbolButton")
         self.btn_explanatory_comment.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_explanatory_comment.setToolTip(
             tr_ui(
                 "creator.btn_explanatory_comment_tooltip",
-                "Markiert diesen Kommentar als erklärend: Im Trainer wird er beim ersten Mal vollständig gezeigt und danach auf eine Zeile mit '...' eingeklappt."
+                "Im Trainer nach 1. Ansicht einklappen (wird beim ersten Mal vollständig gezeigt, danach auf eine Zeile mit „...“ verkürzt)",
             )
         )
         self.btn_explanatory_comment.setStyleSheet(
+            f"#BtnExplanatoryComment {{ color: {COLORS['light_text']}; font-size: {scale(15)}px; padding: 0px; }}"
+            f"#BtnExplanatoryComment:hover {{ color: {COLORS['brown_text']}; }}"
             f"#BtnExplanatoryComment:checked {{ background-color: {COLORS['selection_soft_hover_bg']}; "
             f"color: {COLORS['selection_soft_text']}; border: 1px solid {COLORS['burnt_orange']}; font-weight: bold; }}"
+            f"#BtnExplanatoryComment:disabled {{ color: {COLORS['text_muted']}; }}"
         )
         self.repolish(self.btn_explanatory_comment)
         self.btn_explanatory_comment.clicked.connect(self.on_toggle_explanatory_comment)
@@ -1134,8 +1154,56 @@ class CreatorWindow(
         self.lbl_engine_meta_sub.setStyleSheet(
             f"font-size: {scale(13)}px; font-weight: 600; color: {COLORS['light_text']}; background: transparent; border: none;"
         )
+        self.btn_engine_go_deeper = QPushButton("+")
+        self.btn_engine_go_deeper.setFixedSize(scale(20), scale(20))
+        self.btn_engine_go_deeper.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_engine_go_deeper.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_engine_go_deeper.setToolTip(
+            tr_ui("creator.engine_go_deeper_tooltip", "Tiefer analysieren (unbegrenzte lokale Analyse)")
+        )
+        self.btn_engine_go_deeper.setStyleSheet(f"""
+            QPushButton {{
+                background-color: transparent;
+                color: {COLORS['text_muted']};
+                font-size: {scale(14)}px;
+                font-weight: 500;
+                border: 1px solid transparent;
+                border-radius: {scale(5)}px;
+                padding: 0px;
+                padding-bottom: {scale(1)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(62, 39, 35, 0.06);
+                color: {COLORS['brown_text']};
+                border-color: rgba(62, 39, 35, 0.14);
+            }}
+            QPushButton:pressed {{
+                background-color: rgba(62, 39, 35, 0.12);
+                color: {COLORS['brown_text']};
+            }}
+            {get_tooltip_style()}
+        """)
+        self.btn_engine_go_deeper.clicked.connect(self._on_engine_go_deeper_clicked)
+        self.btn_engine_go_deeper.hide()
+
+        self.lbl_engine_source_badge = QLabel("")
+        self.lbl_engine_source_badge.setStyleSheet(
+            f"background: transparent; color: {COLORS['text_muted']}; "
+            f"font-size: {scale(11)}px; font-weight: 500; "
+            f"padding: 0px; border: none;"
+        )
+        self.lbl_engine_source_badge.hide()
+
+        sub_row = QHBoxLayout()
+        sub_row.setContentsMargins(0, 0, 0, 0)
+        sub_row.setSpacing(scale(4))
+        sub_row.addWidget(self.lbl_engine_meta_sub, 0, Qt.AlignmentFlag.AlignVCenter)
+        sub_row.addWidget(self.lbl_engine_source_badge, 0, Qt.AlignmentFlag.AlignVCenter)
+        sub_row.addWidget(self.btn_engine_go_deeper, 0, Qt.AlignmentFlag.AlignVCenter)
+        sub_row.addStretch(1)
+
         meta_col.addWidget(self.lbl_engine_meta_title)
-        meta_col.addWidget(self.lbl_engine_meta_sub)
+        meta_col.addLayout(sub_row)
         h_eng_header.addLayout(meta_col, 1)
 
         self.btn_engine_settings = QPushButton()
@@ -1358,6 +1426,48 @@ class CreatorWindow(
         _add_engine_setting_row(tr_ui("creator.engine_lines_label", "Züge:"), self.combo_lines)
         _add_engine_setting_row(tr_ui("creator.engine_cores_label", "Kerne:"), self.combo_threads)
         _add_engine_setting_row(tr_ui("creator.engine_hash_label", "Arbeitsspeicher:"), self.combo_hash, "MB")
+
+        self.chk_engine_use_cache = QCheckBox(
+            tr_ui("creator.engine_use_cache", "Gespeicherte Analysen nutzen")
+        )
+        self.chk_engine_use_cache.setChecked(bool(self.config.get("engine_use_cache", True)))
+        self.chk_engine_use_cache.setStyleSheet(
+            f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['brown_text']};"
+        )
+        self.chk_engine_use_cache.toggled.connect(self._on_engine_setting_changed)
+        sp_layout.addWidget(self.chk_engine_use_cache)
+
+        self.chk_engine_cloud_eval = QCheckBox(
+            tr_ui("creator.engine_use_cloud_eval", "Lichess Cloud-Analyse nutzen")
+        )
+        self.chk_engine_cloud_eval.setChecked(bool(self.config.get("engine_use_cloud_eval", True)))
+        self.chk_engine_cloud_eval.setStyleSheet(
+            f"font-size: {scale(12)}px; font-weight: 600; color: {COLORS['brown_text']};"
+        )
+        self.chk_engine_cloud_eval.toggled.connect(self._on_engine_setting_changed)
+        sp_layout.addWidget(self.chk_engine_cloud_eval)
+
+        self.btn_clear_engine_cache = QPushButton(
+            tr_ui("creator.engine_clear_cache", "Analyse-Cache leeren")
+        )
+        self.btn_clear_engine_cache.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_clear_engine_cache.setStyleSheet(f"""
+            QPushButton {{
+                font-size: {scale(12)}px;
+                font-weight: 600;
+                color: {COLORS['brown_text']};
+                background-color: rgba(62, 39, 35, 0.06);
+                border: 1px solid rgba(62, 39, 35, 0.16);
+                border-radius: {scale(6)}px;
+                padding: {scale(4)}px {scale(10)}px;
+            }}
+            QPushButton:hover {{
+                background-color: rgba(62, 39, 35, 0.12);
+            }}
+        """)
+        self.btn_clear_engine_cache.clicked.connect(self._on_clear_engine_cache_clicked)
+        sp_layout.addWidget(self.btn_clear_engine_cache)
+
         sp_layout.addStretch(1)
 
         self.engine_body_stack.addWidget(settings_page)
@@ -1558,6 +1668,21 @@ class CreatorWindow(
                     self.save_current_details_now()
             except Exception:
                 pass
+        cloud_worker = getattr(self, '_cloud_eval_worker', None)
+        if cloud_worker is not None:
+            try:
+                cloud_worker.stop()
+                cloud_worker.wait(1000)
+            except Exception:
+                pass
+            self._cloud_eval_worker = None
+        eng_cache = getattr(self, '_engine_cache_service', None)
+        if eng_cache is not None:
+            try:
+                eng_cache.close()
+            except Exception:
+                pass
+            self._engine_cache_service = None
 
         self._flush_pending_db_eval()
 

@@ -1344,7 +1344,18 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
             if first_ld:
                 rows = session.query(LichessData).filter_by(elo_range=first_ld[0]).all()
 
-    for ld in rows:
+    _last_gil_yield = time.monotonic()
+
+    def _maybe_yield_gil():
+        nonlocal _last_gil_yield
+        now = time.monotonic()
+        if now - _last_gil_yield >= 0.012:
+            time.sleep(0.001)
+            _last_gil_yield = time.monotonic()
+
+    for ld_idx, ld in enumerate(rows):
+        if (ld_idx & 255) == 0:
+            _maybe_yield_gil()
         clean = clean_fen(ld.fen)
         try:
             lichess_cache[clean] = json.loads(ld.moves_json)
@@ -1486,7 +1497,9 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
     # Fast bitboard transposition keys for 5x-6x faster lookups (compute once, reuse for reachable_keys)
     all_rep_keys = {}
     fen_to_key = {}
-    for clean_f in fen_to_pos:
+    for fk_idx, clean_f in enumerate(fen_to_pos):
+        if (fk_idx & 63) == 0:
+            _maybe_yield_gil()
         try:
             b = chess.Board(clean_f + " 0 1")
             tk = b._transposition_key()
@@ -1496,6 +1509,11 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
             pass
 
     reachable_keys = {fen_to_key[clean_f] for clean_f in reachable_fens if clean_f in fen_to_key}
+    inactive_adj_key = {
+        fen_to_key[f]: moves_set
+        for f, moves_set in inactive_adj_fen.items()
+        if f in fen_to_key
+    }
 
     # We only scan from positions where it is the OPPONENT's turn
     opponent_reachable_fens = [
@@ -1543,6 +1561,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
 
     # Pass 1: 1-Move Opponent Transpositions (Opponent plays m1 directly into our repertoire, no badge)
     for idx1, f_orig in enumerate(opponent_reachable_fens):
+        _maybe_yield_gil()
         if max_transpositions is not None and len(results) >= max_transpositions:
             break
         if cancel_check and cancel_check():
@@ -1670,6 +1689,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
 
         try:
             for idx2, f_orig in enumerate(opponent_reachable_fens):
+                _maybe_yield_gil()
                 if max_transpositions is not None and len(results) >= max_transpositions:
                     break
                 if cancel_check and cancel_check():
@@ -1705,6 +1725,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                     return st.get('total', 0) if st else 0
 
                 for m1 in sorted(board_1.legal_moves, key=m1_popularity_key, reverse=True):
+                    _maybe_yield_gil()
                     if max_transpositions is not None and len(results) >= max_transpositions:
                         break
                     if cancel_check and cancel_check():
@@ -1727,10 +1748,10 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                         board_1.pop()
                         continue
 
-                    inter_fen = clean_fen(board_1.fen())
-                    p_inter = fen_to_pos.get(inter_fen)
-                    covered_from_inter = rep_adj_fen.get(inter_fen, set())
-                    inactive_from_inter = inactive_adj_fen.get(inter_fen, set())
+                    inactive_from_inter = inactive_adj_key.get(k_inter)
+                    inter_fen = None
+                    p_inter = None
+                    covered_from_inter = None
 
                     try:
                         for m2 in list(board_1.legal_moves):
@@ -1738,9 +1759,6 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                                 break
                             if cancel_check and cancel_check():
                                 break
-                            u2 = m2.uci().strip().lower()
-                            if u2 in inactive_from_inter:
-                                continue
 
                             # Filter out underpromotions on m2
                             if m2.promotion is not None and m2.promotion != chess.QUEEN:
@@ -1751,11 +1769,19 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
                             if m1.promotion is not None and m2.to_square == m1.to_square:
                                 continue
 
+                            if inactive_from_inter and m2.uci() in inactive_from_inter:
+                                continue
+
                             board_1.push(m2)
                             k2 = board_1._transposition_key()
                             board_1.pop()
 
                             if k2 in all_rep_keys:
+                                u2 = m2.uci()
+                                if inter_fen is None:
+                                    inter_fen = clean_fen(board_1.fen())
+                                    p_inter = fen_to_pos.get(inter_fen)
+                                    covered_from_inter = rep_adj_fen.get(inter_fen, set())
                                 t2_fen = all_rep_keys[k2]
                                 if t2_fen != f_orig and t2_fen != inter_fen:
                                     # Forward-only check (eliminate backward cycles / shallower depth)

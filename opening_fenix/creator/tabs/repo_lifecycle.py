@@ -982,8 +982,28 @@ class RepoLifecycleMixin:
             self.engine_thread.info_signal.connect(self.update_engine_output)
             self.engine_thread.db_update_signal.connect(self.on_db_update)
             self.engine_thread.analysis_finished_signal.connect(self.on_engine_analysis_finished)
+            if hasattr(self.engine_thread, "cache_snapshot_signal"):
+                self.engine_thread.cache_snapshot_signal.connect(self.on_engine_cache_snapshot)
             self.engine_thread.start()
             self._sync_engine_background_state(immediate_if_idle=False)
+
+    def _get_engine_cache(self):
+        cache = getattr(self, "_engine_cache_service", None)
+        if cache is None:
+            from opening_fenix.core.services.engine_cache_service import EngineCacheService
+            cache = EngineCacheService()
+            self._engine_cache_service = cache
+        return cache
+
+    def _get_cloud_eval_worker(self):
+        worker = getattr(self, "_cloud_eval_worker", None)
+        if worker is None:
+            from opening_fenix.core.services.cloud_eval_service import CloudEvalWorker
+            worker = CloudEvalWorker(self)
+            worker.cloud_eval_ready.connect(self._on_cloud_eval_ready)
+            worker.start()
+            self._cloud_eval_worker = worker
+        return worker
 
     def showEvent(self, event):
         super().showEvent(event)

@@ -52,6 +52,7 @@ class EngineCacheService:
         self.db_path = db_path or get_engine_cache_db_path()
         self._local_cache: OrderedDict[str, tuple] = OrderedDict()
         self._alt_cache: OrderedDict[str, tuple] = OrderedDict()
+        self._multipv_cache: OrderedDict[str, dict] = OrderedDict()
         self._tls = threading.local()
         self._open_connections: list = []
         self._gen = 0
@@ -133,6 +134,11 @@ class EngineCacheService:
                             alternate_moves_json TEXT,
                             alternates_depth INTEGER,
                             alternates_exhaustive INTEGER DEFAULT 0,
+                            multipv_lines_json TEXT,
+                            multipv_depth INTEGER,
+                            multipv_count INTEGER,
+                            multipv_source TEXT,
+                            multipv_knodes INTEGER,
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         );
                     """)
@@ -150,6 +156,16 @@ class EngineCacheService:
                         conn.execute("ALTER TABLE engine_evals ADD COLUMN alternates_depth INTEGER;")
                     if "alternates_exhaustive" not in cols:
                         conn.execute("ALTER TABLE engine_evals ADD COLUMN alternates_exhaustive INTEGER DEFAULT 0;")
+                    if "multipv_lines_json" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_lines_json TEXT;")
+                    if "multipv_depth" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_depth INTEGER;")
+                    if "multipv_count" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_count INTEGER;")
+                    if "multipv_source" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_source TEXT;")
+                    if "multipv_knodes" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_knodes INTEGER;")
                 conn.close()
                 _initialized_db_paths.add(abs_path)
             except Exception:
@@ -605,5 +621,228 @@ class EngineCacheService:
                 """)
         except Exception:
             pass
+
+    def get_multipv(self, fen: str) -> Optional[dict]:
+        """
+        Retrieves cached full MultiPV lines for a FEN.
+        Returns {"depth": int, "lines": list[dict], "multipv_count": int, "source": str, "knodes": Optional[int]}
+        or None if not cached.
+        """
+        if not fen:
+            return None
+        clean = _clean_fen(fen)
+
+        with _lock:
+            if clean in self._multipv_cache:
+                entry = self._multipv_cache[clean]
+                self._multipv_cache.move_to_end(clean)
+                return {
+                    "depth": entry["depth"],
+                    "lines": [dict(line, uci_moves=list(line.get("uci_moves", []))) for line in entry["lines"]],
+                    "multipv_count": entry["multipv_count"],
+                    "source": entry["source"],
+                    "knodes": entry.get("knodes"),
+                }
+
+        try:
+            conn = self._get_connection()
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes "
+                "FROM engine_evals WHERE fen = ? AND multipv_lines_json IS NOT NULL",
+                (clean,),
+            )
+            row = cur.fetchone()
+            cur.close()
+            if row and row[0]:
+                lines_json, depth, count, source, knodes = row[0], row[1] or 0, row[2] or 0, row[3] or "local", row[4]
+                lines = json.loads(lines_json)
+                if isinstance(lines, list) and lines and depth > 0:
+                    entry = {
+                        "depth": int(depth),
+                        "lines": lines,
+                        "multipv_count": int(count) if count else len(lines),
+                        "source": str(source),
+                        "knodes": int(knodes) if knodes is not None else None,
+                    }
+                    with _lock:
+                        _lru_set(self._multipv_cache, clean, entry)
+                    return {
+                        "depth": entry["depth"],
+                        "lines": [dict(line, uci_moves=list(line.get("uci_moves", []))) for line in entry["lines"]],
+                        "multipv_count": entry["multipv_count"],
+                        "source": entry["source"],
+                        "knodes": entry.get("knodes"),
+                    }
+        except Exception:
+            pass
+        return None
+
+    def set_multipv(
+        self,
+        fen: str,
+        depth: int,
+        lines: list,
+        source: str = "local",
+        knodes: Optional[int] = None,
+    ) -> bool:
+        """
+        Stores or updates full MultiPV lines for a FEN without downgrading PV coverage.
+        Returns True if stored/updated, False if skipped.
+        """
+        if not fen or not depth or int(depth) <= 0 or not isinstance(lines, list) or not lines:
+            return False
+        depth = int(depth)
+        valid_lines = []
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            uci_moves = line.get("uci_moves")
+            if not isinstance(uci_moves, list) or not uci_moves:
+                continue
+            valid_lines.append({
+                "uci_moves": [str(m) for m in uci_moves if m],
+                "cp": int(line["cp"]) if line.get("cp") is not None else None,
+                "mate": int(line["mate"]) if line.get("mate") is not None else None,
+            })
+        if not valid_lines:
+            return False
+
+        clean = _clean_fen(fen)
+        new_count = len(valid_lines)
+        best_uci = valid_lines[0]["uci_moves"][0]
+        src = str(source or "local")
+        knodes_val = int(knodes) if knodes is not None else None
+        lines_json = json.dumps(valid_lines)
+
+        try:
+            conn = self._get_connection()
+            with conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT multipv_depth, multipv_count, multipv_source, depth, best_uci, multipv_lines_json "
+                    "FROM engine_evals WHERE fen = ?",
+                    (clean,),
+                )
+                row = cur.fetchone()
+                should_write_mpv = False
+                if row:
+                    prev_mpv_depth = int(row[0] or 0)
+                    prev_mpv_count = int(row[1] or 0)
+                    prev_depth = int(row[3] or 0)
+                    prev_best = row[4] or ""
+                    has_prev_mpv = bool(row[5]) and prev_mpv_depth > 0
+
+                    if not has_prev_mpv:
+                        should_write_mpv = True
+                    elif new_count >= prev_mpv_count and depth > prev_mpv_depth:
+                        should_write_mpv = True
+                    elif new_count > prev_mpv_count and depth == prev_mpv_depth:
+                        should_write_mpv = True
+                    elif new_count >= 3 and depth > prev_mpv_depth:
+                        should_write_mpv = True
+
+                    if should_write_mpv:
+                        eff_depth = max(prev_depth, depth)
+                        eff_best = best_uci if depth >= prev_depth or not prev_best else prev_best
+                        cur.execute(
+                            """
+                            UPDATE engine_evals SET
+                                depth = ?,
+                                best_uci = ?,
+                                multipv_lines_json = ?,
+                                multipv_depth = ?,
+                                multipv_count = ?,
+                                multipv_source = ?,
+                                multipv_knodes = ?,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE fen = ?
+                            """,
+                            (eff_depth, eff_best, lines_json, depth, new_count, src, knodes_val, clean),
+                        )
+                    elif depth > prev_depth or (depth == prev_depth and not prev_best):
+                        cur.execute(
+                            """
+                            UPDATE engine_evals SET
+                                depth = ?,
+                                best_uci = ?,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE fen = ?
+                            """,
+                            (max(prev_depth, depth), best_uci, clean),
+                        )
+                else:
+                    should_write_mpv = True
+                    cur.execute(
+                        """
+                        INSERT INTO engine_evals (
+                            fen, depth, best_uci,
+                            multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes,
+                            updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                        """,
+                        (clean, depth, best_uci, lines_json, depth, new_count, src, knodes_val),
+                    )
+                cur.close()
+
+            if should_write_mpv:
+                entry = {
+                    "depth": depth,
+                    "lines": valid_lines,
+                    "multipv_count": new_count,
+                    "source": src,
+                    "knodes": knodes_val,
+                }
+                with _lock:
+                    _lru_set(self._multipv_cache, clean, entry)
+            return should_write_mpv
+        except Exception:
+            return False
+
+    def clear_multipv_cache(self) -> None:
+        """
+        Clears cached MultiPV lines from the cache table.
+        Leaves best_uci, eval_json, and alternate_moves intact.
+        """
+        with _lock:
+            self._multipv_cache.clear()
+        try:
+            conn = self._get_connection()
+            with conn:
+                conn.execute("""
+                    UPDATE engine_evals SET
+                        multipv_lines_json = NULL,
+                        multipv_depth = NULL,
+                        multipv_count = NULL,
+                        multipv_source = NULL,
+                        multipv_knodes = NULL
+                """)
+        except Exception:
+            pass
+
+    def get_cache_stats(self) -> dict:
+        """Returns summary statistics for the engine evaluation cache database."""
+        total_positions = 0
+        multipv_positions = 0
+        size_bytes = 0
+        try:
+            if os.path.exists(self.db_path):
+                size_bytes = os.path.getsize(self.db_path)
+            conn = self._get_connection()
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(*), COUNT(multipv_lines_json) FROM engine_evals")
+            row = cur.fetchone()
+            cur.close()
+            if row:
+                total_positions = int(row[0] or 0)
+                multipv_positions = int(row[1] or 0)
+        except Exception:
+            pass
+        return {
+            "total_positions": total_positions,
+            "multipv_positions": multipv_positions,
+            "size_bytes": size_bytes,
+        }
 
 

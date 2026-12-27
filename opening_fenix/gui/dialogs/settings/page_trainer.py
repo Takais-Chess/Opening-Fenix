@@ -998,7 +998,7 @@ class TrainerPagesMixin:
         lbl_ex_hint = QLabel(
             tr_ui(
                 "settings.collapse_example_hint",
-                "Tipp: Kommentare, die im Creator als „📖 Erklärend“ markiert sind, erscheinen beim ersten Mal immer komplett und klappen danach automatisch ein. Die Regeln unten gelten zusätzlich für alle normalen Kommentare.",
+                "Tipp: Kommentare, die im Creator mit „⋯“ markiert sind, erscheinen beim ersten Mal immer komplett und klappen danach automatisch ein. Die Regeln unten gelten zusätzlich für alle übrigen Kommentare.",
             )
         )
         lbl_ex_hint.setWordWrap(True)

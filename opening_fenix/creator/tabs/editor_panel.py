@@ -1860,7 +1860,11 @@ class EditorPanelMixin:
 
         pos_id = d.get("id") if isinstance(d, dict) else None
         self.refresh_candidate_moves_table(pos_id=pos_id)
-        if self.engine_thread: self.engine_thread.set_position(f)
+        if self.engine_thread:
+            if hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked():
+                self._request_engine_analysis(f)
+            else:
+                self.engine_thread.set_position(f)
 
     def refresh_candidate_moves_table(self, pos_id=None):
         if not self._is_ui_valid(): return
@@ -2553,6 +2557,186 @@ class EditorPanelMixin:
     def toggle_engine_click(self):
         is_running = self.btn_engine_toggle.isChecked()
         # POLISH: Added "..." to indicate it's thinking
+    def _set_engine_source_ui(self, source=None, show_go_deeper: bool = False):
+        if hasattr(self, "lbl_engine_source_badge") and self.lbl_engine_source_badge:
+            if source == "lichess_cloud":
+                self.lbl_engine_source_badge.setText(f"· {tr_ui('creator.engine_badge_cloud', 'Cloud')}")
+                self.lbl_engine_source_badge.show()
+            elif source == "local":
+                self.lbl_engine_source_badge.setText(f"· {tr_ui('creator.engine_badge_cache', 'Cache')}")
+                self.lbl_engine_source_badge.show()
+            else:
+                self.lbl_engine_source_badge.hide()
+        if hasattr(self, "btn_engine_go_deeper") and self.btn_engine_go_deeper:
+            self.btn_engine_go_deeper.setVisible(bool(show_go_deeper))
+
+    def _on_engine_go_deeper_clicked(self):
+        if not (hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked()):
+            return
+        fen = self.board_widget.board.fen()
+        if fen:
+            self._request_engine_analysis(fen, force_local=True, infinite=True)
+
+    def _on_clear_engine_cache_clicked(self):
+        try:
+            self._get_engine_cache().clear_multipv_cache()
+            from opening_fenix.core.services.cloud_eval_service import reset_cloud_eval_state
+            reset_cloud_eval_state()
+            if hasattr(self, "lbl_engine_meta_sub") and self.lbl_engine_meta_sub:
+                self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_cache_cleared", "Cache geleert"))
+        except Exception as err:
+            logger.debug(f"Failed to clear engine MultiPV cache: {err}")
+
+    def _request_engine_analysis(self, fen: str, force_local: bool = False, infinite: bool = False):
+        if not fen or not hasattr(self, "btn_engine_toggle") or not self.btn_engine_toggle.isChecked():
+            return
+        if not self.engine_thread:
+            return
+
+        req_id = getattr(self, "_engine_cloud_req_id", 0) + 1
+        self._engine_cloud_req_id = req_id
+        self._engine_active_fen = fen
+        self._engine_is_infinite = bool(infinite)
+        self._engine_placeholder_depth = 0
+        self._engine_placeholder_pv_count = 0
+        self._engine_live_depth = 0
+        self._engine_showing_cached_source = None
+
+        try:
+            target_depth = int(self.combo_depth.currentText())
+            requested_mpv = int(self.combo_lines.currentText())
+        except (ValueError, TypeError):
+            target_depth = 20
+            requested_mpv = 3
+
+        try:
+            legal_count = chess.Board(fen).legal_moves.count()
+        except Exception:
+            legal_count = 0
+
+        if legal_count == 0:
+            self._set_engine_source_ui(None, show_go_deeper=False)
+            self.engine_thread.set_position(fen)
+            return
+
+        needed_pv = max(1, min(requested_mpv, legal_count))
+        use_cache = bool(self.config.get("engine_use_cache", True))
+        use_cloud = bool(self.config.get("engine_use_cloud_eval", True))
+
+        if force_local or infinite:
+            self._set_engine_source_ui(None, show_go_deeper=False)
+            if infinite and hasattr(self, "lbl_engine_meta_sub") and self.lbl_engine_meta_sub:
+                if not (hasattr(self, "lbl_engine_big_score") and self.lbl_engine_big_score.isVisible()):
+                    self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_running", "Analysiert..."))
+            self.engine_thread.set_position(fen, force_restart=True, infinite=bool(infinite))
+            return
+
+        # Tier 1: Local persistent MultiPV cache
+        if use_cache:
+            cached = self._get_engine_cache().get_multipv(fen)
+            if cached:
+                from opening_fenix.core.services.cloud_eval_service import format_cached_multipv_for_ui
+                formatted = format_cached_multipv_for_ui(fen, cached, requested_mpv)
+                if formatted:
+                    src = cached.get("source") or "local"
+                    if cached.get("depth", 0) >= target_depth and cached.get("multipv_count", 0) >= needed_pv:
+                        self._engine_showing_cached_source = src
+                        self._render_engine_lines(formatted)
+                        self._set_engine_source_ui(src, show_go_deeper=True)
+                        if hasattr(self.engine_thread, "clear_position"):
+                            self.engine_thread.clear_position()
+                        return
+                    if src != "lichess_cloud":
+                        self._render_engine_lines(formatted)
+                        self._engine_placeholder_depth = int(cached.get("depth", 0))
+                        self._engine_placeholder_pv_count = len(formatted)
+                        self._engine_showing_cached_source = src
+                        self._set_engine_source_ui(src, show_go_deeper=False)
+
+        # Tier 2: Lichess Cloud Eval API (async, runs in parallel with local Stockfish)
+        if use_cloud:
+            token = self.config.get("lichess_token")
+            self._get_cloud_eval_worker().request(fen, needed_pv, req_id, token)
+
+        # Tier 3: Local Stockfish (starts immediately without waiting for Lichess)
+        if self._engine_placeholder_depth == 0:
+            self._set_engine_source_ui(None, show_go_deeper=False)
+        self.engine_thread.set_position(fen, force_restart=True, infinite=False)
+
+    def _on_cloud_eval_ready(self, fen: str, request_id: int, result):
+        if request_id != getattr(self, "_engine_cloud_req_id", 0):
+            return
+        if fen != getattr(self, "_engine_active_fen", None):
+            return
+        if not (hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked()):
+            return
+        if getattr(self, "_engine_is_infinite", False):
+            return
+
+        try:
+            target_depth = int(self.combo_depth.currentText())
+            requested_mpv = int(self.combo_lines.currentText())
+        except (ValueError, TypeError):
+            target_depth = 20
+            requested_mpv = 3
+
+        try:
+            legal_count = chess.Board(fen).legal_moves.count()
+        except Exception:
+            legal_count = 1
+        needed_pv = max(1, min(requested_mpv, max(1, legal_count)))
+
+        if result and isinstance(result, dict):
+            from opening_fenix.core.services.cloud_eval_service import (
+                cached_lines_to_engine_infos,
+                format_cached_multipv_for_ui,
+            )
+            try:
+                self._get_engine_cache().set_multipv(
+                    fen,
+                    result["depth"],
+                    result["lines"],
+                    source="lichess_cloud",
+                    knodes=result.get("knodes"),
+                )
+            except Exception as err:
+                logger.debug(f"Failed to cache cloud eval: {err}")
+
+            if self.backend:
+                try:
+                    infos = cached_lines_to_engine_infos(fen, result)
+                    if infos:
+                        is_exh = self.backend.handle_engine_analysis_finished(fen, result["depth"], infos)
+                        if is_exh and hasattr(self, "refresh_candidate_moves_table"):
+                            self.refresh_candidate_moves_table()
+                except Exception as err:
+                    logger.debug(f"Failed to apply cloud eval to backend: {err}")
+
+            formatted = format_cached_multipv_for_ui(fen, result, requested_mpv)
+            if formatted:
+                if result.get("depth", 0) >= target_depth and result.get("multipv_count", 0) >= needed_pv:
+                    if getattr(self, "_engine_live_depth", 0) >= int(result.get("depth", 0)):
+                        return
+                    if self.engine_thread and hasattr(self.engine_thread, "clear_position"):
+                        self.engine_thread.clear_position()
+                    self._engine_placeholder_depth = 0
+                    self._engine_placeholder_pv_count = 0
+                    self._engine_showing_cached_source = "lichess_cloud"
+                    self._render_engine_lines(formatted)
+                    self._set_engine_source_ui("lichess_cloud", show_go_deeper=True)
+                    return
+
+    def on_engine_cache_snapshot(self, fen: str, depth: int, lines: list):
+        if not fen or not depth or not lines:
+            return
+        try:
+            from opening_fenix.core.services.cloud_eval_service import engine_infos_to_cached_lines
+            cached_lines = engine_infos_to_cached_lines(lines)
+            if cached_lines:
+                self._get_engine_cache().set_multipv(fen, depth, cached_lines, source="local")
+        except Exception as err:
+            logger.debug(f"Failed to save engine cache snapshot: {err}")
+
     def _on_engine_toggle_toggled(self, checked):
         if checked:
             txt = tr_ui("creator.btn_engine_stop", "⏹ Analyse stoppen")
@@ -2561,6 +2745,13 @@ class EditorPanelMixin:
             if hasattr(self, 'lbl_engine_meta_sub') and self.lbl_engine_meta_sub:
                 self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_running", "Analysiert..."))
         else:
+            self._engine_cloud_req_id = getattr(self, "_engine_cloud_req_id", 0) + 1
+            self._engine_placeholder_depth = 0
+            self._engine_placeholder_pv_count = 0
+            self._engine_live_depth = 0
+            self._engine_is_infinite = False
+            self._engine_showing_cached_source = None
+            self._set_engine_source_ui(None, show_go_deeper=False)
             txt = tr_ui("creator.btn_engine_start", "▶ Analyse starten")
             self.btn_engine_toggle.setText(txt)
             self.btn_engine_toggle.setToolTip(txt)
@@ -2590,6 +2781,10 @@ class EditorPanelMixin:
         self.config["engine_multipv"] = str(lines)
         self.config["engine_depth"] = str(depth)
         self.config["engine_threads"] = str(threads)
+        if hasattr(self, "chk_engine_use_cache") and self.chk_engine_use_cache is not None:
+            self.config["engine_use_cache"] = bool(self.chk_engine_use_cache.isChecked())
+        if hasattr(self, "chk_engine_cloud_eval") and self.chk_engine_cloud_eval is not None:
+            self.config["engine_use_cloud_eval"] = bool(self.chk_engine_cloud_eval.isChecked())
         self.save_config()
 
         if self.engine_thread and self.engine_thread.isRunning():
@@ -2600,6 +2795,10 @@ class EditorPanelMixin:
                 multipv=lines,
                 hash_size=hash_val
             )
+            if hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked():
+                fen = self.board_widget.board.fen()
+                if fen:
+                    self._request_engine_analysis(fen)
 
     def toggle_engine(self, active):
         if active and (not self.engine_thread or not self.engine_thread.isRunning()):
@@ -2623,7 +2822,7 @@ class EditorPanelMixin:
             self.engine_thread.toggle_analysis(active)
             if active: 
                 self.table_engine.setRowCount(0)
-                self.engine_thread.set_position(self.board_widget.board.fen(), force_restart=True)
+                self._request_engine_analysis(self.board_widget.board.fen())
         elif active:
             from opening_fenix.gui.dialogs.engine_setup_dialog import prompt_engine_if_missing
             ep = prompt_engine_if_missing(self, self.config)
@@ -2640,30 +2839,7 @@ class EditorPanelMixin:
             self._on_engine_toggle_toggled(False)
             self.btn_engine_toggle.blockSignals(False)
 
-    def update_engine_output(self, d):
-        if not d:
-            return
-        if isinstance(d[0], str):
-            if hasattr(self, 'engine_eval_bar') and self.engine_eval_bar:
-                self.engine_eval_bar.reset()
-            if hasattr(self, 'lbl_engine_big_score') and self.lbl_engine_big_score:
-                self.lbl_engine_big_score.hide()
-            self.table_engine.setUpdatesEnabled(False)
-            try:
-                self.table_engine.setRowCount(1)
-                it0 = QTableWidgetItem("")
-                it0.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                it1 = QTableWidgetItem("")
-                it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                status_item = QTableWidgetItem(d[0])
-                status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                self.table_engine.setItem(0, 0, it0)
-                self.table_engine.setItem(0, 1, it1)
-                self.table_engine.setItem(0, 2, status_item)
-            finally:
-                self.table_engine.setUpdatesEnabled(True)
-            return
-
+    def _render_engine_lines(self, d):
         self.table_engine.setUpdatesEnabled(False)
         try:
             target_count = len(d)
@@ -2714,6 +2890,60 @@ class EditorPanelMixin:
                     tr_ui("creator.engine_depth_badge", "Tiefe {depth}", depth=top_depth)
                 )
 
+    def update_engine_output(self, d):
+        if not d:
+            return
+        if (
+            getattr(self, "_engine_showing_cached_source", None) is not None
+            and getattr(self, "_engine_placeholder_depth", 0) == 0
+            and not getattr(self, "_engine_is_infinite", False)
+        ):
+            return
+        if isinstance(d[0], str):
+            if getattr(self, "_engine_placeholder_depth", 0) > 0:
+                return
+            if hasattr(self, 'engine_eval_bar') and self.engine_eval_bar:
+                self.engine_eval_bar.reset()
+            if hasattr(self, 'lbl_engine_big_score') and self.lbl_engine_big_score:
+                self.lbl_engine_big_score.hide()
+            self.table_engine.setUpdatesEnabled(False)
+            try:
+                self.table_engine.setRowCount(1)
+                it0 = QTableWidgetItem("")
+                it0.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                it1 = QTableWidgetItem("")
+                it1.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                status_item = QTableWidgetItem(d[0])
+                status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table_engine.setItem(0, 0, it0)
+                self.table_engine.setItem(0, 1, it1)
+                self.table_engine.setItem(0, 2, status_item)
+            finally:
+                self.table_engine.setUpdatesEnabled(True)
+            return
+
+        placeholder_depth = getattr(self, "_engine_placeholder_depth", 0)
+        if placeholder_depth > 0 and not getattr(self, "_engine_is_infinite", False):
+            try:
+                live_depth = int(d[0].get("depth") or 0)
+            except (TypeError, ValueError):
+                live_depth = 0
+            placeholder_pv = getattr(self, "_engine_placeholder_pv_count", 0)
+            if live_depth < placeholder_depth and not (
+                len(d) > placeholder_pv and live_depth >= min(12, placeholder_depth)
+            ):
+                return
+            self._engine_placeholder_depth = 0
+            self._engine_placeholder_pv_count = 0
+            self._engine_showing_cached_source = None
+            self._set_engine_source_ui(None, show_go_deeper=False)
+
+        try:
+            self._engine_live_depth = int(d[0].get("depth") or 0)
+        except (TypeError, ValueError):
+            self._engine_live_depth = 0
+        self._render_engine_lines(d)
+
     def on_db_update(self, f, d, e):
         if getattr(self, '_pending_db_eval', None) is not None and self._pending_db_eval[0] != f:
             self._flush_pending_db_eval()
@@ -2745,8 +2975,15 @@ class EditorPanelMixin:
             if hasattr(self, '_db_eval_flush_timer') and self._db_eval_flush_timer:
                 self._db_eval_flush_timer.stop()
         is_exhaustive = self.backend.handle_engine_analysis_finished(fen, depth, lines)
-        if is_exhaustive and hasattr(self, 'update_ui_from_fen'):
-            self.update_ui_from_fen()
+        if is_exhaustive and hasattr(self, 'refresh_candidate_moves_table'):
+            self.refresh_candidate_moves_table()
+        if (
+            fen == getattr(self, "_engine_active_fen", None)
+            and not getattr(self, "_engine_is_infinite", False)
+            and hasattr(self, "btn_engine_toggle")
+            and self.btn_engine_toggle.isChecked()
+        ):
+            self._set_engine_source_ui(None, show_go_deeper=True)
 
     def _prewarm_repo_settings_dialog(self):
         from PyQt6 import sip

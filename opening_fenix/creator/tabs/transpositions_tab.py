@@ -1194,13 +1194,22 @@ class TranspositionsTabMixin:
         """Appends a single global transposition item to the transpositions table."""
         self._insert_global_transpos_row_at(self.table_transpositions.rowCount(), h)
 
-    def _flush_pending_global_transpositions(self):
+    def _flush_pending_global_transpositions(self, flush_all: bool = False):
         """Flushes buffered global transposition search results into the table incrementally."""
         if not hasattr(self, "_pending_global_transpos") or not self._pending_global_transpos:
             return
 
-        batch = list(self._pending_global_transpos)
-        self._pending_global_transpos.clear()
+        if not flush_all and len(self._pending_global_transpos) > 15:
+            batch = self._pending_global_transpos[:15]
+            del self._pending_global_transpos[:15]
+            has_more = True
+        else:
+            batch = list(self._pending_global_transpos)
+            self._pending_global_transpos.clear()
+            has_more = False
+
+        if hasattr(self, "_preload_target_level_cache"):
+            self._preload_target_level_cache([h.get("target_fen") for h in batch if h.get("target_fen")])
 
         self.table_transpositions.setUpdatesEnabled(False)
         try:
@@ -1260,6 +1269,9 @@ class TranspositionsTabMixin:
                 self._adjust_transposition_table_columns()
         finally:
             self.table_transpositions.setUpdatesEnabled(True)
+
+        if has_more and hasattr(self, "_global_transpos_batch_timer"):
+            self._global_transpos_batch_timer.start(16)
 
     # ── BFS Deep Search helpers ─────────────────────────────────────────────────
 
@@ -2482,7 +2494,7 @@ class TranspositionsTabMixin:
         if hasattr(self, "global_transpos_thread") and self.global_transpos_thread and self.global_transpos_thread.isRunning():
             if hasattr(self, "_global_transpos_batch_timer"):
                 self._global_transpos_batch_timer.stop()
-            self._flush_pending_global_transpositions()
+            self._flush_pending_global_transpositions(flush_all=True)
             self.global_transpos_thread.stop()
             self.global_transpos_thread.wait(500)
             self.global_transpos_thread = None
@@ -2520,9 +2532,7 @@ class TranspositionsTabMixin:
             self._global_transpos_batch_timer.stop()
         self._pending_global_transpos = []
         self._global_transpos_results = []
-        self.clear_transposition_caches()
-        if self.backend:
-            self.backend.clear_cache()
+        self.clear_transposition_caches(reset_min_reach=False)
         self._render_transpositions_table()
 
         elo = self.combo_lichess_cat.currentText() if hasattr(self, "combo_lichess_cat") else "high"
@@ -2564,10 +2574,6 @@ class TranspositionsTabMixin:
                 count=count,
             )
         )
-        self.lbl_global_transpos_status.setStyleSheet(
-            f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
-            f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
-        )
         self.lbl_global_transpos_status.setVisible(True)
 
     def _add_global_transpos_row(self, h):
@@ -2577,7 +2583,7 @@ class TranspositionsTabMixin:
         if not hasattr(self, "_pending_global_transpos"):
             self._pending_global_transpos = []
         self._pending_global_transpos.append(h)
-        self._flush_pending_global_transpositions()
+        self._flush_pending_global_transpositions(flush_all=True)
 
     def _on_global_transpos_item_found(self, h, mode):
         if not hasattr(self, "_global_transpos_results"):
@@ -2591,10 +2597,6 @@ class TranspositionsTabMixin:
         self.lbl_global_transpos_status.setText(
             tr_ui("creator.transpositions_scan_running_count", f"Scan läuft... {count} gefunden", count=count)
         )
-        self.lbl_global_transpos_status.setStyleSheet(
-            f"background-color: rgba(0, 0, 0, 0.05); color: #555555; "
-            f"font-weight: bold; font-size: {scale(12)}px; padding: {scale(3)}px {scale(10)}px; border-radius: {scale(10)}px; border: 1px solid rgba(0, 0, 0, 0.14);"
-        )
         self.lbl_global_transpos_status.setVisible(True)
 
         if hasattr(self, "_global_transpos_batch_timer"):
@@ -2607,7 +2609,7 @@ class TranspositionsTabMixin:
         if hasattr(self, "_global_transpos_batch_timer"):
             self._global_transpos_batch_timer.stop()
         if hasattr(self, "_flush_pending_global_transpositions"):
-            self._flush_pending_global_transpositions()
+            self._flush_pending_global_transpositions(flush_all=True)
 
         self.btn_global_transpos_scan.setText(tr_ui("creator.transpos_btn_scan_clean", "Alles scannen"))
         self.btn_global_transpos_scan.setIcon(get_audit_icon("globe", 13, "#5d4037"))

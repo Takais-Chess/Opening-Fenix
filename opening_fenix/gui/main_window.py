@@ -282,6 +282,8 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(2000, self.check_for_updates)
         # Trigger silent background online game sync (if enabled) 3.5 seconds after startup
         QTimer.singleShot(3500, self._maybe_run_bg_game_sync)
+        # Trigger automatic Lichess To-Do import list (if enabled) 4 seconds after startup
+        QTimer.singleShot(4000, self._maybe_run_lichess_todo_autostart)
 
     def check_for_updates(self):
         import os
@@ -1116,7 +1118,7 @@ class MainWindow(QMainWindow):
                 self.active_variation_entry_fen = entry_fen # Cache for start_animation
                 self.board_widget.set_fen(entry_fen)
                 hist = self.repertoire_manager.get_history_for_fen(entry_fen, variation_name=var_name, training_manager=self.training_manager)
-                # Ensure the last move is highlighted in notation if we jumped to a specific FEN
+                # Show notation up to the entry FEN when jumping to a filtered variation
                 self.update_notation_display(temp_hist=hist, reveal_move=True)
                 
         self.current_move_obj = None
@@ -1551,7 +1553,7 @@ class MainWindow(QMainWindow):
     def _handle_variation_end_stop(self, last_move):
         """Updates UI when stopping at the end of a variation and warms up the next start challenge."""
         self.current_move_obj = last_move
-        self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
+        self.update_notation_display(reveal_move=True, highlight_last=False)
         self.set_button_state('start')
         self.current_move_obj = None
         last_id = getattr(last_move, 'id', None)
@@ -1603,7 +1605,7 @@ class MainWindow(QMainWindow):
                     self._reveal_variation_end_drawings(last_move)
                     if limit_reached:
                         self.current_move_obj = last_move
-                        self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
+                        self.update_notation_display(reveal_move=True, highlight_last=False)
                         self.btn_smart.setText(tr_ui("main_window.btn_limit_reached", "🎯 ZIEL ERREICHT!"))
                         self.btn_smart.setEnabled(False)
                         self.current_move_obj = None
@@ -1641,7 +1643,7 @@ class MainWindow(QMainWindow):
                 self._reveal_variation_end_drawings(last_move)
                 if limit_reached:
                     self.current_move_obj = last_move
-                    self.update_notation_display(reveal_move=True, highlight_last=(self.training_mode != 'new'))
+                    self.update_notation_display(reveal_move=True, highlight_last=False)
                     self.btn_smart.setText(tr_ui("main_window.btn_limit_reached", "🎯 ZIEL ERREICHT!"))
                     self.btn_smart.setEnabled(False)
                     self.current_move_obj = None
@@ -2184,7 +2186,7 @@ class MainWindow(QMainWindow):
             active_level=active_level,
         )
 
-    def update_notation_display(self, temp_hist=None, reveal_move=False, highlight_last=True, preserve_scroll=False):
+    def update_notation_display(self, temp_hist=None, reveal_move=False, highlight_last=False, preserve_scroll=False):
         hist = temp_hist or self.repertoire_manager.get_history_for_move(self.current_move_obj, variation_name=self.active_variation_filter, training_manager=self.training_manager)
         if not hist:
             self.txt_notation.clear()
@@ -2275,14 +2277,7 @@ class MainWindow(QMainWindow):
             elif idx_for_calc % 2 == 0:
                 html += f"<b>{move_num}.</b> "
                 
-            if is_last and reveal_move and highlight_last:
-                style = (
-                    f"text-decoration:none; background-color: {COLORS['selection_soft_hover_bg']}; "
-                    f"color: {COLORS['selection_soft_text']}; font-weight:bold; "
-                    f"border-radius: 3px; padding: 0 2px;"
-                )
-            else:
-                style = f"text-decoration:none; color:{COLORS['brown_text']}; font-weight:bold;"
+            style = f"text-decoration:none; color:{COLORS['brown_text']}; font-weight:bold;"
             nag_map = {1: "!", 2: "?", 3: "!!", 4: "??", 5: "!?", 6: "?!"}
             nag_text = nag_map.get(item.get('nag'), "")
             san = localize_san(item['san'], notation_lang)
@@ -2753,6 +2748,22 @@ class MainWindow(QMainWindow):
         dlg.open_settings_requested.connect(self.open_online_games_settings)
         dlg.exec()
         self.refresh_online_games_ui()
+
+    def _maybe_run_lichess_todo_autostart(self):
+        if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
+            return
+        if sip.isdeleted(self):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
+            return
+        if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
+            QTimer.singleShot(500, self._maybe_run_lichess_todo_autostart)
+            return
+        try:
+            from opening_fenix.core.services.lichess_todo_service import trigger_startup_autostart
+            trigger_startup_autostart()
+        except Exception as e:
+            logger.warning(f"MainWindow Lichess To-Do autostart failed: {e}")
 
     def _maybe_run_bg_game_sync(self, force: bool = False):
         import time

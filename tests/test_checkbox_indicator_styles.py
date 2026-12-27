@@ -250,7 +250,7 @@ def test_creator_symbol_buttons_soft_selection_style(qtbot):
     assert btn_eq.styleSheet() == ""
 
 
-def test_main_window_notation_reveal_move_soft_highlight():
+def test_main_window_notation_never_highlights_last_move():
     from opening_fenix.gui.main_window import MainWindow
 
     captured = {}
@@ -272,11 +272,12 @@ def test_main_window_notation_reveal_move_soft_highlight():
         {"san": "e5", "fen": "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"},
     ]
 
-    MainWindow.update_notation_display(dummy, temp_hist=hist, reveal_move=True)
+    MainWindow.update_notation_display(dummy, temp_hist=hist, reveal_move=True, highlight_last=True)
 
     html = captured["html"]
-    assert f"background-color: {COLORS['selection_soft_hover_bg']}" in html
-    assert f"color: {COLORS['selection_soft_text']}" in html
+    assert ">e5<" in html
+    assert f"background-color: {COLORS['selection_soft_hover_bg']}" not in html
+    assert f"color: {COLORS['selection_soft_text']}" not in html
     assert f"color:{COLORS['brown_text']}" in html
     assert f"background-color: {COLORS['burnt_orange']}" not in html
     assert "color: white" not in html

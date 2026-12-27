@@ -107,3 +107,26 @@ def test_state_persistence_roundtrip(tmp_path):
     runner.save_state(tmp_path, state)
     loaded = runner.load_state(tmp_path)
     assert loaded == state
+
+
+def test_resolve_agy_exe_falls_back_to_gemini_bin(tmp_path, monkeypatch):
+    fake_bin = tmp_path / ".gemini" / "bin"
+    fake_bin.mkdir(parents=True)
+    fake_exe = fake_bin / "agy.exe"
+    fake_exe.write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(runner.shutil, "which", lambda _cmd: None)
+    monkeypatch.setattr(runner.Path, "home", classmethod(lambda cls: tmp_path))
+    assert runner._resolve_agy_exe("agy") == str(fake_exe)
+
+
+def test_parse_agy_json_output_flags_denied_actions_and_empty_response():
+    payload = (
+        '{"status":"SUCCESS","response":"","duration_seconds":12.3,"num_turns":1,'
+        '"usage":{"total_tokens":5000},"denied_actions":[{"action":"command","display_name":"Bash"}]}'
+    )
+    is_json, response_text, denied, meta = runner._parse_agy_json_output(payload)
+    assert is_json is True
+    assert response_text == ""
+    assert denied == ["Bash"]
+    assert any("Denied Actions" in line for line in meta)

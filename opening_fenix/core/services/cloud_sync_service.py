@@ -94,6 +94,8 @@ PORTABLE_CONFIG_KEYS = (
     "lockout_enabled",
     "lockout_use_token",
     "lockout_usernames",
+    "lichess_import_todo",
+    "lichess_todo_autostart",
 )
 
 # Files that should never be packaged into repertoire/profile sync snapshots
