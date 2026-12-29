@@ -697,11 +697,14 @@ class EngineCacheService:
         for line in lines:
             if not isinstance(line, dict):
                 continue
-            uci_moves = line.get("uci_moves")
-            if not isinstance(uci_moves, list) or not uci_moves:
+            raw_moves = line.get("uci_moves")
+            if not isinstance(raw_moves, list) or not raw_moves:
+                continue
+            clean_moves = [str(m).strip() for m in raw_moves if m and str(m).strip()]
+            if not clean_moves:
                 continue
             valid_lines.append({
-                "uci_moves": [str(m) for m in uci_moves if m],
+                "uci_moves": clean_moves,
                 "cp": int(line["cp"]) if line.get("cp") is not None else None,
                 "mate": int(line["mate"]) if line.get("mate") is not None else None,
             })
@@ -726,6 +729,7 @@ class EngineCacheService:
                 )
                 row = cur.fetchone()
                 should_write_mpv = False
+                updated_single_pv = False
                 if row:
                     prev_mpv_depth = int(row[0] or 0)
                     prev_mpv_count = int(row[1] or 0)
@@ -760,6 +764,7 @@ class EngineCacheService:
                             """,
                             (eff_depth, eff_best, lines_json, depth, new_count, src, knodes_val, clean),
                         )
+                        updated_single_pv = eff_depth != prev_depth or eff_best != prev_best
                     elif depth > prev_depth or (depth == prev_depth and not prev_best):
                         cur.execute(
                             """
@@ -771,8 +776,10 @@ class EngineCacheService:
                             """,
                             (max(prev_depth, depth), best_uci, clean),
                         )
+                        updated_single_pv = True
                 else:
                     should_write_mpv = True
+                    updated_single_pv = True
                     cur.execute(
                         """
                         INSERT INTO engine_evals (
@@ -786,16 +793,19 @@ class EngineCacheService:
                     )
                 cur.close()
 
-            if should_write_mpv:
-                entry = {
-                    "depth": depth,
-                    "lines": valid_lines,
-                    "multipv_count": new_count,
-                    "source": src,
-                    "knodes": knodes_val,
-                }
+            if should_write_mpv or updated_single_pv:
                 with _lock:
-                    _lru_set(self._multipv_cache, clean, entry)
+                    if updated_single_pv:
+                        self._local_cache.pop(clean, None)
+                    if should_write_mpv:
+                        entry = {
+                            "depth": depth,
+                            "lines": valid_lines,
+                            "multipv_count": new_count,
+                            "source": src,
+                            "knodes": knodes_val,
+                        }
+                        _lru_set(self._multipv_cache, clean, entry)
             return should_write_mpv
         except Exception:
             return False

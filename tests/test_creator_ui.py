@@ -646,7 +646,8 @@ def test_suggest_transposition_level_and_buttons(creator_window, qapp):
     cell_widget = creator_window._create_transposition_level_cell(data_2move)
     assert cell_widget is not None
     btns = cell_widget.findChildren(QPushButton)
-    assert len(btns) == 2  # Level 1 and Level 2 buttons
+    # primary level button + dropdown button + inline per-mode ignore button
+    assert len(btns) == 3
 
     # One button should be highlighted as suggested (starts with ★ or ⭐)
     suggested_btns = [b for b in btns if "★" in b.text() or "⭐" in b.text()]
@@ -758,8 +759,8 @@ def test_unreachable_level_buttons_filtered(creator_window, qapp):
 
     cell = creator_window._create_transposition_level_cell(data)
     btns = cell.findChildren(QPushButton)
-    # Only Level 3 button should be present!
-    assert len(btns) == 1
+    # Only Level 3 button + inline per-mode ignore button should be present
+    assert len(btns) == 2
     assert "L3" in btns[0].text()
 
 
@@ -809,6 +810,51 @@ def test_transposition_marker_removed_after_level_added(creator_window, qapp):
     assert creator_window._preset_transposition is None
     # Entry in table_holes should be removed
     assert creator_window.table_holes.rowCount() == 0
+
+
+def test_exempt_transposition_row_global_and_current(creator_window, qapp):
+    """Inline ignore button in Transpositions tab removes both global/Saved rows and current-position rows."""
+    from PyQt6.QtWidgets import QTableWidgetItem
+    from opening_fenix.core.models import Position
+    from opening_fenix.core.services.hole_finder_service import get_exempt_fens
+
+    start_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+    other_fen = "rnbqkbnr/pp1ppppp/8/2p5/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -"
+    sess = creator_window.backend.session
+    for f in (start_fen, other_fen):
+        if not sess.query(Position).filter(Position.fen.like(f + "%")).first():
+            sess.add(Position(fen=f))
+    sess.commit()
+
+    # 1. Global/Saved row: UserRole holds FEN string, UserRole+10 holds h, action cell receives h_copy
+    h = {"type": "direct", "fen": start_fen, "move_san": "c5", "move_uci": "c7c5", "depth": 1}
+    h_copy = dict(h)
+    creator_window.table_transpositions.setRowCount(1)
+    it0 = QTableWidgetItem("c5")
+    it0.setData(Qt.ItemDataRole.UserRole, start_fen)
+    it0.setData(Qt.ItemDataRole.UserRole + 10, h)
+    creator_window.table_transpositions.setItem(0, 0, it0)
+    cell = creator_window._create_transposition_level_cell(h_copy)
+    creator_window.table_transpositions.setCellWidget(0, 4, cell)
+    btns = cell.findChildren(QPushButton)
+    btns[-1].click()  # inline ignore button
+    qapp.processEvents()
+    assert creator_window.table_transpositions.rowCount() == 0
+    assert start_fen in get_exempt_fens(creator_window.backend.session, "transpositions")
+
+    # 2. Current-position outgoing row without fen/search_fen keys -> falls back to board FEN
+    creator_window.board_widget.board.set_fen(other_fen + " 0 2")
+    out_data = {"type": "direct", "move_san": "d6", "move_uci": "d7d6", "depth": 1}
+    creator_window.table_transpositions.setRowCount(1)
+    it1 = QTableWidgetItem("d6")
+    it1.setData(Qt.ItemDataRole.UserRole, out_data)
+    creator_window.table_transpositions.setItem(0, 0, it1)
+    cell1 = creator_window._create_transposition_level_cell(out_data)
+    creator_window.table_transpositions.setCellWidget(0, 4, cell1)
+    cell1.findChildren(QPushButton)[-1].click()
+    qapp.processEvents()
+    assert creator_window.table_transpositions.rowCount() == 0
+    assert other_fen in get_exempt_fens(creator_window.backend.session, "transpositions")
 
 
 def test_quality_column_hidden_for_1move_transpositions(creator_window, qapp):
@@ -984,7 +1030,7 @@ def test_transposition_tab_unified_layout(creator_window, qapp):
     assert creator_window.btn_show_unadded.text() in ("Gespeichert", "Saved")
     assert not creator_window.btn_show_unadded.icon().isNull()
     tooltip = creator_window.btn_show_unadded.toolTip()
-    assert "Nicht übernommene Züge anzeigen" in tooltip or "Show Unadded Moves" in tooltip
+    assert "Gespeichert" in tooltip or "Saved" in tooltip
 
     # Verify unified 5-column table
     assert hasattr(creator_window, "table_transpositions")

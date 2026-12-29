@@ -82,34 +82,18 @@ def test_help_handbook_dialog_navigation_search_and_themes(qtbot):
 
             assert dlg._current_article_id == "levels"
             assert "Levels Explained" in dlg.article_browser.toPlainText()
-            assert dlg.btn_back.isEnabled()
-            assert dlg.btn_forward.isEnabled()
+            assert not hasattr(dlg, "btn_back")
+            assert not hasattr(dlg, "btn_forward")
 
-            # Follow internal help:// cross-link updates page position
+            # Follow internal help:// cross-link navigates directly to target article
             dlg._on_anchor_clicked(QUrl("help://priorities"))
             assert dlg._current_article_id == "priorities"
-            assert dlg.btn_back.isEnabled()
 
-            # Sequential navigation covers every article in exact sidebar order
+            # Selecting articles by ID works across the sidebar order
             ordered = list(dlg._ordered_article_ids)
             assert len(ordered) == len(dlg.articles)
-            dlg.select_article(ordered[0])
-            assert not dlg.btn_back.isEnabled()
-            assert dlg.btn_forward.isEnabled()
-
-            visited_forward = [dlg._current_article_id]
-            while dlg.btn_forward.isEnabled():
-                dlg.go_forward()
-                visited_forward.append(dlg._current_article_id)
-            assert visited_forward == ordered
-            assert not dlg.btn_forward.isEnabled()
-
-            visited_back = [dlg._current_article_id]
-            while dlg.btn_back.isEnabled():
-                dlg.go_back()
-                visited_back.append(dlg._current_article_id)
-            assert visited_back == list(reversed(ordered))
-            assert not dlg.btn_back.isEnabled()
+            assert dlg.select_article(ordered[0])
+            assert dlg._current_article_id == ordered[0]
 
             # Search filtering, in-text highlighting & empty state
             dlg.set_search_query("hole finder")

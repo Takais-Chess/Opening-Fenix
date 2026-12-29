@@ -104,7 +104,8 @@ class CourseIntroDialog(QDialog):
         stats_scroll = QScrollArea()
         stats_scroll.setWidgetResizable(True)
         stats_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        stats_scroll.setStyleSheet("background: transparent;")
+        stats_scroll.setObjectName("CourseIntroStatsScroll")
+        stats_scroll.setStyleSheet("#CourseIntroStatsScroll { background: transparent; }")
         stats_scroll.setMaximumHeight(scale(150))
         
         # Hide scrollbar but allow scrolling

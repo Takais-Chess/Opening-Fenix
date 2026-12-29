@@ -8,7 +8,7 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal, QRectF
 from PyQt6.QtGui import QColor, QPainter, QPainterPath
 
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import set_consistent_icon, get_chevron_icon_path, is_dark_mode
+from opening_fenix.gui.styles import set_consistent_icon, get_chevron_icon_path, get_elo_cap_pixmap, is_dark_mode
 from opening_fenix.core.translation import tr_ui, tr_widget, translator
 from opening_fenix.core.services.statistics_service import (
     calculate_repertoire_statistics,
@@ -252,6 +252,10 @@ class RepertoireStatisticsDialog(QDialog):
             }}
             QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
                 height: 0px;
+                background: none;
+            }}
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
+                background: none;
             }}
         """)
 
@@ -505,12 +509,31 @@ class RepertoireStatisticsDialog(QDialog):
         # KPI Badges Row: Elo, Learned, Due, Unlearned
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(scale(8))
-        self.lbl_stat_elo = self._create_kpi_badge("🎓", tr_ui("stats.stat_elo", "Elo:"), "--")
+        elo_chip = QFrame()
+        elo_chip.setObjectName("StatsEloChip")
+        elo_chip.setStyleSheet(f"""
+            QFrame#StatsEloChip {{
+                background-color: #f8fafc;
+                border: 1px solid #e2e8f0;
+                border-radius: {scale(6)}px;
+            }}
+        """)
+        elo_chip_lay = QHBoxLayout(elo_chip)
+        elo_chip_lay.setContentsMargins(scale(8), scale(3), scale(8), scale(3))
+        elo_chip_lay.setSpacing(scale(5))
+        elo_icon_lbl = QLabel()
+        elo_icon_lbl.setPixmap(get_elo_cap_pixmap(14, "#e5e7eb" if is_dark_mode() else "#334155"))
+        elo_icon_lbl.setAutoFillBackground(False)
+        elo_icon_lbl.setStyleSheet("border: none; background: transparent;")
+        self.lbl_stat_elo = QLabel(f"{tr_ui('stats.stat_elo', 'Elo:')} <b>--</b>")
+        self.lbl_stat_elo.setStyleSheet(f"font-size: {scale(11)}px; color: #334155; border: none; background: transparent;")
+        elo_chip_lay.addWidget(elo_icon_lbl)
+        elo_chip_lay.addWidget(self.lbl_stat_elo)
         self.lbl_stat_learned = self._create_kpi_badge("🎯", tr_ui("stats.stat_learned", "Gelernt:"), "--")
         self.lbl_stat_due = self._create_kpi_badge("⏳", tr_ui("stats.stat_due", "Fällig:"), "--")
         self.lbl_stat_unlearned = self._create_kpi_badge("⚪", tr_ui("stats.stat_unlearned", "Ungelernt:"), "--")
 
-        kpi_row.addWidget(self.lbl_stat_elo)
+        kpi_row.addWidget(elo_chip)
         kpi_row.addWidget(self.lbl_stat_learned)
         kpi_row.addWidget(self.lbl_stat_due)
         kpi_row.addWidget(self.lbl_stat_unlearned)
@@ -640,9 +663,11 @@ class RepertoireStatisticsDialog(QDialog):
         self.btn_close = QPushButton(tr_ui("stats.btn_close", "Schließen"))
         self.btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_close.setFixedHeight(scale(38))
+        close_bg = "#cc6f33" if is_dark_mode() else "#0f172a"
+        close_hover = "#b86028" if is_dark_mode() else "#1e293b"
         self.btn_close.setStyleSheet(f"""
             QPushButton {{
-                background-color: #0f172a;
+                background-color: {close_bg};
                 color: #ffffff;
                 border: none;
                 border-radius: {scale(8)}px;
@@ -651,7 +676,7 @@ class RepertoireStatisticsDialog(QDialog):
                 padding: 0 {scale(26)}px;
             }}
             QPushButton:hover {{
-                background-color: #1e293b;
+                background-color: {close_hover};
             }}
         """)
         self.btn_close.clicked.connect(self.accept)
@@ -908,7 +933,7 @@ class RepertoireStatisticsDialog(QDialog):
 
         # KPI labels
         if hasattr(self, 'lbl_stat_elo'):
-            self.lbl_stat_elo.setText(f"🎓 {tr_ui('stats.stat_elo', 'Elo:')} <b>{_fmt_int(rating)}</b>")
+            self.lbl_stat_elo.setText(f"{tr_ui('stats.stat_elo', 'Elo:')} <b>{_fmt_int(rating)}</b>")
         self.lbl_stat_learned.setText(
             f"🎯 {tr_ui('stats.stat_learned', 'Gelernt:')} <b>{_fmt_int(tot_learned)}</b> / {_fmt_int(tot_trainable)} ({_fmt_float(learned_pct)}%)"
         )

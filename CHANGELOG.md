@@ -2,6 +2,19 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.21] - 2026-12-29
+
+### Added & Improved
+- **User-First Guidebook & In-App UI Explanations**: Rewrote all 16 guidebook articles and 190+ in-app UI strings across English and German for clarity and user accuracy, updated all 12 bilingual SVG diagrams, and added 2 new guidebook diagrams (Stockfish mistake analysis flow & Creator workspace layout).
+- **Export Whole Course as ZIP**: Replaced the non-functional `.db` option in the Export dialog with a working **Whole Course as ZIP** export (while keeping the Backup menu option).
+- **Per-Mode Ignore Flags in Creator**: Split position ignore flags per analysis mode (`hole_exempt_modes`, repo schema v5) and added inline ignore (`×`) buttons across Priority, Level Down, Level Health, and Transpositions (with reset support in Transpositions settings).
+- **Cloud Sync, Engine Cache & Dark Mode Polish**: Improved cloud sync resilience, Lichess cloud eval/engine cache handling, and UI/dark-mode styling polish (including tighter Trainer Elo badge layout with high-contrast icon).
+
+### Fixed
+- **Creator Shortcuts & UI**: Fixed the Creator `E` engine toggle shortcut, removed confusing `←`/`→` buttons from the Help Handbook, fixed Course Import summary labels and `Tactics/Tactics.pgn` path, and distinguished filtered vs. all-level completion messages in Repertoire Control.
+- **Online Games SRS & Cache**: Prevented Online Games SRS updates from prematurely learning unlearned moves, and automatically pruned cached games older than newly set start dates.
+- **Database Schema Migration & Transpositions**: Fixed v4->v5 repo migration for `hole_exempt_modes` on existing databases and fixed inline ignore handling in the Transpositions tab.
+
 ## [1.4.20] - 2026-12-28
 
 ### Added & Improved

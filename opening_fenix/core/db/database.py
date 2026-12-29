@@ -13,7 +13,7 @@ from opening_fenix.core.db.models import Base, UserBase
 _db_init_lock = threading.RLock()
 _verified_db_keys: set[tuple[str, int]] = set()
 _verified_db_sigs: dict[tuple[str, int], tuple[int, int]] = {}
-_REPO_SCHEMA_VERSION = 4
+_REPO_SCHEMA_VERSION = 5
 _USER_SCHEMA_VERSION = 6
 
 def commit_with_retry(session: Session, max_retries: int = 15, initial_delay: float = 0.1) -> None:
@@ -310,15 +310,24 @@ class DatabaseManager:
                     result = conn.execute(text("PRAGMA table_info(positions)"))
                     pos_columns = [row[1] for row in result.fetchall()]
                     
-                    for col in ['variation_3', 'cached_v1', 'cached_v2', 'cached_v3', 'last_overhaul_review', 'is_hole_exempt', 'is_explanatory_comment']:
+                    for col in ['variation_3', 'cached_v1', 'cached_v2', 'cached_v3', 'last_overhaul_review', 'is_hole_exempt', 'hole_exempt_modes', 'is_explanatory_comment']:
                         if col not in pos_columns:
                             type_map = {
                                 'last_overhaul_review': "DATETIME",
                                 'is_hole_exempt': "BOOLEAN DEFAULT 0",
+                                'hole_exempt_modes': "TEXT DEFAULT ''",
                                 'is_explanatory_comment': "BOOLEAN DEFAULT 0",
                             }
                             type_str = type_map.get(col, "VARCHAR")
                             conn.execute(text(f"ALTER TABLE positions ADD COLUMN {col} {type_str}"))
+
+                    # One-time backfill from legacy shared is_hole_exempt boolean
+                    conn.execute(
+                        text(
+                            "UPDATE positions SET hole_exempt_modes = 'holes,unanswered,transpositions' "
+                            "WHERE is_hole_exempt = 1 AND (hole_exempt_modes IS NULL OR hole_exempt_modes = '')"
+                        )
+                    )
 
                     # Ensure indexes on Position, Move, RepertoireMove, LichessData for existing databases
                     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_positions_analysis_depth ON positions (analysis_depth)"))

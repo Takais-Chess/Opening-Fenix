@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (
     QGridLayout, QScroller, QScrollerProperties, QMenu, QSizePolicy, QSplitter
 )
 from PyQt6.QtGui import (
-    QIcon, QAction, QTextCursor, QGuiApplication
+    QAction, QTextCursor, QGuiApplication
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QPoint, QTimer, QUrl, QEvent, QSize, QThread
 from PyQt6.QtMultimedia import QSoundEffect
@@ -39,7 +39,7 @@ from opening_fenix.gui.widgets.tour_overlay import GuidedTourOverlay
 CreatorWindow = None
 
 # Import centralized styles
-from opening_fenix.gui.styles import get_main_window_style, COLORS, set_consistent_icon, get_settings_gear_icon, get_theme_adapted_icon, bring_window_to_front, install_global_no_wheel_filter
+from opening_fenix.gui.styles import get_main_window_style, COLORS, set_consistent_icon, get_settings_gear_icon, get_elo_cap_pixmap, get_theme_adapted_icon, is_dark_mode, bring_window_to_front, install_global_no_wheel_filter
 
 from opening_fenix.gui.widgets.title_bar import CustomTitleBar
 from opening_fenix.gui.scaling import scale
@@ -537,6 +537,8 @@ class MainWindow(QMainWindow):
             lichess_icon_path = os.path.join(get_base_path(), "assets", "Icons", "lichess.png")
             if os.path.exists(lichess_icon_path):
                 self.btn_lichess.setIcon(get_theme_adapted_icon(lichess_icon_path, 24))
+        if hasattr(self, "lbl_elo_icon") and self.lbl_elo_icon is not None:
+            self.lbl_elo_icon.setPixmap(get_elo_cap_pixmap(20, "#f3f4f6" if is_dark_mode() else "#111111"))
         self.apply_theme()
 
     def init_ui(self):
@@ -583,7 +585,8 @@ class MainWindow(QMainWindow):
         self.repo_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         
         self.repo_tabs_widget = QWidget()
-        self.repo_tabs_widget.setStyleSheet("background: transparent;")
+        self.repo_tabs_widget.setObjectName("RepoTabsWidget")
+        self.repo_tabs_widget.setStyleSheet("#RepoTabsWidget { background: transparent; }")
         self.repo_tabs_widget.setFixedHeight(scale(40))
         self.repo_tabs_layout = QHBoxLayout(self.repo_tabs_widget)
         self.repo_tabs_layout.setContentsMargins(scale(12), 0, scale(12), 0)
@@ -623,8 +626,18 @@ class MainWindow(QMainWindow):
 
         self.btn_filter.clicked.connect(self.show_filter_menu)
 
-        self.lbl_elo = QLabel("🎓 800")
+        self.lbl_elo_icon = QLabel()
+        self.lbl_elo_icon.setPixmap(get_elo_cap_pixmap(20, "#f3f4f6" if is_dark_mode() else "#111111"))
+        self.lbl_elo_icon.setFixedSize(scale(22), scale(22))
+        self.lbl_elo_icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_elo_icon.setAutoFillBackground(False)
+        self.lbl_elo = QLabel("800")
         self.lbl_elo.setStyleSheet(f"font-size: {scale(20)}px; color: {COLORS['burnt_orange']}; font-weight: bold;")
+        elo_layout = QHBoxLayout()
+        elo_layout.setContentsMargins(0, 0, 0, 0)
+        elo_layout.setSpacing(scale(4))
+        elo_layout.addWidget(self.lbl_elo_icon)
+        elo_layout.addWidget(self.lbl_elo)
 
         display_profile_name = tr_ui("login.free_training", "Freies Training") if is_free_training_profile(self.profile_name) else self.profile_name
         self.btn_switch_profile = QPushButton(display_profile_name)
@@ -660,7 +673,7 @@ class MainWindow(QMainWindow):
         self.btn_online_games.setVisible(False)
 
         top_right_layout.addWidget(self.btn_filter)
-        top_right_layout.addWidget(self.lbl_elo)
+        top_right_layout.addLayout(elo_layout)
         top_right_layout.addWidget(self.btn_switch_profile)
         top_right_layout.addWidget(self.btn_online_games)
         top_right_layout.addWidget(self.cloud_sync_pill)
@@ -949,7 +962,7 @@ class MainWindow(QMainWindow):
                 ),
             )
             self.repertoire_manager.set_active_repertoire(None)
-            self.lbl_elo.setText("🎓 800")
+            self.lbl_elo.setText("800")
             self.progress_bar.update_stats(0, 0, {})
             
             # Remove from sorted_repo_names and refresh UI
@@ -992,7 +1005,15 @@ class MainWindow(QMainWindow):
         if repo_name:
             if clear_persistent_stats:
                 self._checked_integrity_repos.discard(repo_name)
-            self._schedule_repertoire_preload()
+            emit_stats_ready = bool(stats_res and stats_res.get("is_stale")) if isinstance(stats_res, dict) else False
+            if not self.isVisible():
+                gen_at_schedule = self._repo_preload_gen
+                def _deferred_preload(r=repo_name, g=gen_at_schedule, emit_s=emit_stats_ready):
+                    if not sip.isdeleted(self) and self._repo_preload_gen == g and self.repertoire_manager.active_repertoire_name == r:
+                        self._schedule_repertoire_preload(emit_stats_ready=emit_s)
+                QTimer.singleShot(150, _deferred_preload)
+            else:
+                self._schedule_repertoire_preload(emit_stats_ready=emit_stats_ready)
 
     def _on_integrity_check_result(self, repo_name, orphaned):
         if orphaned <= 0 or sip.isdeleted(self) or self.repertoire_manager.active_repertoire_name != repo_name:
@@ -1217,7 +1238,7 @@ class MainWindow(QMainWindow):
         active_repo = self.repertoire_manager.active_repertoire_name
         if not active_repo:
             self.progress_bar.update_stats(0, 0, {})
-            self.lbl_elo.setText("🎓 800")
+            self.lbl_elo.setText("800")
             return 0, 0, {}
         has_deferred = (
             (getattr(self, '_db_commit_timer', None) is not None and self._db_commit_timer.isActive())
@@ -1247,7 +1268,7 @@ class MainWindow(QMainWindow):
             elo = self.training_manager.get_current_elo(allow_stale_cache=allow_stale_cache)
         except TypeError:
             elo = self.training_manager.get_current_elo()
-        self.lbl_elo.setText(f"🎓 {elo}")
+        self.lbl_elo.setText(f"{elo}")
         return new, due, done_dist
 
     def _on_db_commit_timer(self):
@@ -1314,7 +1335,7 @@ class MainWindow(QMainWindow):
         except Exception:
             return None
 
-    def _schedule_repertoire_preload(self, exclude_move_ids=None):
+    def _schedule_repertoire_preload(self, exclude_move_ids=None, emit_stats_ready: bool = False):
         """Warms up training caches and pre-fetches the next start challenge + history in a background thread."""
         repo_name = self.repertoire_manager.active_repertoire_name
         if not repo_name:
@@ -1322,7 +1343,6 @@ class MainWindow(QMainWindow):
         gen = self._repo_preload_gen
         mode = self.training_mode
         var_filter = self.active_variation_filter
-        eff_lang = self.get_effective_comment_language()
         should_check_integrity = repo_name not in self._checked_integrity_repos
 
         def _is_stale():
@@ -1342,7 +1362,7 @@ class MainWindow(QMainWindow):
                             return
                         step()
 
-                if not _is_stale():
+                if emit_stats_ready and not _is_stale():
                     self._preload_stats_ready_signal.emit(repo_name, gen)
 
                 if should_check_integrity and not _is_stale():
@@ -1378,10 +1398,6 @@ class MainWindow(QMainWindow):
                     anim_ctx = self._precompute_move_anim_context(next_move, var_filter) if next_move else None
                     if not _is_stale():
                         self._preloaded_start_challenge = (repo_name, mode, var_filter, next_move, anim_ctx)
-                if not _is_stale():
-                    with self._preload_lock:
-                        if not _is_stale():
-                            self.repertoire_manager.get_variation_structure(lang=eff_lang)
             except Exception as e:
                 logger.debug(f"Background repertoire preload skipped: {e}")
 
@@ -1679,17 +1695,20 @@ class MainWindow(QMainWindow):
                 self._sync_board_click_to_start()
                 return
             pre_start = None
-            with self._preload_lock:
-                if (
-                    self._preloaded_start_challenge is not None
-                    and self._preloaded_start_challenge[0] == self.repertoire_manager.active_repertoire_name
-                    and self._preloaded_start_challenge[1] == self.training_mode
-                    and self._preloaded_start_challenge[2] == self.active_variation_filter
-                ):
-                    pre_start = self._preloaded_start_challenge[3]
-                    if len(self._preloaded_start_challenge) > 4:
-                        anim_ctx = self._preloaded_start_challenge[4]
-                    self._preloaded_start_challenge = None
+            if self._preload_lock.acquire(blocking=False):
+                try:
+                    if (
+                        self._preloaded_start_challenge is not None
+                        and self._preloaded_start_challenge[0] == self.repertoire_manager.active_repertoire_name
+                        and self._preloaded_start_challenge[1] == self.training_mode
+                        and self._preloaded_start_challenge[2] == self.active_variation_filter
+                    ):
+                        pre_start = self._preloaded_start_challenge[3]
+                        if len(self._preloaded_start_challenge) > 4:
+                            anim_ctx = self._preloaded_start_challenge[4]
+                        self._preloaded_start_challenge = None
+                finally:
+                    self._preload_lock.release()
             if pre_start is not None:
                 self.current_move_obj = pre_start
             else:
@@ -2396,8 +2415,14 @@ class MainWindow(QMainWindow):
         from PyQt6 import sip
         if sip.isdeleted(self):
             return
+        existing = getattr(self, '_prewarm_thread', None)
+        if existing is not None and existing.is_alive():
+            return
         if getattr(self, 'board_widget', None) and (self.board_widget.is_animating or self.animation_moves):
             QTimer.singleShot(500, self._prewarm_settings_dialog)
+            return
+        if getattr(self, 'current_move_obj', None) is not None:
+            QTimer.singleShot(5000, self._prewarm_settings_dialog)
             return
 
         first_visible = None
@@ -3028,6 +3053,8 @@ class MainWindow(QMainWindow):
         self.refresh_online_games_ui()
 
     def update_settings_from_manager(self):
+        if hasattr(self, "lbl_elo_icon") and self.lbl_elo_icon is not None:
+            self.lbl_elo_icon.setPixmap(get_elo_cap_pixmap(20, "#f3f4f6" if is_dark_mode() else "#111111"))
         self.apply_theme()
         self.btn_auto_continue.setChecked(not self.training_manager.get_setting("stop_at_variation_end"))
 

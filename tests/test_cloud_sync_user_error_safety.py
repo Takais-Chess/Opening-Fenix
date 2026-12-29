@@ -439,3 +439,65 @@ def test_compute_repertoire_diff_summary_moves_and_fallback(temp_dir):
     assert diff_min is not None
     assert diff_min["mode"] == "positions"
     assert diff_min["comment_diffs"] == 1
+
+
+def test_cloud_sync_manager_wake_jump_reconnect_fencing_and_coalescing(qapp, monkeypatch):
+    import time
+    from opening_fenix.core.services import cloud_sync_manager as csm_mod
+    from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+
+    CloudSyncManager.reset_instance()
+    mgr = CloudSyncManager.instance()
+    try:
+        resume_calls = []
+        monkeypatch.setattr(mgr, "on_system_resume", lambda settle_ms=3000: resume_calls.append(settle_ms))
+        monkeypatch.setattr(csm_mod.CloudSyncService, "is_offline", classmethod(lambda cls: False))
+        monkeypatch.setattr(csm_mod.CloudSyncService, "is_configured", classmethod(lambda cls: True))
+
+        # 1. Wall-clock sleep/wake jump (> 300s) triggers on_system_resume, not blind push
+        mgr._last_tick_wall = time.time() - 400.0
+        mgr._on_heartbeat_tick()
+        assert len(resume_calls) == 1
+
+        # 2. Offline -> online transition triggers on_system_resume
+        mgr._last_tick_wall = time.time()
+        mgr._was_offline = True
+        mgr._on_heartbeat_tick()
+        assert len(resume_calls) == 2
+
+        # 3. Remote newer fences session and dismissal suppresses duplicates unless force_notify=True
+        emitted = []
+        mgr.remote_newer_detected.connect(lambda items: emitted.append(items))
+        items = [{"key": "repertoire:Italian", "type": "repertoire", "name": "Italian", "cloud_sha": "sha123"}]
+        mgr._on_remote_check_result({"remote_newer": items, "conflicts": []})
+        assert mgr.is_fenced() is True
+        assert len(emitted) == 1
+
+        mgr.dismiss_items(items)
+        mgr._on_remote_check_result({"remote_newer": items, "conflicts": []})
+        assert len(emitted) == 1  # suppressed
+
+        mgr._on_remote_check_result({"remote_newer": items, "conflicts": [], "force_notify": True})
+        assert len(emitted) == 2  # forced
+
+        # 4. Suspend runs flush hooks and stops timers
+        flushed = []
+        mgr.register_flush_hook(lambda: flushed.append(True))
+        mgr._debounce_timer.start(5000)
+        mgr._max_wait_timer.start(5000)
+        mgr.on_system_suspend()
+        assert flushed == [True]
+        assert mgr._debounce_timer.isActive() is False
+        assert mgr._max_wait_timer.isActive() is False
+
+        # 5. Debounce timeout defers when animation_guard() returns True
+        mgr._suspended = False
+        mgr.set_fenced(False)
+        triggered = []
+        monkeypatch.setattr(mgr, "trigger_sync", lambda *a, **k: triggered.append(True))
+        mgr.set_animation_guard(lambda: True)
+        mgr._on_debounce_timeout()
+        assert triggered == []
+        assert mgr._debounce_timer.isActive() is True
+    finally:
+        CloudSyncManager.reset_instance()

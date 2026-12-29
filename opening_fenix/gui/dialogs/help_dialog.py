@@ -32,7 +32,14 @@ from opening_fenix.core.services.help_service import (
 )
 from opening_fenix.core.translation import tr_ui
 from opening_fenix.gui.scaling import scale
-from opening_fenix.gui.styles import COLORS, get_scrollbar_style, is_dark_mode, set_consistent_icon
+from opening_fenix.gui.styles import (
+    COLORS,
+    get_chevron_icon_path,
+    get_chevron_right_icon_path,
+    get_scrollbar_style,
+    is_dark_mode,
+    set_consistent_icon,
+)
 
 
 def _palette() -> dict[str, str]:
@@ -664,26 +671,20 @@ class HelpHandbookDialog(QDialog):
                 border-left: 3px solid {pal['accent']};
                 font-weight: 700;
             }}
+            {f"""
+            QTreeWidget#HelpTopicTree::branch:has-children:!has-siblings:closed,
+            QTreeWidget#HelpTopicTree::branch:closed:has-children:has-siblings {{
+                image: url("{get_chevron_right_icon_path()}");
+            }}
+            QTreeWidget#HelpTopicTree::branch:open:has-children:!has-siblings,
+            QTreeWidget#HelpTopicTree::branch:open:has-children:has-siblings {{
+                image: url("{get_chevron_icon_path()}");
+            }}
+            """ if is_dark_mode() else ""}
             QTextBrowser#HelpArticleBrowser {{
                 background-color: transparent;
                 border: none;
                 color: {pal['text']};
-            }}
-            QPushButton#HelpNavButton {{
-                background-color: {pal['pill']};
-                color: {pal['text']};
-                border: 1px solid {pal['border']};
-                border-radius: {scale(6)}px;
-                font-size: {scale(13)}px;
-                font-weight: 700;
-                padding: {scale(2)}px {scale(8)}px;
-            }}
-            QPushButton#HelpNavButton:hover:enabled {{
-                background-color: {pal['pill_hover']};
-            }}
-            QPushButton#HelpNavButton:disabled {{
-                color: {pal['muted']};
-                opacity: 0.45;
             }}
             QPushButton#HelpAskButton {{
                 background-color: {pal['pill']};
@@ -815,24 +816,6 @@ class HelpHandbookDialog(QDialog):
         nav_row = QHBoxLayout()
         nav_row.setSpacing(scale(6))
 
-        self.btn_back = QPushButton("←")
-        self.btn_back.setObjectName("HelpNavButton")
-        self.btn_back.setFixedSize(scale(32), scale(28))
-        self.btn_back.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_back.setToolTip(tr_ui("help.back_tooltip", "Vorherige Seite"))
-        self.btn_back.clicked.connect(self.go_back)
-        self.btn_back.setEnabled(False)
-        nav_row.addWidget(self.btn_back)
-
-        self.btn_forward = QPushButton("→")
-        self.btn_forward.setObjectName("HelpNavButton")
-        self.btn_forward.setFixedSize(scale(32), scale(28))
-        self.btn_forward.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_forward.setToolTip(tr_ui("help.forward_tooltip", "Nächste Seite"))
-        self.btn_forward.clicked.connect(self.go_forward)
-        self.btn_forward.setEnabled(False)
-        nav_row.addWidget(self.btn_forward)
-
         self.lbl_category_badge = QLabel("")
         self.lbl_category_badge.setObjectName("HelpCategoryBadge")
         self.lbl_category_badge.setStyleSheet(
@@ -852,6 +835,7 @@ class HelpHandbookDialog(QDialog):
         self.article_browser.setObjectName("HelpArticleBrowser")
         self.article_browser.setOpenExternalLinks(False)
         self.article_browser.setOpenLinks(False)
+        self.article_browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.article_browser.anchorClicked.connect(self._on_anchor_clicked)
         content_layout.addWidget(self.article_browser, 1)
 
@@ -966,21 +950,8 @@ class HelpHandbookDialog(QDialog):
             )
         )
 
-    def _current_page_index(self) -> int:
-        if not self._current_article_id:
-            return -1
-        try:
-            return self._ordered_article_ids.index(self._current_article_id)
-        except ValueError:
-            return -1
-
-    def _update_nav_buttons(self) -> None:
-        idx = self._current_page_index()
-        self.btn_back.setEnabled(idx > 0)
-        self.btn_forward.setEnabled(0 <= idx < len(self._ordered_article_ids) - 1)
-
     def select_article(self, article_id: str, record_history: bool = True) -> bool:
-        """Selects and renders an article by ID, updating tree selection and page buttons."""
+        """Selects and renders an article by ID, updating tree selection."""
         _ = record_history
         article = get_article_by_id(self.articles, article_id)
         if article is None:
@@ -1011,20 +982,7 @@ class HelpHandbookDialog(QDialog):
             finally:
                 self._suppress_tree_signal = False
 
-        self._update_nav_buttons()
         return True
-
-    def go_back(self) -> None:
-        """Navigates to the previous article in sidebar order."""
-        idx = self._current_page_index()
-        if idx > 0:
-            self.select_article(self._ordered_article_ids[idx - 1])
-
-    def go_forward(self) -> None:
-        """Navigates to the next article in sidebar order."""
-        idx = self._current_page_index()
-        if 0 <= idx < len(self._ordered_article_ids) - 1:
-            self.select_article(self._ordered_article_ids[idx + 1])
 
     def set_search_query(self, query: str) -> None:
         """Sets the search bar query and filters the topic tree."""
@@ -1040,7 +998,6 @@ class HelpHandbookDialog(QDialog):
                 article = get_article_by_id(self.articles, self._current_article_id)
                 if article is not None:
                     self._render_article(article)
-            self._update_nav_buttons()
             return
 
         self._active_search_terms = [tok for tok in stripped.split() if tok.strip()]
@@ -1052,8 +1009,6 @@ class HelpHandbookDialog(QDialog):
             self.lbl_search_status.setVisible(True)
             self.lbl_category_badge.setVisible(False)
             self.article_browser.setHtml(_build_empty_search_html(stripped))
-            self.btn_back.setEnabled(False)
-            self.btn_forward.setEnabled(False)
             return
 
         self.lbl_search_status.setText(
@@ -1068,7 +1023,6 @@ class HelpHandbookDialog(QDialog):
             current_article = get_article_by_id(self.articles, self._current_article_id)
             if current_article is not None:
                 self._render_article(current_article)
-            self._update_nav_buttons()
 
     def _on_tree_current_changed(
         self,

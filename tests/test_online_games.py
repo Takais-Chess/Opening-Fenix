@@ -408,6 +408,56 @@ def test_apply_game_deviation_srs_modes():
     res = tm.apply_game_deviation_srs("SrsRepo", fen, uci)
     assert res["new_box"] == 1
 
+    # Unlearned move (no TrainingData row) -> never learned across all 3 modes
+    unlearned_uci = "d2d4"
+    for mode in ("move_to_box_2_after_correct", "step_down_by", "set_to_box"):
+        tm.set_setting("game_sync_srs_mode", mode)
+        assert tm.apply_game_deviation_srs("SrsRepo", fen, unlearned_uci) is None
+        row = tm.user_session.query(TrainingData).filter_by(repertoire_name="SrsRepo", move_uci=unlearned_uci).first()
+        assert row is None
+
+    tm.close()
+    rm.close()
+
+
+def test_prune_online_game_cache_before_since_dates():
+    rm, tm = _make_training_manager("PruneProf", visible_repos=["RepoA", "RepoB"])
+    sess = tm.user_session
+
+    old_dt = datetime.datetime(2025, 1, 10, 12, 0, 0)
+    new_dt = datetime.datetime(2025, 6, 15, 12, 0, 0)
+    g_a_old = ImportedGame(platform="lichess", username="u", external_game_id="a_old", played_at=old_dt, user_color="w", matched_repertoire="RepoA", deviation_type="user")
+    g_a_new = ImportedGame(platform="lichess", username="u", external_game_id="a_new", played_at=new_dt, user_color="w", matched_repertoire="RepoA", deviation_type="user")
+    g_b_old = ImportedGame(platform="lichess", username="u", external_game_id="b_old", played_at=old_dt, user_color="w", matched_repertoire="RepoB", deviation_type="user")
+    g_unm_old = ImportedGame(platform="lichess", username="u", external_game_id="u_old", played_at=old_dt, user_color="w", matched_repertoire=None, deviation_type="unmatched")
+    d_a_old = UserDeviationItem(repertoire_name="RepoA", fen="f1", expected_uci="e2e4", expected_san="e4", status="pending", last_seen_at=old_dt)
+    d_a_new = UserDeviationItem(repertoire_name="RepoA", fen="f2", expected_uci="d2d4", expected_san="d4", status="pending", last_seen_at=new_dt)
+    d_b_old = UserDeviationItem(repertoire_name="RepoB", fen="f3", expected_uci="c2c4", expected_san="c4", status="pending", last_seen_at=old_dt)
+    sess.add_all([g_a_old, g_a_new, g_b_old, g_unm_old, d_a_old, d_a_new, d_b_old])
+    sess.commit()
+
+    # Override RepoA start date forward to 2025-05-01 while RepoB stays at 2025-01-01
+    settings = {
+        "game_sync_since_date": "2025-01-01",
+        "game_sync_repo_since_dates": {"RepoA": "2025-05-01"},
+    }
+    res = game_deviation_service.prune_online_game_cache_before_since_dates(sess, ["RepoA", "RepoB"], settings)
+    assert res["games_deleted"] == 1
+    assert res["deviations_deleted"] == 1
+
+    remaining_games = {g.external_game_id for g in sess.query(ImportedGame).all()}
+    assert remaining_games == {"a_new", "b_old", "u_old"}
+    remaining_devs = {d.fen for d in sess.query(UserDeviationItem).all()}
+    assert remaining_devs == {"f2", "f3"}
+
+    # Move global start date forward to 2025-05-01 -> prunes RepoB old and unmatched old
+    settings2 = {"game_sync_since_date": "2025-05-01", "game_sync_repo_since_dates": {}}
+    res2 = game_deviation_service.prune_online_game_cache_before_since_dates(sess, ["RepoA", "RepoB"], settings2)
+    assert res2["games_deleted"] == 2
+    assert res2["deviations_deleted"] == 1
+    assert {g.external_game_id for g in sess.query(ImportedGame).all()} == {"a_new"}
+    assert {d.fen for d in sess.query(UserDeviationItem).all()} == {"f2"}
+
     tm.close()
     rm.close()
 
@@ -560,14 +610,13 @@ def test_mainwindow_discovery_banner_and_quiz_mode(qtbot):
     assert mw.btn_mouse_slip.isHidden() is True
     assert mw.training_manager.user_session.query(TrainingData).count() == 0
 
-    # Correct move -> resolves deviation & applies Box 2 SRS policy
+    # Correct move -> resolves deviation, does NOT create TrainingData for an unlearned move
     mw.check_user_move(chess.Move.from_uci("f1c4"))
     assert mw.button_state == "correct"
     mw.training_manager.user_session.refresh(dev_item)
     assert dev_item.status == "resolved"
     tds = mw.training_manager.user_session.query(TrainingData).all()
-    assert len(tds) == 1
-    assert tds[0].box == 2
+    assert len(tds) == 0
 
     mw.exit_game_deviation_quiz()
     assert mw._game_quiz_active is False

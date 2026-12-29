@@ -68,7 +68,8 @@ class LoadRepertoireDialog(QDialog):
         self.scroll_area.setStyleSheet("QScrollArea { border: none; background: transparent; }")
 
         scroll_widget = QWidget()
-        scroll_widget.setStyleSheet("background: transparent;")
+        scroll_widget.setObjectName("SettingsScrollWidget")
+        scroll_widget.setStyleSheet("#SettingsScrollWidget { background: transparent; }")
         self.grid_layout = QGridLayout(scroll_widget)
         self.grid_layout.setSpacing(scale(10))
 

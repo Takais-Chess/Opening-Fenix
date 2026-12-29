@@ -59,19 +59,21 @@ class ExportDialog(QDialog):
         self.bg_fmt = QButtonGroup(self)
 
         self.r_pgn = QRadioButton(tr_ui("export.format_pgn", "PGN (Textdatei für andere Programme)"))
-        self.r_db = QRadioButton(tr_ui("export.format_db", "Datenbank (.db Datei für Backup)"))
+        self.r_zip = QRadioButton(tr_ui("export.format_zip", "Gesamter Kurs als ZIP (.zip-Archiv zum Teilen & Backup)"))
         self.r_book = QRadioButton(tr_ui("export.format_book", "Repertoire-Lehrbuch (.html / .pdf Druckformat)"))
         self.r_pgn.setChecked(True)
         self.bg_fmt.addButton(self.r_pgn, 1)
-        self.bg_fmt.addButton(self.r_db, 2)
+        self.bg_fmt.addButton(self.r_zip, 2)
         self.bg_fmt.addButton(self.r_book, 3)
         l_fmt.addWidget(self.r_pgn)
-        l_fmt.addWidget(self.r_db)
+        l_fmt.addWidget(self.r_zip)
         l_fmt.addWidget(self.r_book)
         
         # Connect format change to toggle options visibility and update estimation
         self.r_pgn.toggled.connect(self.toggle_options)
         self.r_pgn.toggled.connect(self.update_estimation)
+        self.r_zip.toggled.connect(self.toggle_options)
+        self.r_zip.toggled.connect(self.update_estimation)
         self.r_book.toggled.connect(self.toggle_options)
         self.r_book.toggled.connect(self.update_estimation)
         
@@ -336,11 +338,16 @@ class ExportDialog(QDialog):
     def toggle_options(self):
         is_pgn = self.r_pgn.isChecked()
         is_book = self.r_book.isChecked()
-        self.g_scope.setVisible(not is_book)
+        self.g_scope.setVisible(is_pgn)
         self.g_opt.setVisible(is_pgn)
         self.g_book_opt.setVisible(is_book)
 
     def on_accept(self):
+        if self.r_zip.isChecked():
+            self.result_data = ("zip", "all", 0, None, None, None)
+            self.accept()
+            return
+
         if self.r_book.isChecked():
             fmt = "book"
             scope = "all"
@@ -367,7 +374,7 @@ class ExportDialog(QDialog):
             self.accept()
             return
 
-        fmt = "pgn" if self.r_pgn.isChecked() else "db"
+        fmt = "pgn"
         scope = "all" if self.r_all.isChecked() else "current"
         
         # Transposition handling mode

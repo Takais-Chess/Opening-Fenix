@@ -39,6 +39,7 @@ class Position(Base):
     # Overhaul & Hole tracking
     last_overhaul_review = Column(DateTime, nullable=True)
     is_hole_exempt = Column(Boolean, default=False, index=True)
+    hole_exempt_modes = Column(String, default="")
     is_explanatory_comment = Column(Boolean, default=False)
 
 class Move(Base):

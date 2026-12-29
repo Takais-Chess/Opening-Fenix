@@ -1073,7 +1073,7 @@ class AppearancePageMixin:
         self._drawing_shortcut_labels = {}
         for idx_c, col_key in enumerate(["green", "red", "yellow", "blue", "orange"]):
             w_pill = QWidget()
-            w_pill.setStyleSheet("background: transparent; border: none;")
+            w_pill.setAutoFillBackground(False)
             h_pill = QHBoxLayout(w_pill)
             h_pill.setContentsMargins(0, 0, 0, 0)
             h_pill.setSpacing(scale(5))
@@ -3264,3 +3264,310 @@ class AppearancePageMixin:
         if self.main_window and hasattr(self.main_window, 'apply_tab_visibility'):
             self.main_window.apply_tab_visibility()
 
+
+    def sync_appearance_controls(self):
+        """Synchronizes theme, highlight color, volume, spellcheck, etc. with live settings."""
+        if self._is_page_built(getattr(self, 'page_cr_workspace', None)) and 'chk_spellcheck' in self.__dict__:
+            from opening_fenix.core.spellcheck_service import get_spellcheck_service
+            self.chk_spellcheck.blockSignals(True)
+            self.chk_spellcheck.setChecked(get_spellcheck_service().is_enabled())
+            self.chk_spellcheck.blockSignals(False)
+
+        if self._is_page_built(getattr(self, 'page_general', None)):
+            if 'spin_anim' in self.__dict__:
+                self.spin_anim.blockSignals(True)
+                self.spin_anim.setValue(int(self.get_setting("anim_speed", 300)))
+                self.spin_anim.blockSignals(False)
+            if 'volume_slider' in self.__dict__:
+                vol = int(self.get_setting("master_volume", 100))
+                self.volume_slider.blockSignals(True)
+                self.volume_slider.setValue(vol)
+                self.volume_slider.blockSignals(False)
+                if 'lbl_volume' in self.__dict__:
+                    self.lbl_volume.setText(f"{vol}%")
+
+        if not self._is_page_built(getattr(self, 'page_appearance', None)):
+            return
+
+        if 'combo_theme' in self.__dict__:
+            current_theme = self.get_setting("theme", "Braun (Klassisch)")
+            if isinstance(current_theme, str):
+                current_theme = normalize_text_encoding(current_theme)
+            idx = self.combo_theme.findData(current_theme)
+            if idx < 0: idx = self.combo_theme.findText(current_theme)
+            if idx < 0 and current_theme in THEME_FALLBACKS:
+                idx = self.combo_theme.findData(THEME_FALLBACKS[current_theme])
+            if idx >= 0:
+                self.combo_theme.blockSignals(True)
+                self.combo_theme.setCurrentIndex(idx)
+                self.combo_theme.blockSignals(False)
+
+        if 'chk_legal_moves' in self.__dict__:
+            show_legal = self.get_setting("show_legal_moves", True)
+            if show_legal is None:
+                show_legal = True
+            self.chk_legal_moves.blockSignals(True)
+            self.chk_legal_moves.setChecked(bool(show_legal))
+            self.chk_legal_moves.blockSignals(False)
+
+        if 'slider_sol_arrow_opacity' in self.__dict__:
+            sol_color = self.get_setting("solution_arrow_color", "#81CDFF") or "#81CDFF"
+            sol_opacity = self.get_setting("solution_arrow_opacity", 90)
+            sol_opacity = 90 if sol_opacity is None else max(0, min(100, int(sol_opacity)))
+            sol_outline = self.get_setting("solution_arrow_outline", True)
+            sol_outline = True if sol_outline is None else bool(sol_outline)
+            sol_outline_w = self.get_setting("solution_arrow_outline_width", 100)
+            sol_outline_w = 100 if sol_outline_w is None else max(20, min(250, int(sol_outline_w)))
+            sol_thk = normalize_drawing_thickness_slider(self.get_setting("solution_arrow_thickness", 50))
+            sol_st = self.get_setting("solution_arrow_style", "lichess") or "lichess"
+            self._solution_arrow_color = str(sol_color)
+            self._update_solution_arrow_color_button()
+            if 'combo_sol_arrow_style' in self.__dict__:
+                idx_ss = self.combo_sol_arrow_style.findData(sol_st)
+                if idx_ss >= 0:
+                    self.combo_sol_arrow_style.blockSignals(True)
+                    self.combo_sol_arrow_style.setCurrentIndex(idx_ss)
+                    self.combo_sol_arrow_style.blockSignals(False)
+            self.slider_sol_arrow_opacity.blockSignals(True)
+            self.slider_sol_arrow_opacity.setValue(sol_opacity)
+            self.slider_sol_arrow_opacity.blockSignals(False)
+            if 'lbl_sol_arrow_opacity' in self.__dict__:
+                self.lbl_sol_arrow_opacity.setText(f"{sol_opacity}%")
+            if 'slider_sol_arrow_thickness' in self.__dict__:
+                self.slider_sol_arrow_thickness.blockSignals(True)
+                self.slider_sol_arrow_thickness.setValue(sol_thk)
+                self.slider_sol_arrow_thickness.blockSignals(False)
+                self.lbl_sol_arrow_thickness.setText(f"{round(drawing_thickness_to_scale(sol_thk) * 100)}%")
+            if 'chk_sol_arrow_outline' in self.__dict__:
+                self.chk_sol_arrow_outline.blockSignals(True)
+                self.chk_sol_arrow_outline.setChecked(sol_outline)
+                self.chk_sol_arrow_outline.blockSignals(False)
+            if 'slider_sol_arrow_outline_width' in self.__dict__:
+                self.slider_sol_arrow_outline_width.blockSignals(True)
+                self.slider_sol_arrow_outline_width.setValue(sol_outline_w)
+                self.slider_sol_arrow_outline_width.setEnabled(sol_outline)
+                self.slider_sol_arrow_outline_width.blockSignals(False)
+            if 'lbl_sol_arrow_outline_width' in self.__dict__:
+                self.lbl_sol_arrow_outline_width.setText(f"{sol_outline_w}%")
+                self.lbl_sol_arrow_outline_width.setEnabled(sol_outline)
+            if 'solution_arrow_preview_widget' in self.__dict__ and self.solution_arrow_preview_widget:
+                theme_name = self.combo_theme.currentData() if 'combo_theme' in self.__dict__ else self.get_setting("theme", "Braun (Klassisch)")
+                d_pal_now = self.get_setting("drawing_palette", "modern") or "modern"
+                d_aop_now = self.get_setting("drawing_arrow_opacity", 100)
+                d_aop_now = 100 if d_aop_now is None else max(20, min(100, int(d_aop_now)))
+                d_thk_now = normalize_drawing_thickness_slider(self.get_setting("drawing_arrow_thickness", 7))
+                d_st_now = self.get_setting("drawing_arrow_style", "lichess") or "lichess"
+                d_cust_now = getattr(self, '_drawing_custom_colors', None)
+                self.solution_arrow_preview_widget.set_preview_state(
+                    theme_key=theme_name,
+                    arrow_color=self._solution_arrow_color,
+                    arrow_opacity=sol_opacity,
+                    arrow_outline=sol_outline,
+                    arrow_outline_width=sol_outline_w,
+                    arrow_thickness=sol_thk,
+                    arrow_style=sol_st,
+                    creator_palette=d_pal_now,
+                    creator_custom_colors=d_cust_now,
+                    creator_arrow_opacity=d_aop_now,
+                    creator_arrow_thickness=d_thk_now,
+                    creator_arrow_style=d_st_now,
+                )
+
+        if 'slider_cma_opacity' in self.__dict__:
+            cma_color = self.get_setting("creator_move_arrow_color", "#143C96") or "#143C96"
+            cma_opacity = self.get_setting("creator_move_arrow_opacity", 87)
+            cma_opacity = 87 if cma_opacity is None else max(10, min(100, int(cma_opacity)))
+            cma_thk = normalize_drawing_thickness_slider(self.get_setting("creator_move_arrow_thickness", 50))
+            cma_st = self.get_setting("creator_move_arrow_style", "lichess") or "lichess"
+            cma_outline = self.get_setting("creator_move_arrow_outline", True)
+            cma_outline = True if cma_outline is None else bool(cma_outline)
+            cma_outline_w = self.get_setting("creator_move_arrow_outline_width", 40)
+            cma_outline_w = 40 if cma_outline_w is None else max(20, min(250, int(cma_outline_w)))
+            cma_pm = self.get_setting("creator_move_arrow_prio_mode", "opacity") or "opacity"
+            cma_pos = self.get_setting("creator_move_arrow_prio_opacity_strength", 80)
+            cma_pos = 80 if cma_pos is None else max(10, min(100, int(cma_pos)))
+            cma_pts = self.get_setting("creator_move_arrow_prio_thickness_strength", 55)
+            cma_pts = 55 if cma_pts is None else max(10, min(100, int(cma_pts)))
+            self._creator_move_arrow_color = str(cma_color)
+            self._update_creator_move_arrow_color_button()
+            if 'combo_cma_prio_mode' in self.__dict__:
+                idx_pm = self.combo_cma_prio_mode.findData(cma_pm)
+                if idx_pm >= 0:
+                    self.combo_cma_prio_mode.blockSignals(True)
+                    self.combo_cma_prio_mode.setCurrentIndex(idx_pm)
+                    self.combo_cma_prio_mode.blockSignals(False)
+            if 'slider_cma_prio_op_strength' in self.__dict__:
+                self.slider_cma_prio_op_strength.blockSignals(True)
+                self.slider_cma_prio_op_strength.setValue(cma_pos)
+                self.slider_cma_prio_op_strength.blockSignals(False)
+            if 'lbl_cma_prio_op_strength' in self.__dict__:
+                self.lbl_cma_prio_op_strength.setText(f"{cma_pos}%")
+            if 'row_cma_prio_op_strength' in self.__dict__:
+                self.row_cma_prio_op_strength.setVisible(cma_pm in ("opacity", "both"))
+            if 'slider_cma_prio_thk_strength' in self.__dict__:
+                self.slider_cma_prio_thk_strength.blockSignals(True)
+                self.slider_cma_prio_thk_strength.setValue(cma_pts)
+                self.slider_cma_prio_thk_strength.blockSignals(False)
+            if 'lbl_cma_prio_thk_strength' in self.__dict__:
+                self.lbl_cma_prio_thk_strength.setText(f"{cma_pts}%")
+            if 'row_cma_prio_thk_strength' in self.__dict__:
+                self.row_cma_prio_thk_strength.setVisible(cma_pm in ("thickness", "both"))
+            if 'combo_cma_style' in self.__dict__:
+                idx_cs = self.combo_cma_style.findData(cma_st)
+                if idx_cs >= 0:
+                    self.combo_cma_style.blockSignals(True)
+                    self.combo_cma_style.setCurrentIndex(idx_cs)
+                    self.combo_cma_style.blockSignals(False)
+            self.slider_cma_opacity.blockSignals(True)
+            self.slider_cma_opacity.setValue(cma_opacity)
+            self.slider_cma_opacity.blockSignals(False)
+            if 'lbl_cma_opacity' in self.__dict__:
+                self.lbl_cma_opacity.setText(f"{cma_opacity}%")
+            if 'slider_cma_thickness' in self.__dict__:
+                self.slider_cma_thickness.blockSignals(True)
+                self.slider_cma_thickness.setValue(cma_thk)
+                self.slider_cma_thickness.blockSignals(False)
+            if 'lbl_cma_thickness' in self.__dict__:
+                self.lbl_cma_thickness.setText(f"{round(drawing_thickness_to_scale(cma_thk) * 100)}%")
+            if 'chk_cma_outline' in self.__dict__:
+                self.chk_cma_outline.blockSignals(True)
+                self.chk_cma_outline.setChecked(cma_outline)
+                self.chk_cma_outline.blockSignals(False)
+            if 'slider_cma_outline_width' in self.__dict__:
+                self.slider_cma_outline_width.blockSignals(True)
+                self.slider_cma_outline_width.setValue(cma_outline_w)
+                self.slider_cma_outline_width.setEnabled(cma_outline)
+                self.slider_cma_outline_width.blockSignals(False)
+            if 'lbl_cma_outline_width' in self.__dict__:
+                self.lbl_cma_outline_width.setText(f"{cma_outline_w}%")
+                self.lbl_cma_outline_width.setEnabled(cma_outline)
+            if 'creator_move_arrow_preview_widget' in self.__dict__ and self.creator_move_arrow_preview_widget:
+                theme_name = self.combo_theme.currentData() if 'combo_theme' in self.__dict__ else self.get_setting("theme", "Braun (Klassisch)")
+                self.creator_move_arrow_preview_widget.set_preview_state(
+                    theme_key=theme_name,
+                    arrow_color=self._creator_move_arrow_color,
+                    arrow_opacity=cma_opacity,
+                    arrow_thickness=cma_thk,
+                    arrow_style=cma_st,
+                    arrow_outline=cma_outline,
+                    arrow_outline_width=cma_outline_w,
+                    prio_mode=cma_pm,
+                    prio_opacity_strength=cma_pos,
+                    prio_thickness_strength=cma_pts,
+                )
+
+        if 'combo_drawing_palette' in self.__dict__:
+            d_pal = self.get_setting("drawing_palette", "modern") or "modern"
+            d_custom = self.get_setting("drawing_custom_colors", None)
+            self._drawing_custom_colors = dict(DRAWING_PALETTES["modern"])
+            if isinstance(d_custom, dict):
+                for ck, cv in d_custom.items():
+                    if ck in self._drawing_custom_colors and QColor(str(cv)).isValid():
+                        self._drawing_custom_colors[ck] = QColor(str(cv)).name().upper()
+            d_hl = self.get_setting("drawing_highlight_style", "frame") or "frame"
+            d_ff = self.get_setting("drawing_frame_fill_enabled", False)
+            d_ff = False if d_ff is None else bool(d_ff)
+            d_ffo = self.get_setting("drawing_frame_fill_opacity", 15)
+            d_ffo = 15 if d_ffo is None else max(0, min(100, int(d_ffo)))
+            d_thk = normalize_drawing_thickness_slider(self.get_setting("drawing_arrow_thickness", 7))
+            d_st = self.get_setting("drawing_arrow_style", "lichess") or "lichess"
+            d_aop = self.get_setting("drawing_arrow_opacity", 100)
+            d_aop = 100 if d_aop is None else max(20, min(100, int(d_aop)))
+            d_hop = self.get_setting("drawing_highlight_opacity", 100)
+            d_hop = 100 if d_hop is None else max(20, min(100, int(d_hop)))
+            d_learn = self.get_setting("show_drawings_learn_new", True)
+            d_learn = True if d_learn is None else bool(d_learn)
+            d_end = self.get_setting("show_drawings_review_end", True)
+            d_end = True if d_end is None else bool(d_end)
+
+            for combo, val in [
+                (self.combo_drawing_palette, d_pal),
+                (self.combo_drawing_hl_style, d_hl),
+                (self.combo_drawing_arrow_style, d_st),
+            ]:
+                idx = combo.findData(val)
+                if idx >= 0:
+                    combo.blockSignals(True)
+                    combo.setCurrentIndex(idx)
+                    combo.blockSignals(False)
+            if 'w_custom_drawing_colors' in self.__dict__:
+                self.w_custom_drawing_colors.setVisible(d_pal == "custom")
+                self._refresh_custom_drawing_color_buttons()
+            if 'row_drawing_frame_fill' in self.__dict__:
+                self.row_drawing_frame_fill.setVisible(d_hl == "frame")
+                self.chk_drawing_frame_fill.blockSignals(True)
+                self.chk_drawing_frame_fill.setChecked(d_ff)
+                self.chk_drawing_frame_fill.blockSignals(False)
+                self.slider_drawing_frame_fill_op.blockSignals(True)
+                self.slider_drawing_frame_fill_op.setValue(d_ffo)
+                self.slider_drawing_frame_fill_op.setEnabled(d_ff)
+                self.slider_drawing_frame_fill_op.blockSignals(False)
+                self.lbl_drawing_frame_fill_op.setText(f"{d_ffo}%")
+                self.lbl_drawing_frame_fill_op.setEnabled(d_ff)
+            if 'slider_drawing_thickness' in self.__dict__:
+                self.slider_drawing_thickness.blockSignals(True)
+                self.slider_drawing_thickness.setValue(d_thk)
+                self.slider_drawing_thickness.blockSignals(False)
+                self.lbl_drawing_thickness.setText(f"{round(drawing_thickness_to_scale(d_thk) * 100)}%")
+            self.slider_drawing_arrow_op.blockSignals(True)
+            self.slider_drawing_arrow_op.setValue(d_aop)
+            self.slider_drawing_arrow_op.blockSignals(False)
+            self.lbl_drawing_arrow_op.setText(f"{d_aop}%")
+            self.slider_drawing_hl_op.blockSignals(True)
+            self.slider_drawing_hl_op.setValue(d_hop)
+            self.slider_drawing_hl_op.blockSignals(False)
+            self.lbl_drawing_hl_op.setText(f"{d_hop}%")
+            self.chk_drawings_learn_new.blockSignals(True)
+            self.chk_drawings_learn_new.setChecked(d_learn)
+            self.chk_drawings_learn_new.blockSignals(False)
+            self.chk_drawings_review_end.blockSignals(True)
+            self.chk_drawings_review_end.setChecked(d_end)
+            self.chk_drawings_review_end.blockSignals(False)
+            self._refresh_drawing_shortcut_legend()
+            if 'creator_drawings_preview_widget' in self.__dict__ and self.creator_drawings_preview_widget:
+                theme_name = self.combo_theme.currentData() if 'combo_theme' in self.__dict__ else self.get_setting("theme", "Braun (Klassisch)")
+                self.creator_drawings_preview_widget.set_preview_state(
+                    theme_key=theme_name,
+                    palette=d_pal,
+                    custom_colors=self._drawing_custom_colors,
+                    highlight_style=d_hl,
+                    frame_fill_enabled=d_ff,
+                    frame_fill_opacity=d_ffo,
+                    arrow_opacity=d_aop,
+                    highlight_opacity=d_hop,
+                    arrow_thickness=d_thk,
+                    arrow_style=d_st,
+                )
+            if 'solution_arrow_preview_widget' in self.__dict__ and self.solution_arrow_preview_widget:
+                self.solution_arrow_preview_widget.set_preview_state(
+                    creator_palette=d_pal,
+                    creator_custom_colors=self._drawing_custom_colors,
+                    creator_arrow_opacity=d_aop,
+                    creator_arrow_thickness=d_thk,
+                    creator_arrow_style=d_st,
+                )
+            if '_lbl_legend_creator_dot' in self.__dict__ and self._lbl_legend_creator_dot:
+                creator_green_hex = (
+                    self._drawing_custom_colors.get("green", "#22C55E")
+                    if d_pal == "custom"
+                    else DRAWING_PALETTES.get(d_pal, DRAWING_PALETTES["modern"]).get("green", "#22C55E")
+                )
+                self._lbl_legend_creator_dot.setStyleSheet(
+                    f"background-color: {creator_green_hex}; border: 1px solid rgba(15, 23, 42, 0.2); border-radius: {scale(3)}px;"
+                )
+
+        if 'combo_highlight' in self.__dict__:
+            current_hl = self.get_setting("highlight_color", "Gelb (Standard)")
+            if isinstance(current_hl, str):
+                current_hl = normalize_text_encoding(current_hl)
+            idx_hl = self.combo_highlight.findData(current_hl)
+            if idx_hl < 0: idx_hl = self.combo_highlight.findText(current_hl)
+            if idx_hl < 0 and current_hl in HIGHLIGHT_COLOR_FALLBACKS:
+                idx_hl = self.combo_highlight.findData(HIGHLIGHT_COLOR_FALLBACKS[current_hl])
+            if idx_hl >= 0:
+                self.combo_highlight.blockSignals(True)
+                self.combo_highlight.setCurrentIndex(idx_hl)
+                self.combo_highlight.blockSignals(False)
+
+        if hasattr(self, '_sync_custom_board_and_piece_controls'):
+            self._sync_custom_board_and_piece_controls()

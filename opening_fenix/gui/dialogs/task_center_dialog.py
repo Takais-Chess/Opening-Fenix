@@ -121,6 +121,7 @@ class TaskCenterDialog(QDialog):
 
         self._init_ui()
         self._apply_dialog_styles()
+        self._dirty_while_hidden = False
         self._connect_signals()
         self._refresh_queue_display()
         self._refresh_todo_display()
@@ -2322,7 +2323,6 @@ class TaskCenterDialog(QDialog):
 
         self._update_single_tab_for_current_job()
         self._refresh_queue_display()
-        self._refresh_todo_display()
 
     def _on_task_progress(self, job, pct, status_text):
         if sip.isdeleted(self):
@@ -2489,7 +2489,6 @@ class TaskCenterDialog(QDialog):
 
         self._update_single_tab_for_current_job()
         self._refresh_queue_display()
-        self._refresh_todo_display()
 
     def _on_all_completed(self):
         if sip.isdeleted(self):
@@ -2554,9 +2553,16 @@ class TaskCenterDialog(QDialog):
                 self.table_queue.setItem(row, 2, QTableWidgetItem(st_label))
         finally:
             self.table_queue.setUpdatesEnabled(True)
-        self._refresh_todo_display()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if getattr(self, "_dirty_while_hidden", False):
+            self._dirty_while_hidden = False
+            self._refresh_queue_display()
+            self._refresh_todo_display()
 
     def closeEvent(self, event):
+        self._dirty_while_hidden = True
         if self.stats_worker and self.stats_worker.isRunning():
             try:
                 self.stats_worker.disconnect()

@@ -225,7 +225,7 @@ class EditorPanelMixin:
         return menu
 
     def show_add_tab_menu(self, anchor_pos=None):
-        if not self._is_ui_valid():
+        if not self._is_ui_valid() or self.testAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen):
             return
         menu = self._build_add_tab_menu()
         if anchor_pos is None:
@@ -2555,8 +2555,10 @@ class EditorPanelMixin:
             self.repolish(self.btn_engine_toggle)
 
     def toggle_engine_click(self):
-        is_running = self.btn_engine_toggle.isChecked()
-        # POLISH: Added "..." to indicate it's thinking
+        if not hasattr(self, "btn_engine_toggle") or not self.btn_engine_toggle or not self.btn_engine_toggle.isEnabled():
+            return
+        self.btn_engine_toggle.setChecked(not self.btn_engine_toggle.isChecked())
+
     def _set_engine_source_ui(self, source=None, show_go_deeper: bool = False):
         if hasattr(self, "lbl_engine_source_badge") and self.lbl_engine_source_badge:
             if source == "lichess_cloud":

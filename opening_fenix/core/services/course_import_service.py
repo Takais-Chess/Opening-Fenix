@@ -1418,34 +1418,51 @@ def execute_course_import(
         if progress_callback:
             progress_callback(100, tr_ui("course_import.status_done", "Fertiggestellt!"))
 
-        tac_text = f"{tactics_games_count} Puzzles"
-        if embedded_puzzles_count > 0:
-            tac_text += f" ({tr_ui('course_import.success_embedded_puz', 'davon {count} aus Kapiteln extrahiert', count=embedded_puzzles_count)})"
-
-        mod_text = f"{model_games_count} Partien"
-        if embedded_models_count > 0:
-            mod_text += f" ({tr_ui('course_import.success_embedded_mod', 'davon {count} aus Kapiteln extrahiert', count=embedded_models_count)})"
-
-        intro_text = f"{intro_games_saved} Partien"
-        if embedded_intros_count > 0:
-            intro_text += f" ({tr_ui('course_import.success_embedded_intro', 'davon {count} aus Kapiteln extrahiert', count=embedded_intros_count)})"
-
         msg = tr_ui(
             "course_import.success_summary",
             "Kurs erfolgreich importiert!\n\n"
             "• Level 1 (Grundlagen): {l1} Züge\n"
             "• Level 2 (Tiefe Theorie): {l2} Züge\n"
-            "• Taktikübungen: {tac} in Tactics.pgn\n"
-            "• Musterpartien: {mod} in Model Games.pgn\n"
+            "• Taktikübungen: {tac} Puzzles in Tactics/Tactics.pgn\n"
+            "• Musterpartien: {mod} Partien in Model Games.pgn\n"
             "• Typische Motive: {mot} Partien in Typical Motives.pgn\n"
-            "• Einleitungen: {intro} in Introductions from pgn import.pgn",
+            "• Einleitungen: {intro} Partien in Introductions from pgn import.pgn",
             l1=level_1_moves_count,
             l2=level_2_moves_count,
-            tac=tac_text,
-            mod=mod_text,
+            tac=tactics_games_count,
+            mod=model_games_count,
             mot=motives_games_count,
-            intro=intro_text
+            intro=intro_games_saved,
         )
+
+        embedded_notes = {}
+        if embedded_puzzles_count > 0:
+            embedded_notes["Tactics/Tactics.pgn"] = tr_ui(
+                "course_import.success_embedded_puz",
+                "davon {count} aus Kapiteln extrahiert",
+                count=embedded_puzzles_count,
+            )
+        if embedded_models_count > 0:
+            embedded_notes["Model Games.pgn"] = tr_ui(
+                "course_import.success_embedded_mod",
+                "davon {count} aus Kapiteln extrahiert",
+                count=embedded_models_count,
+            )
+        if embedded_intros_count > 0:
+            embedded_notes["Introductions from pgn import.pgn"] = tr_ui(
+                "course_import.success_embedded_intro",
+                "davon {count} aus Kapiteln extrahiert",
+                count=embedded_intros_count,
+            )
+
+        if embedded_notes:
+            lines = msg.splitlines()
+            for idx, line in enumerate(lines):
+                for marker, note in embedded_notes.items():
+                    if marker in line:
+                        lines[idx] = f"{line} ({note})"
+                        break
+            msg = "\n".join(lines)
 
         if original_pgns_archived > 0:
             msg += "\n" + tr_ui(

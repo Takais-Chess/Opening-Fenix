@@ -251,6 +251,8 @@ class DisplayOverflowHarness:
         if tab_widgets:
             for tw in tab_widgets:
                 for t_idx in range(tw.count()):
+                    if tw.widget(t_idx) is getattr(widget, "tab_add_dummy", None) or tw.tabText(t_idx).strip() == "+":
+                        continue
                     tw.setCurrentIndex(t_idx)
                     self.app.processEvents()
                     audit_visible_buttons()

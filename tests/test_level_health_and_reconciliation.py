@@ -354,7 +354,8 @@ def test_level_health_ui_grouped_and_fix_actions(qapp, mock_user_dir, kid_backen
     assert win.table_holes.rowCount() == 1
     cell = win.table_holes.cellWidget(0, 3)
     btns = cell.findChildren(QPushButton)
-    assert len(btns) == 2
+    # 2 fix buttons + inline per-mode ignore button
+    assert len(btns) == 3
     btns[0].click()
     qapp.processEvents()
 

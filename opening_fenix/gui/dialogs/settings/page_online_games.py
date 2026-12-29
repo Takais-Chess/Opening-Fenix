@@ -23,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from opening_fenix.core.db.database import DatabaseManager
+from opening_fenix.core.logger import logger
 from opening_fenix.core.db.models import UserBase
 from opening_fenix.core.services.game_deviation_service import (
     clear_online_game_history,
@@ -803,12 +804,30 @@ class OnlineGamesPageMixin:
         selected = [k for k, cb in self.og_tc_checkboxes.items() if cb.isChecked()]
         self._set_online_game_setting("game_sync_time_controls", selected)
 
+    def _prune_og_cache_for_since_dates(self):
+        tm = getattr(self.main_window, "training_manager", None) if self.main_window else None
+        session = getattr(tm, "user_session", None) if tm else None
+        if session is None:
+            return
+        try:
+            from opening_fenix.core.services.game_deviation_service import prune_online_game_cache_before_since_dates
+            visible_repos = self._get_profile_visible_repos_for_online()
+            settings = self._get_all_online_game_settings()
+            res = prune_online_game_cache_before_since_dates(session, visible_repos, settings)
+            if res.get("games_deleted") or res.get("deviations_deleted"):
+                self._refresh_og_sync_status_label()
+                if self.main_window and hasattr(self.main_window, "refresh_online_games_ui"):
+                    self.main_window.refresh_online_games_ui()
+        except Exception as exc:
+            logger.warning(f"Failed to prune online game cache for updated start date: {exc}")
+
     def _on_og_global_since_changed(self, qdate: QDate):
         new_iso = qdate.toString("yyyy-MM-dd")
         old_iso = str(self._get_online_game_setting("game_sync_since_date", "") or "")
         self._set_online_game_setting("game_sync_since_date", new_iso)
         if not old_iso or new_iso < old_iso:
             self._set_online_game_setting("game_sync_rescan_needed", True)
+        self._prune_og_cache_for_since_dates()
 
     def _on_og_repo_date_toggled(self, repo_name: str, checked: bool, date_edit: QDateEdit):
         date_edit.setEnabled(bool(checked))
@@ -819,6 +838,7 @@ class OnlineGamesPageMixin:
         else:
             overrides.pop(repo_name, None)
         self._set_online_game_setting("game_sync_repo_since_dates", overrides)
+        self._prune_og_cache_for_since_dates()
 
     def _on_og_repo_date_changed(self, repo_name: str, qdate: QDate, checkbox: QCheckBox):
         if not checkbox.isChecked():
@@ -830,6 +850,7 @@ class OnlineGamesPageMixin:
         self._set_online_game_setting("game_sync_repo_since_dates", overrides)
         if not old_iso or new_iso < old_iso:
             self._set_online_game_setting("game_sync_rescan_needed", True)
+        self._prune_og_cache_for_since_dates()
 
     def _on_og_srs_changed(self):
         enabled = bool(self.chk_og_srs_enabled.isChecked())

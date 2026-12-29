@@ -58,7 +58,7 @@ class ControlOverhaulTabMixin:
         card_outer.addWidget(self.overhaul_scroll, 1)
 
         overhaul_content = QWidget()
-        overhaul_content.setStyleSheet("background: transparent;")
+        overhaul_content.setAutoFillBackground(False)
         main_layout = QVBoxLayout(overhaul_content)
         main_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         main_layout.setContentsMargins(scale(8), scale(8), scale(8), scale(8))
@@ -186,7 +186,7 @@ class ControlOverhaulTabMixin:
         self.overhaul_actions_wrap = QWidget()
         self.overhaul_actions_wrap.setMaximumWidth(scale(520))
         self.overhaul_actions_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.overhaul_actions_wrap.setStyleSheet("background: transparent;")
+        self.overhaul_actions_wrap.setAutoFillBackground(False)
         aw_layout = QVBoxLayout(self.overhaul_actions_wrap)
         aw_layout.setContentsMargins(0, 0, 0, 0)
         aw_layout.setSpacing(scale(8))
@@ -270,7 +270,7 @@ class ControlOverhaulTabMixin:
         bd_outer.addLayout(bd_hdr)
 
         self.overhaul_breakdown_list_widget = QWidget()
-        self.overhaul_breakdown_list_widget.setStyleSheet("background: transparent;")
+        self.overhaul_breakdown_list_widget.setAutoFillBackground(False)
         self.overhaul_breakdown_list_layout = QVBoxLayout(self.overhaul_breakdown_list_widget)
         self.overhaul_breakdown_list_layout.setContentsMargins(0, 0, 0, 0)
         self.overhaul_breakdown_list_layout.setSpacing(scale(2))
@@ -774,6 +774,13 @@ class ControlOverhaulTabMixin:
             if variation_filter:
                 var_label = " → ".join([v for v in variation_filter if v]) if isinstance(variation_filter, (tuple, list)) else str(variation_filter)
                 msg = tr_ui("creator.overhaul_dlg_var_checked", "Glückwunsch! Alle Stellungen der Variante '{variation}' wurden geprüft.", variation=var_label)
+            elif lvl is not None:
+                lvl_label = self.combo_overhaul_level.currentText()
+                msg = tr_ui(
+                    "creator.overhaul_dlg_level_checked",
+                    "Glückwunsch! Alle Stellungen im aktuellen Filter ({level}) wurden geprüft. Deine Kontroll-Session wird nun beendet.",
+                    level=lvl_label,
+                )
             else:
                 msg = tr_ui("creator.overhaul_dlg_all_checked", "Glückwunsch! Alle Stellungen wurden in der aktuellen Session geprüft.")
             

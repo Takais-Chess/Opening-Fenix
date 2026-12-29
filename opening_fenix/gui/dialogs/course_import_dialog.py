@@ -1044,7 +1044,8 @@ class CourseImportDialog(QDialog):
 
         # 3. Overview Badges
         self.cards_frame = QFrame()
-        self.cards_frame.setStyleSheet("background: transparent; border: none;")
+        self.cards_frame.setObjectName("CourseImportCardsFrame")
+        self.cards_frame.setStyleSheet("#CourseImportCardsFrame { background: transparent; border: none; }")
         cards_layout = QHBoxLayout(self.cards_frame)
         cards_layout.setContentsMargins(0, scale(2), 0, scale(2))
         cards_layout.setSpacing(scale(8))

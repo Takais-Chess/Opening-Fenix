@@ -540,6 +540,7 @@ def merge_repertoire_dbs(
                 "popularity_elo" if "popularity_elo" in cols else "NULL",
                 "engine_eval" if "engine_eval" in cols else "NULL",
                 "is_hole_exempt" if "is_hole_exempt" in cols else "0",
+                "hole_exempt_modes" if "hole_exempt_modes" in cols else "''",
                 "is_explanatory_comment" if "is_explanatory_comment" in cols else "0",
             ]
             for row in b_cur.execute(f"SELECT {', '.join(sel)} FROM positions"):
@@ -560,7 +561,8 @@ def merge_repertoire_dbs(
                         "popularity_elo": row[9],
                         "engine_eval": row[10],
                         "is_hole_exempt": bool(row[11]),
-                        "is_explanatory_comment": bool(row[12]),
+                        "hole_exempt_modes": row[12] or "",
+                        "is_explanatory_comment": bool(row[13]),
                     }
                 )
 
@@ -654,6 +656,7 @@ def merge_repertoire_dbs(
                     popularity_elo=bp["popularity_elo"],
                     engine_eval=bp["engine_eval"],
                     is_hole_exempt=bp["is_hole_exempt"],
+                    hole_exempt_modes=bp.get("hole_exempt_modes", ""),
                     is_explanatory_comment=bp["is_explanatory_comment"],
                 )
                 session.add(new_p)

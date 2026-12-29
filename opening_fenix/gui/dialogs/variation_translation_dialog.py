@@ -206,13 +206,14 @@ class VariationTranslationDialog(QDialog):
         controls.addWidget(self.combo_src)
 
         self.btn_swap = QPushButton("⇄")
-        self.btn_swap.setFixedSize(scale(32), scale(30))
+        self.btn_swap.setObjectName("VarSwapBtn")
+        self.btn_swap.setFixedSize(scale(48), scale(32))
         self.btn_swap.setToolTip(tr_ui("var_translate.tooltip_swap", "Quell- und Zielsprache tauschen"))
         self.btn_swap.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_swap.setStyleSheet(
             f"""
-            QPushButton {{
-                padding: 0px;
+            QPushButton#VarSwapBtn {{
+                padding: 0px {scale(8)}px;
                 min-width: 0px;
                 min-height: 0px;
                 font-size: {scale(15)}px;
@@ -222,7 +223,7 @@ class VariationTranslationDialog(QDialog):
                 background-color: {'#252b36' if self._dark else '#ffffff'};
                 color: {'#e2e8f0' if self._dark else '#1e293b'};
             }}
-            QPushButton:hover {{
+            QPushButton#VarSwapBtn:hover {{
                 border-color: #d35400;
                 background-color: {'#313949' if self._dark else '#fff5eb'};
             }}

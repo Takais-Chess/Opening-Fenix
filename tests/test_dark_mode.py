@@ -454,3 +454,38 @@ def test_custom_painted_widgets_render_in_light_and_dark_mode(qapp):
         assert not pm_h.isNull()
         handle.deleteLater()
         splitter.deleteLater()
+
+
+def test_dark_mode_contrast_fixes_keep_light_mode_unchanged(qapp):
+    from opening_fenix.gui.styles import (
+        get_bw_glass_style,
+        get_indicator_style,
+        get_scrollbar_style,
+        transform_qss_for_dark_mode,
+    )
+
+    # Green semantic banner colors remap in Dark Mode
+    dark_banner = transform_qss_for_dark_mode("QLabel { color: #2f5b29; } QLabel#est { color: #2e7d32; }")
+    assert "#86efac" in dark_banner
+    assert "#2f5b29" not in dark_banner
+    assert "#2e7d32" not in dark_banner
+
+    # Light Mode output stays unchanged
+    set_dark_mode(False)
+    light_sb = get_scrollbar_style()
+    light_ind = get_indicator_style()
+    light_glass = get_bw_glass_style()
+    assert "rgba(15, 23, 42, 0.28)" in light_sb
+    assert "QRadioButton::indicator" not in light_ind
+    assert "background: #cc6f33;" not in light_glass
+
+    # Dark Mode provides readable scrollbar, radio indicator, and slider styles
+    set_dark_mode(True)
+    dark_sb = get_scrollbar_style()
+    dark_ind = get_indicator_style()
+    dark_glass = get_bw_glass_style()
+    assert "rgba(226, 232, 240, 0.30)" in dark_sb
+    assert "QRadioButton::indicator" in dark_ind
+    assert "QRadioButton::indicator:checked" in dark_ind
+    assert "background: #cc6f33;" in dark_glass
+    assert "background: #f1f5f9;" in dark_glass

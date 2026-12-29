@@ -774,3 +774,52 @@ def clear_online_game_history(session: Optional[Session]) -> None:
     session.query(ImportedGame).delete()
     session.query(GameSyncCursor).delete()
     commit_with_retry(session)
+
+
+def prune_online_game_cache_before_since_dates(
+    session: Optional[Session],
+    visible_repos: List[str],
+    settings: dict,
+) -> Dict[str, int]:
+    """Deletes cached ImportedGame and UserDeviationItem rows older than each repertoire's effective start date."""
+    if session is None:
+        return {"games_deleted": 0, "deviations_deleted": 0}
+    repo_since_dates, earliest_date = resolve_effective_since_dates(visible_repos, settings or {})
+    games_deleted = 0
+    deviations_deleted = 0
+
+    for repo_name, since_date in repo_since_dates.items():
+        cutoff_dt = datetime.datetime.combine(since_date, datetime.time.min)
+        deviations_deleted += int(
+            session.query(UserDeviationItem)
+            .filter(
+                UserDeviationItem.repertoire_name == repo_name,
+                UserDeviationItem.last_seen_at < cutoff_dt,
+            )
+            .delete(synchronize_session=False)
+            or 0
+        )
+        games_deleted += int(
+            session.query(ImportedGame)
+            .filter(
+                ImportedGame.matched_repertoire == repo_name,
+                ImportedGame.played_at < cutoff_dt,
+            )
+            .delete(synchronize_session=False)
+            or 0
+        )
+
+    earliest_cutoff_dt = datetime.datetime.combine(earliest_date, datetime.time.min)
+    games_deleted += int(
+        session.query(ImportedGame)
+        .filter(
+            ImportedGame.matched_repertoire.is_(None),
+            ImportedGame.played_at < earliest_cutoff_dt,
+        )
+        .delete(synchronize_session=False)
+        or 0
+    )
+
+    if games_deleted > 0 or deviations_deleted > 0:
+        commit_with_retry(session)
+    return {"games_deleted": games_deleted, "deviations_deleted": deviations_deleted}

@@ -95,6 +95,34 @@ def test_creator_horizontal_navigation(qapp, monkeypatch):
     window.close()
 
 
+def test_toggle_engine_click_toggles_enabled_switch_only(qapp):
+    """Shortcut helper toggles btn_engine_toggle when enabled and is a no-op when disabled."""
+    from PyQt6.QtWidgets import QPushButton
+    from opening_fenix.creator.tabs.editor_panel import EditorPanelMixin
+
+    class _DummyPanel(EditorPanelMixin):
+        pass
+
+    panel = _DummyPanel()
+    panel.btn_engine_toggle = QPushButton()
+    panel.btn_engine_toggle.setCheckable(True)
+    events = []
+    panel.btn_engine_toggle.toggled.connect(events.append)
+
+    panel.toggle_engine_click()
+    assert panel.btn_engine_toggle.isChecked() is True
+    assert events == [True]
+
+    panel.toggle_engine_click()
+    assert panel.btn_engine_toggle.isChecked() is False
+    assert events == [True, False]
+
+    panel.btn_engine_toggle.setEnabled(False)
+    panel.toggle_engine_click()
+    assert panel.btn_engine_toggle.isChecked() is False
+    assert events == [True, False]
+
+
 def test_is_editable_text_widget(qapp):
     """Only non-read-only text editors should count as editable text widgets."""
     from PyQt6.QtWidgets import (

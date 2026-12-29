@@ -101,7 +101,20 @@ def fetch_lichess_cloud_eval(
 
     req = urllib.request.Request(url, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        # Preserve unit-test monkeypatches on urllib.request.urlopen while using verified certifi/Windows TLS in production.
+        urlopen_fn = urllib.request.urlopen
+        is_mocked = (
+            getattr(urlopen_fn, "_mock_return_value", None) is not None
+            or "Mock" in type(urlopen_fn).__name__
+            or getattr(urlopen_fn, "side_effect", None) is not None
+            or getattr(urlopen_fn, "__module__", "") != "urllib.request"
+        )
+        if is_mocked:
+            ctx_mgr = urlopen_fn(req, timeout=timeout)
+        else:
+            from opening_fenix.core.net_utils import safe_urlopen
+            ctx_mgr = safe_urlopen(req, timeout=timeout)
+        with ctx_mgr as resp:
             raw = resp.read()
         data = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as err:

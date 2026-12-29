@@ -106,7 +106,8 @@ class HoleFinderTabMixin:
 
         # Two-page Stack: Page 0 (Hub) <-> Page 1 (Results Workspace)
         self.hole_stack = QStackedWidget()
-        self.hole_stack.setStyleSheet("background: transparent; border: none;")
+        self.hole_stack.setObjectName("HoleFinderStack")
+        self.hole_stack.setStyleSheet("#HoleFinderStack { background: transparent; border: none; }")
         self._build_hole_hub_page()
         self._build_hole_results_page()
         self._build_hole_settings_popover()
@@ -137,7 +138,7 @@ class HoleFinderTabMixin:
         self.hole_hub_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
 
         self.hole_hub_page = QWidget()
-        self.hole_hub_page.setStyleSheet("background: transparent;")
+        self.hole_hub_page.setAutoFillBackground(False)
         hub_layout = QVBoxLayout(self.hole_hub_page)
         hub_layout.setContentsMargins(scale(2), scale(2), scale(2), scale(2))
         hub_layout.setSpacing(scale(12))
@@ -438,7 +439,7 @@ class HoleFinderTabMixin:
 
     def _build_hole_results_page(self):
         self.hole_results_page = QWidget()
-        self.hole_results_page.setStyleSheet("background: transparent;")
+        self.hole_results_page.setAutoFillBackground(False)
         res_layout = QVBoxLayout(self.hole_results_page)
         res_layout.setContentsMargins(0, 0, 0, 0)
         res_layout.setSpacing(scale(8))
@@ -529,7 +530,7 @@ class HoleFinderTabMixin:
 
         # Sub-row A: Mode-specific parameters (Level + Min./Max. Pop)
         self.hole_filter_row_params = QWidget()
-        self.hole_filter_row_params.setStyleSheet("background: transparent;")
+        self.hole_filter_row_params.setAutoFillBackground(False)
         fp_l = QHBoxLayout(self.hole_filter_row_params)
         fp_l.setContentsMargins(0, 0, 0, 0)
         fp_l.setSpacing(scale(8))
@@ -596,7 +597,7 @@ class HoleFinderTabMixin:
 
         # Sub-row B: Scope filters (Variation + Max-Ply)
         self.hole_filter_row_scope = QWidget()
-        self.hole_filter_row_scope.setStyleSheet("background: transparent;")
+        self.hole_filter_row_scope.setAutoFillBackground(False)
         fs_l = QHBoxLayout(self.hole_filter_row_scope)
         fs_l.setContentsMargins(0, 0, 0, 0)
         fs_l.setSpacing(scale(8))
@@ -663,7 +664,8 @@ class HoleFinderTabMixin:
         rc_layout.setSpacing(0)
 
         self.hole_table_stack = QStackedWidget()
-        self.hole_table_stack.setStyleSheet("background: transparent; border: none;")
+        self.hole_table_stack.setObjectName("HoleFinderTableStack")
+        self.hole_table_stack.setStyleSheet("#HoleFinderTableStack { background: transparent; border: none; }")
 
         # Index 0: Results Table
         self.table_holes = QTableWidget(0, 4)
@@ -715,7 +717,7 @@ class HoleFinderTabMixin:
 
         # Index 1: Centered Empty / Scanning / Clean State
         self.hole_empty_state = QWidget()
-        self.hole_empty_state.setStyleSheet("background: transparent;")
+        self.hole_empty_state.setAutoFillBackground(False)
         es_layout = QVBoxLayout(self.hole_empty_state)
         es_layout.setContentsMargins(scale(20), scale(24), scale(20), scale(24))
         es_layout.setSpacing(scale(8))
@@ -817,7 +819,8 @@ class HoleFinderTabMixin:
             Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint | Qt.WindowType.NoDropShadowWindowHint,
         )
         self.hole_settings_popover.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.hole_settings_popover.setStyleSheet(f"background: transparent; border: none; {get_tooltip_style()}")
+        self.hole_settings_popover.setObjectName("HoleSettingsPopover")
+        self.hole_settings_popover.setStyleSheet(f"#HoleSettingsPopover {{ background: transparent; border: none; }} {get_tooltip_style()}")
         outer = QVBoxLayout(self.hole_settings_popover)
         outer.setContentsMargins(scale(8), scale(6), scale(8), scale(10))
 
@@ -1022,7 +1025,12 @@ class HoleFinderTabMixin:
             lbl.setVisible(True)
 
     def _refresh_hole_exemption_ui(self):
-        count = self.backend.get_hole_exemption_count() if (self.backend and hasattr(self.backend, "get_hole_exemption_count")) else 0
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        count = (
+            self.backend.get_hole_exemption_count(mode=mode)
+            if (self.backend and hasattr(self.backend, "get_hole_exemption_count"))
+            else 0
+        )
         if hasattr(self, "lbl_popover_exempt") and self.lbl_popover_exempt:
             if count == 1:
                 self.lbl_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_one", "1 Stellung ignoriert"))
@@ -1030,9 +1038,8 @@ class HoleFinderTabMixin:
                 self.lbl_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_count", "{count} Stellungen ignoriert", count=count))
         if hasattr(self, "btn_popover_clear_exempt") and self.btn_popover_clear_exempt:
             self.btn_popover_clear_exempt.setEnabled(count > 0)
-        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
         if hasattr(self, "btn_hole_clear_exempt") and self.btn_hole_clear_exempt:
-            can_exempt = mode in ("holes", "unanswered", "transpositions")
+            can_exempt = mode in ("holes", "unanswered", "level_check", "priority", "level_down", "transpositions")
             self.btn_hole_clear_exempt.setVisible(can_exempt and count > 0)
             if count > 0:
                 self.btn_hole_clear_exempt.setText(tr_ui("creator.hole_footer_ignored_reset", "{count} ignoriert · Zurücksetzen", count=count))
@@ -1779,7 +1786,17 @@ class HoleFinderTabMixin:
 
         layout.addWidget(btn)
         layout.addWidget(lbl_info)
-        layout.addStretch()
+        layout.addStretch(1)
+
+        btn_ignore = QPushButton()
+        btn_ignore.setIcon(get_audit_icon("close", 12))
+        btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+        btn_ignore.setFixedSize(scale(22), scale(22))
+        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+        btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+        btn_ignore.clicked.connect(lambda checked=False, d=data: self.exempt_hole_row(d))
+        layout.addWidget(btn_ignore)
 
         return container
 
@@ -1844,7 +1861,7 @@ class HoleFinderTabMixin:
     def _create_level_health_action_cell(self, data: dict) -> QWidget:
         """Creates compact 1-click fix buttons for a Level-Gesundheit row."""
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
+        container.setAutoFillBackground(False)
         layout = QHBoxLayout(container)
         layout.setContentsMargins(scale(4), scale(2), scale(4), scale(2))
         layout.setSpacing(scale(6))
@@ -1954,7 +1971,18 @@ class HoleFinderTabMixin:
             layout.addWidget(btn_primary)
             layout.addWidget(btn_secondary)
 
-        layout.addStretch()
+        layout.addStretch(1)
+
+        btn_ignore = QPushButton()
+        btn_ignore.setIcon(get_audit_icon("close", 12))
+        btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+        btn_ignore.setFixedSize(scale(22), scale(22))
+        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+        btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+        btn_ignore.clicked.connect(lambda checked=False, d=data: self.exempt_hole_row(d))
+        layout.addWidget(btn_ignore)
+
         return container
 
     def _on_level_health_group_toggled(self, checked: bool):
@@ -2366,7 +2394,7 @@ class HoleFinderTabMixin:
             btn_ignore.clicked.connect(lambda checked, d=h: self.exempt_hole_row(d))
 
             container = QWidget()
-            container.setStyleSheet("background: transparent;")
+            container.setAutoFillBackground(False)
             c_layout = QHBoxLayout(container)
             c_layout.setContentsMargins(scale(6), scale(2), scale(6), scale(2))
             c_layout.setSpacing(scale(6))
@@ -3124,13 +3152,24 @@ class HoleFinderTabMixin:
         data = info.get("data")
         orig_mode = info.get("mode")
         if fen:
-            self.backend.set_position_hole_exempt(fen, False)
+            self.backend.set_position_hole_exempt(fen, False, mode=orig_mode)
         if hasattr(self, "_hole_undo_timer") and self._hole_undo_timer.isActive():
             self._hole_undo_timer.stop()
         self._hide_hole_undo_bar()
 
         curr_mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
-        if data and orig_mode == curr_mode and hasattr(self, "table_holes") and self.table_holes:
+        if orig_mode == "level_check" and data:
+            lh = list(getattr(self, "_last_level_health_results", []) or [])
+            if data not in lh:
+                lh.append(data)
+            self._last_level_health_results = lh
+            if curr_mode == "level_check":
+                self._render_level_health_table()
+                count = len(lh)
+                if hasattr(self, "_hole_session_counts"):
+                    self._hole_session_counts[orig_mode] = count
+                    self._refresh_hole_hub_badges()
+        elif data and orig_mode == curr_mode and hasattr(self, "table_holes") and self.table_holes:
             self._add_hole_row(data, orig_mode)
             count = self.table_holes.rowCount()
             if hasattr(self, "_hole_session_counts"):
@@ -3146,9 +3185,15 @@ class HoleFinderTabMixin:
         fen = data.get("fen")
         if not fen:
             return
-        self.backend.set_position_hole_exempt(fen, True)
-
         mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        self.backend.set_position_hole_exempt(fen, True, mode=mode)
+
+        if mode == "level_check" and hasattr(self, "_last_level_health_results"):
+            self._last_level_health_results = [
+                it for it in (self._last_level_health_results or [])
+                if not (it is data or (it.get("fen") == fen and it.get("move_san") == data.get("move_san")))
+            ]
+
         removed_row = -1
         if hasattr(self, "table_holes") and self.table_holes:
             for r in range(self.table_holes.rowCount()):
@@ -3194,11 +3239,13 @@ class HoleFinderTabMixin:
             return
         fen = it0.data(Qt.ItemDataRole.UserRole)
         if fen:
-            self.backend.set_position_hole_exempt(fen, True)
+            mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+            self.backend.set_position_hole_exempt(fen, True, mode=mode)
             self.table_holes.removeRow(row)
             self._refresh_hole_exemption_ui()
 
     def clear_all_hole_exemptions(self):
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
         reply = QMessageBox.question(
             self,
             tr_ui("creator.dlg_reset_ignored_title", "Ignorierte Stellungen zurücksetzen"),
@@ -3209,7 +3256,7 @@ class HoleFinderTabMixin:
         if reply != QMessageBox.StandardButton.Yes:
             return
 
-        count = self.backend.reset_hole_exemptions()
+        count = self.backend.reset_hole_exemptions(mode=mode)
         if hasattr(self, "_hide_hole_undo_bar"):
             self._hide_hole_undo_bar()
         if hasattr(self, "_refresh_hole_exemption_ui"):

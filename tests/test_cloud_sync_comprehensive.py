@@ -791,3 +791,46 @@ def test_scoped_background_push_only_syncs_requested_scope(temp_dir, monkeypatch
     res_repo = CloudSyncService.sync_now(direction="push", scopes={"repertoires"})
     assert "Italian" in res_repo["pushed_repertoires"]
     assert res_repo["pushed_profiles"] == []
+
+
+def test_portable_settings_sync_includes_lichess_todo_and_excludes_secrets(temp_dir, monkeypatch):
+    cloud_dir = os.path.join(temp_dir, "CloudTodo")
+    pc_default = os.path.join(temp_dir, "PC_Todo")
+    lap_default = os.path.join(temp_dir, "Lap_Todo")
+
+    _switch_device(monkeypatch, pc_default, "PC_TODO")
+    set_custom_data_dir(cloud_dir)
+    CloudSyncService.set_sync_options(sync_portable_settings=True)
+
+    pc_ws = get_user_dir()
+    todo_payload = [{"id": "t1", "repo_name": "CaroKann", "elos": "high", "depth": 18}]
+    with open(os.path.join(pc_ws, "config.json"), "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "ui_language": "en",
+                "lichess_import_todo": todo_payload,
+                "lichess_todo_autostart": False,
+                "lichess_token": "lip_pc_secret",
+                "engine_path": "C:/PC/stockfish.exe",
+            },
+            f,
+        )
+
+    CloudSyncService.sync_now(direction="push")
+
+    _switch_device(monkeypatch, lap_default, "LAP_TODO")
+    set_custom_data_dir(cloud_dir)
+    CloudSyncService.set_sync_options(sync_portable_settings=True)
+    lap_ws = get_user_dir()
+    with open(os.path.join(lap_ws, "config.json"), "w", encoding="utf-8") as f:
+        json.dump({"lichess_token": "lip_lap_secret", "engine_path": "D:/Lap/stockfish.exe"}, f)
+
+    CloudSyncService.sync_now(direction="both")
+
+    with open(os.path.join(lap_ws, "config.json"), "r", encoding="utf-8") as f:
+        lap_cfg = json.load(f)
+    assert lap_cfg["lichess_import_todo"] == todo_payload
+    assert lap_cfg["lichess_todo_autostart"] is False
+    assert lap_cfg["ui_language"] == "en"
+    assert lap_cfg["lichess_token"] == "lip_lap_secret"
+    assert lap_cfg["engine_path"] == "D:/Lap/stockfish.exe"

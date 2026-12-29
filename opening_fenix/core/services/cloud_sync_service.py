@@ -661,8 +661,149 @@ def _merge_profile_dbs(
                     pass
 
 
+_ENGINE_EVALS_COLUMNS: Tuple[str, ...] = (
+    "fen",
+    "depth",
+    "best_uci",
+    "eval_json",
+    "alternate_moves_json",
+    "alternates_depth",
+    "alternates_exhaustive",
+    "multipv_lines_json",
+    "multipv_depth",
+    "multipv_count",
+    "multipv_source",
+    "multipv_knodes",
+    "updated_at",
+)
+
+_ENGINE_EVALS_MIGRATION_COLS: Tuple[Tuple[str, str], ...] = (
+    ("best_uci", "TEXT DEFAULT ''"),
+    ("eval_json", "TEXT"),
+    ("alternate_moves_json", "TEXT"),
+    ("alternates_depth", "INTEGER"),
+    ("alternates_exhaustive", "INTEGER DEFAULT 0"),
+    ("multipv_lines_json", "TEXT"),
+    ("multipv_depth", "INTEGER"),
+    ("multipv_count", "INTEGER"),
+    ("multipv_source", "TEXT"),
+    ("multipv_knodes", "INTEGER"),
+    ("updated_at", "TIMESTAMP"),
+)
+
+
+def _ensure_engine_evals_schema(conn: sqlite3.Connection) -> None:
+    """Ensures engine_evals exists with the full 13-column MultiPV schema."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS engine_evals (
+            fen TEXT PRIMARY KEY,
+            depth INTEGER NOT NULL,
+            best_uci TEXT NOT NULL,
+            eval_json TEXT,
+            alternate_moves_json TEXT,
+            alternates_depth INTEGER,
+            alternates_exhaustive INTEGER DEFAULT 0,
+            multipv_lines_json TEXT,
+            multipv_depth INTEGER,
+            multipv_count INTEGER,
+            multipv_source TEXT,
+            multipv_knodes INTEGER,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    existing_cols = {r[1] for r in conn.execute("PRAGMA table_info(engine_evals)").fetchall()}
+    for col_name, col_type in _ENGINE_EVALS_MIGRATION_COLS:
+        if col_name not in existing_cols:
+            conn.execute(f"ALTER TABLE engine_evals ADD COLUMN {col_name} {col_type};")
+
+
+def _merge_engine_eval_record(
+    existing: Optional[Dict[str, Any]],
+    incoming: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    Merges single-PV, alternates, and MultiPV fields independently so a deeper
+    single-PV row never wipes locally cached MultiPV/Cloud lines.
+    Returns the merged 13-column record if changed, or None if unchanged.
+    """
+    if existing is None:
+        return {
+            "fen": incoming.get("fen"),
+            "depth": int(incoming.get("depth") or 0),
+            "best_uci": incoming.get("best_uci") or "",
+            "eval_json": incoming.get("eval_json"),
+            "alternate_moves_json": incoming.get("alternate_moves_json"),
+            "alternates_depth": incoming.get("alternates_depth"),
+            "alternates_exhaustive": int(incoming.get("alternates_exhaustive") or 0),
+            "multipv_lines_json": incoming.get("multipv_lines_json"),
+            "multipv_depth": incoming.get("multipv_depth"),
+            "multipv_count": incoming.get("multipv_count"),
+            "multipv_source": incoming.get("multipv_source"),
+            "multipv_knodes": incoming.get("multipv_knodes"),
+            "updated_at": incoming.get("updated_at"),
+        }
+
+    merged = dict(existing)
+    changed = False
+
+    # Single-PV fields
+    in_depth = int(incoming.get("depth") or 0)
+    ex_depth = int(existing.get("depth") or 0)
+    if in_depth > ex_depth or (
+        in_depth == ex_depth and not existing.get("eval_json") and incoming.get("eval_json")
+    ):
+        merged["depth"] = in_depth
+        merged["best_uci"] = incoming.get("best_uci") or existing.get("best_uci") or ""
+        merged["eval_json"] = incoming.get("eval_json")
+        changed = True
+
+    # Alternates fields
+    if incoming.get("alternate_moves_json"):
+        in_alt_d = int(incoming.get("alternates_depth") or 0)
+        ex_alt_d = int(existing.get("alternates_depth") or 0)
+        in_alt_ex = int(incoming.get("alternates_exhaustive") or 0)
+        ex_alt_ex = int(existing.get("alternates_exhaustive") or 0)
+        if (
+            not existing.get("alternate_moves_json")
+            or in_alt_d > ex_alt_d
+            or (in_alt_d == ex_alt_d and in_alt_ex > ex_alt_ex)
+        ):
+            merged["alternate_moves_json"] = incoming.get("alternate_moves_json")
+            merged["alternates_depth"] = incoming.get("alternates_depth")
+            merged["alternates_exhaustive"] = in_alt_ex
+            changed = True
+
+    # MultiPV fields
+    if incoming.get("multipv_lines_json"):
+        in_mpv_d = int(incoming.get("multipv_depth") or 0)
+        ex_mpv_d = int(existing.get("multipv_depth") or 0)
+        in_mpv_c = int(incoming.get("multipv_count") or 0)
+        ex_mpv_c = int(existing.get("multipv_count") or 0)
+        if (
+            not existing.get("multipv_lines_json")
+            or in_mpv_d > ex_mpv_d
+            or (in_mpv_d == ex_mpv_d and in_mpv_c > ex_mpv_c)
+        ):
+            merged["multipv_lines_json"] = incoming.get("multipv_lines_json")
+            merged["multipv_depth"] = incoming.get("multipv_depth")
+            merged["multipv_count"] = incoming.get("multipv_count")
+            merged["multipv_source"] = incoming.get("multipv_source")
+            merged["multipv_knodes"] = incoming.get("multipv_knodes")
+            changed = True
+
+    if not changed:
+        return None
+
+    ts_candidates = [str(v) for v in (existing.get("updated_at"), incoming.get("updated_at")) if v]
+    if ts_candidates:
+        merged["updated_at"] = max(ts_candidates)
+    return merged
+
+
 def _merge_engine_cache_dbs(local_db_path: str, cloud_db_path: str, merged_db_path: str) -> bool:
-    """Merges two engine_eval_cache.db files, keeping the higher depth entry per FEN."""
+    """Merges two engine_eval_cache.db files, merging single-PV, alternates, and MultiPV independently."""
     if not verify_sqlite_db(cloud_db_path) or not verify_sqlite_db(local_db_path):
         return False
     if not create_verified_db_snapshot(cloud_db_path, merged_db_path):
@@ -673,27 +814,34 @@ def _merge_engine_cache_dbs(local_db_path: str, cloud_db_path: str, merged_db_pa
         local_conn = sqlite3.connect(f"file:{os.path.abspath(local_db_path)}?mode=ro", uri=True, timeout=15.0)
         merged_conn = sqlite3.connect(merged_db_path, timeout=15.0)
         l_tables = {r[0] for r in local_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        m_tables = {r[0] for r in merged_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-        if "engine_evals" in l_tables and "engine_evals" in m_tables:
-            m_cols = [r[1] for r in merged_conn.execute("PRAGMA table_info(engine_evals)").fetchall()]
+        if "engine_evals" in l_tables:
+            _ensure_engine_evals_schema(merged_conn)
             l_cols = [r[1] for r in local_conn.execute("PRAGMA table_info(engine_evals)").fetchall()]
-            common_cols = [c for c in m_cols if c in l_cols]
-            if "fen" in common_cols and "depth" in common_cols:
-                cols_sql = ", ".join(f'"{c}"' for c in common_cols)
-                fen_idx = common_cols.index("fen")
-                depth_idx = common_cols.index("depth")
-                existing_depths = dict(merged_conn.execute("SELECT fen, depth FROM engine_evals").fetchall())
-                to_upsert = []
-                for row in local_conn.execute(f"SELECT {cols_sql} FROM engine_evals"):
-                    fen = row[fen_idx]
-                    depth = row[depth_idx] or 0
-                    if fen not in existing_depths or depth > (existing_depths[fen] or 0):
-                        to_upsert.append(row)
+            if "fen" in l_cols and "depth" in l_cols:
+                full_cols_sql = ", ".join(f'"{c}"' for c in _ENGINE_EVALS_COLUMNS)
+                existing_by_fen: Dict[str, Dict[str, Any]] = {}
+                for row in merged_conn.execute(f"SELECT {full_cols_sql} FROM engine_evals"):
+                    rec = dict(zip(_ENGINE_EVALS_COLUMNS, row))
+                    if rec["fen"]:
+                        existing_by_fen[rec["fen"]] = rec
+
+                l_cols_sql = ", ".join(f'"{c}"' for c in l_cols)
+                to_upsert: Dict[str, Tuple[Any, ...]] = {}
+                for row in local_conn.execute(f"SELECT {l_cols_sql} FROM engine_evals"):
+                    incoming = dict(zip(l_cols, row))
+                    fen = incoming.get("fen")
+                    if not fen:
+                        continue
+                    merged_rec = _merge_engine_eval_record(existing_by_fen.get(fen), incoming)
+                    if merged_rec is not None:
+                        existing_by_fen[fen] = merged_rec
+                        to_upsert[fen] = tuple(merged_rec[c] for c in _ENGINE_EVALS_COLUMNS)
+
                 if to_upsert:
-                    placeholders = ", ".join(["?"] * len(common_cols))
+                    placeholders = ", ".join(["?"] * len(_ENGINE_EVALS_COLUMNS))
                     merged_conn.executemany(
-                        f"INSERT OR REPLACE INTO engine_evals ({cols_sql}) VALUES ({placeholders})",
-                        to_upsert,
+                        f"INSERT OR REPLACE INTO engine_evals ({full_cols_sql}) VALUES ({placeholders})",
+                        list(to_upsert.values()),
                     )
         merged_conn.commit()
         merged_conn.execute("PRAGMA journal_mode=DELETE;")
@@ -1938,74 +2086,46 @@ class CloudSyncService:
 
     @staticmethod
     def _merge_engine_cache_delta_rows(local_cache_db: str, cols: List[str], rows: List[list]) -> int:
-        """Merges incremental engine_evals delta rows into local_cache_db keeping max depth per FEN."""
+        """Merges incremental engine_evals delta rows into local_cache_db without wiping MultiPV lines."""
         if not cols or not rows or "fen" not in cols or "depth" not in cols:
             return 0
         os.makedirs(os.path.dirname(os.path.abspath(local_cache_db)), exist_ok=True)
         conn = None
         try:
             conn = sqlite3.connect(local_cache_db, timeout=20.0)
-            # Ensure table exists if bootstrapping onto a fresh machine
-            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            if "engine_evals" not in tables:
-                conn.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS engine_evals (
-                        fen TEXT PRIMARY KEY,
-                        depth INTEGER NOT NULL,
-                        best_uci TEXT NOT NULL,
-                        eval_json TEXT,
-                        alternate_moves_json TEXT,
-                        alternates_depth INTEGER,
-                        alternates_exhaustive INTEGER DEFAULT 0,
-                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                    )
-                    """
-                )
-            local_cols = [r[1] for r in conn.execute("PRAGMA table_info(engine_evals)").fetchall()]
-            common_cols = [c for c in local_cols if c in cols]
-            if "fen" not in common_cols or "depth" not in common_cols:
-                return 0
-            src_idx = [cols.index(c) for c in common_cols]
-            fen_i = common_cols.index("fen")
-            depth_i = common_cols.index("depth")
-            alt_depth_i = common_cols.index("alternates_depth") if "alternates_depth" in common_cols else None
+            _ensure_engine_evals_schema(conn)
 
-            # Fetch existing depths only for incoming FENs (chunked for large deltas)
-            incoming_fens = [r[cols.index("fen")] for r in rows if r[cols.index("fen")]]
-            existing_map: Dict[str, Tuple[int, int]] = {}
-            has_alt_col = "alternates_depth" in local_cols
+            full_cols_sql = ", ".join(f'"{c}"' for c in _ENGINE_EVALS_COLUMNS)
+            fen_src_idx = cols.index("fen")
+            # Fetch existing full rows only for incoming FENs (chunked for large deltas)
+            incoming_fens = list({r[fen_src_idx] for r in rows if r[fen_src_idx]})
+            existing_map: Dict[str, Dict[str, Any]] = {}
             for i in range(0, len(incoming_fens), 500):
                 chunk = incoming_fens[i : i + 500]
                 ph = ",".join("?" for _ in chunk)
-                q = (
-                    f"SELECT fen, depth, COALESCE(alternates_depth, 0) FROM engine_evals WHERE fen IN ({ph})"
-                    if has_alt_col
-                    else f"SELECT fen, depth, 0 FROM engine_evals WHERE fen IN ({ph})"
-                )
-                for r_fen, r_d, r_ad in conn.execute(q, chunk).fetchall():
-                    existing_map[r_fen] = (r_d or 0, r_ad or 0)
+                q = f"SELECT {full_cols_sql} FROM engine_evals WHERE fen IN ({ph})"
+                for db_row in conn.execute(q, chunk).fetchall():
+                    rec = dict(zip(_ENGINE_EVALS_COLUMNS, db_row))
+                    if rec["fen"]:
+                        existing_map[rec["fen"]] = rec
 
-            to_upsert = []
+            to_upsert: Dict[str, Tuple[Any, ...]] = {}
             for r in rows:
-                projected = tuple(r[i] for i in src_idx)
-                fen = projected[fen_i]
+                incoming = dict(zip(cols, r))
+                fen = incoming.get("fen")
                 if not fen:
                     continue
-                d = projected[depth_i] or 0
-                ad = (projected[alt_depth_i] or 0) if alt_depth_i is not None else 0
-                prev = existing_map.get(fen)
-                if prev is None or d > prev[0] or (d >= prev[0] and ad > prev[1]):
-                    to_upsert.append(projected)
-                    existing_map[fen] = (max(d, prev[0] if prev else 0), max(ad, prev[1] if prev else 0))
+                merged_rec = _merge_engine_eval_record(existing_map.get(fen), incoming)
+                if merged_rec is not None:
+                    existing_map[fen] = merged_rec
+                    to_upsert[fen] = tuple(merged_rec[c] for c in _ENGINE_EVALS_COLUMNS)
 
             if to_upsert:
-                cols_sql = ", ".join(common_cols)
-                ph = ", ".join(["?"] * len(common_cols))
+                ph = ", ".join(["?"] * len(_ENGINE_EVALS_COLUMNS))
                 with conn:
                     conn.executemany(
-                        f"INSERT OR REPLACE INTO engine_evals ({cols_sql}) VALUES ({ph})",
-                        to_upsert,
+                        f"INSERT OR REPLACE INTO engine_evals ({full_cols_sql}) VALUES ({ph})",
+                        list(to_upsert.values()),
                     )
             return len(to_upsert)
         except Exception as e:

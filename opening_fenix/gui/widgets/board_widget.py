@@ -22,6 +22,7 @@ from PyQt6.QtGui import QPainter, QColor, QPen, QBrush, QPixmap, QFont, QPainter
 from PyQt6.QtCore import Qt, QEvent, QRect, QRectF, pyqtSignal, QPoint, QTimer, QPointF, QVariantAnimation, QEasingCurve
 from opening_fenix.core.logger import logger
 from opening_fenix.gui.scaling import scale
+from opening_fenix.gui.styles import is_dark_mode
 from opening_fenix.gui.piece_set_manager import (
     DEFAULT_PIECE_SET,
     load_piece_set_assets,
@@ -926,7 +927,7 @@ class ChessBoardWidget(QWidget):
         self._drag_repaint_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._drag_repaint_timer.timeout.connect(self._flush_drag_update)
         self._snapshot_skip_sq = None
-        self._coord_color = QColor("#4b4b4b")
+        self._coord_color = QColor("#94a3b8") if is_dark_mode() else QColor("#4b4b4b")
         self._coord_font_cache = None
         self._board_snapshot = None
         self._snapshot_buffer = None
@@ -1998,6 +1999,7 @@ class ChessBoardWidget(QWidget):
 
     def _paint_coordinates(self, painter, square_size):
         """Draws coordinates (rank numbers and file letters) with native font antialiasing."""
+        self._coord_color = QColor("#94a3b8") if is_dark_mode() else QColor("#4b4b4b")
         painter.setPen(self._coord_color)
         pt_size = max(9, int(square_size / 6.0))
         cache_key = (pt_size, round(square_size, 2), self.flipped, self.padding)
@@ -2978,7 +2980,7 @@ class ChessBoardWidget(QWidget):
             self.animating_piece_data = None
             self._pending_prev_anim_dirty_rect = None
             self._anim_frame_pending = False
-            self._invalidate_snapshot()
+            self._invalidate_snapshot(preserve_buffer=True)
             if getattr(self, '_gc_disabled_for_anim', False):
                 gc.enable()
                 self._gc_disabled_for_anim = False

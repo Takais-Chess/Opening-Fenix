@@ -142,7 +142,7 @@ class TranspositionsTabMixin:
 
         # ── Stacked Content: Table (Page 0) | Actionable Empty State (Page 1) ──
         self.transpos_view_stack = QStackedWidget()
-        self.transpos_view_stack.setStyleSheet("background: transparent;")
+        self.transpos_view_stack.setAutoFillBackground(False)
 
         # ── Unified 5-Column Table ──────────────────────────────────────
         self.table_transpositions = QTableWidget(0, 5)
@@ -211,7 +211,7 @@ class TranspositionsTabMixin:
 
         # Page 1: Actionable Empty State with Two Explanatory Choice Cards
         self.transpos_empty_state = QWidget()
-        self.transpos_empty_state.setStyleSheet("background: transparent;")
+        self.transpos_empty_state.setAutoFillBackground(False)
         es_layout = QVBoxLayout(self.transpos_empty_state)
         es_layout.setContentsMargins(scale(16), scale(14), scale(16), scale(14))
         es_layout.setSpacing(scale(10))
@@ -236,7 +236,7 @@ class TranspositionsTabMixin:
         cards_wrap = QWidget()
         cards_wrap.setMaximumWidth(scale(620))
         cards_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        cards_wrap.setStyleSheet("background: transparent;")
+        cards_wrap.setAutoFillBackground(False)
         cards_row = QHBoxLayout(cards_wrap)
         cards_row.setContentsMargins(0, 0, 0, 0)
         cards_row.setSpacing(scale(10))
@@ -348,7 +348,7 @@ class TranspositionsTabMixin:
 
         # Contextual Footer Bar for Batch 1-Move Addition (calm neutral ghost pill)
         self.transpos_1move_footer = QWidget()
-        self.transpos_1move_footer.setStyleSheet("background: transparent;")
+        self.transpos_1move_footer.setAutoFillBackground(False)
         f_layout = QHBoxLayout(self.transpos_1move_footer)
         f_layout.setContentsMargins(scale(2), scale(2), scale(2), 0)
         f_layout.setSpacing(scale(8))
@@ -454,10 +454,137 @@ class TranspositionsTabMixin:
         lbl_hint.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
         pl.addWidget(lbl_hint)
 
+        sep_ex = QFrame()
+        sep_ex.setFrameShape(QFrame.Shape.HLine)
+        sep_ex.setStyleSheet("background-color: rgba(62, 39, 35, 0.12); border: none; max-height: 1px;")
+        pl.addWidget(sep_ex)
+
+        r_ex = QHBoxLayout()
+        r_ex.setSpacing(scale(8))
+        self.lbl_transpos_popover_exempt = QLabel(tr_ui("creator.hole_popover_ignored_count", "{count} Stellungen ignoriert", count=0))
+        self.lbl_transpos_popover_exempt.setStyleSheet(f"font-size: {scale(11)}px; color: {COLORS['light_text']}; background: transparent;")
+        r_ex.addWidget(self.lbl_transpos_popover_exempt)
+        r_ex.addStretch(1)
+        self.btn_transpos_clear_exempt = QPushButton(tr_ui("creator.hole_popover_btn_reset", "Zurücksetzen"))
+        self.btn_transpos_clear_exempt.setFixedHeight(scale(24))
+        self.btn_transpos_clear_exempt.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_transpos_clear_exempt.setStyleSheet(self._hole_ghost_btn_style(radius=8))
+        self.btn_transpos_clear_exempt.clicked.connect(self.clear_transposition_exemptions)
+        r_ex.addWidget(self.btn_transpos_clear_exempt)
+        pl.addLayout(r_ex)
+
         outer.addWidget(card)
-        self.transpos_settings_popover.setMinimumWidth(scale(245))
+        self.transpos_settings_popover.setMinimumWidth(scale(260))
+
+    def _refresh_transpos_exemption_ui(self):
+        count = (
+            self.backend.get_hole_exemption_count(mode="transpositions")
+            if (self.backend and hasattr(self.backend, "get_hole_exemption_count"))
+            else 0
+        )
+        if hasattr(self, "lbl_transpos_popover_exempt") and self.lbl_transpos_popover_exempt:
+            if count == 1:
+                self.lbl_transpos_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_one", "1 Stellung ignoriert"))
+            else:
+                self.lbl_transpos_popover_exempt.setText(tr_ui("creator.hole_popover_ignored_count", "{count} Stellungen ignoriert", count=count))
+        if hasattr(self, "btn_transpos_clear_exempt") and self.btn_transpos_clear_exempt:
+            self.btn_transpos_clear_exempt.setEnabled(count > 0)
+
+    def clear_transposition_exemptions(self):
+        if not self.backend:
+            return
+        reply = QMessageBox.question(
+            self,
+            tr_ui("creator.dlg_reset_ignored_title", "Ignorierte Stellungen zurücksetzen"),
+            tr_ui("creator.dlg_reset_ignored_confirm", "Möchtest du wirklich alle ignorierten Stellungen für dieses Repertoire zurücksetzen?"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        count = self.backend.reset_hole_exemptions(mode="transpositions")
+        self._refresh_transpos_exemption_ui()
+        if count > 0:
+            QMessageBox.information(
+                self,
+                tr_ui("creator.dlg_success", "Erfolg"),
+                tr_ui("creator.dlg_reset_ignored_done", f"Alle ignorierten Stellungen wurden zurückgesetzt ({count} Stellung(en)).", count=count),
+            )
+        else:
+            QMessageBox.information(
+                self,
+                tr_ui("creator.dlg_info", "Info"),
+                tr_ui("creator.dlg_reset_ignored_none", "Es sind keine ignorierten Stellungen vorhanden."),
+            )
+
+    def exempt_transposition_row(self, data: dict):
+        if not data or not self.backend:
+            return
+
+        def _clean(f):
+            if not f:
+                return ""
+            return " ".join(str(f).strip().split()[:4])
+
+        fen = (
+            data.get("search_fen")
+            or data.get("fen")
+            or (
+                self.board_widget.board.fen()
+                if hasattr(self, "board_widget") and self.board_widget and getattr(self.board_widget, "board", None)
+                else None
+            )
+        )
+        if not fen:
+            return
+        clean_fen = _clean(fen)
+        self.backend.set_position_hole_exempt(fen, True, mode="transpositions")
+
+        # Prune matching entries from in-memory global and outgoing lists
+        if hasattr(self, "_global_transpos_results") and isinstance(self._global_transpos_results, list):
+            before = len(self._global_transpos_results)
+            self._global_transpos_results = [
+                it for it in self._global_transpos_results
+                if _clean(it.get("search_fen") or it.get("fen")) != clean_fen
+            ]
+            if len(self._global_transpos_results) != before and hasattr(self, "_save_cached_transpositions"):
+                self._save_cached_transpositions(self._global_transpos_results, merge=False, validate=False)
+
+        if hasattr(self, "_current_outgoing_items") and isinstance(self._current_outgoing_items, list):
+            self._current_outgoing_items = [
+                it for it in self._current_outgoing_items
+                if not (it is data or (_clean(it.get("search_fen") or it.get("fen")) == clean_fen))
+            ]
+
+        if hasattr(self, "table_transpositions") and self.table_transpositions:
+            for r in range(self.table_transpositions.rowCount() - 1, -1, -1):
+                it0 = self.table_transpositions.item(r, 0)
+                if not it0:
+                    continue
+                d = it0.data(Qt.ItemDataRole.UserRole)
+                h = it0.data(Qt.ItemDataRole.UserRole + 10)
+                if d == "__separator__":
+                    continue
+                matched = False
+                if isinstance(d, dict):
+                    d_fen = _clean(d.get("search_fen") or d.get("fen"))
+                    if d is data or (d_fen and d_fen == clean_fen) or (not d_fen and d == data):
+                        matched = True
+                elif isinstance(d, str) and _clean(d) == clean_fen:
+                    matched = True
+                if not matched and isinstance(h, dict):
+                    h_fen = _clean(h.get("search_fen") or h.get("fen"))
+                    if h_fen and h_fen == clean_fen:
+                        matched = True
+                if matched:
+                    self.table_transpositions.removeRow(r)
+
+        if hasattr(self, "_update_transpos_1move_btn"):
+            self._update_transpos_1move_btn()
+        self._refresh_transpos_exemption_ui()
 
     def _open_transpos_settings_popover(self, anchor_btn: QWidget):
+        self._refresh_transpos_exemption_ui()
         self.transpos_settings_popover.adjustSize()
         pos = anchor_btn.mapToGlobal(QPoint(anchor_btn.width() - self.transpos_settings_popover.width() + scale(6), anchor_btn.height() + scale(2)))
         screen = anchor_btn.screen() or QApplication.primaryScreen()
@@ -2283,7 +2410,7 @@ class TranspositionsTabMixin:
     def _create_transposition_level_cell(self, data: dict) -> QWidget:
         """Creates a compact split pill button: one-click suggested level plus dropdown for other reachable levels."""
         container = QWidget()
-        container.setStyleSheet("background: transparent;")
+        container.setAutoFillBackground(False)
         layout = QHBoxLayout(container)
         layout.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
         layout.setSpacing(0)
@@ -2429,6 +2556,16 @@ class TranspositionsTabMixin:
 
             drop_btn.clicked.connect(_open_level_menu)
             layout.addWidget(drop_btn)
+
+        btn_ignore = QPushButton()
+        btn_ignore.setIcon(get_audit_icon("close", 12))
+        btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+        btn_ignore.setFixedSize(scale(22), scale(22))
+        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+        btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+        btn_ignore.clicked.connect(lambda _c=False, d=data: self.exempt_transposition_row(d))
+        layout.addWidget(btn_ignore)
 
         return container
 

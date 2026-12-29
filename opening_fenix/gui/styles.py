@@ -172,6 +172,7 @@ _DARK_BG_HEX_MAP = {
     "#e8e4de": "#262b35",
     "#d1bfae": "#111318",
     "#d7ccc8": "#2c323e",
+    "#d1c7bd": "#353b48",
     "#e5e7eb": "#2c323e",
     "#cbd5e1": "#313744",
     "#e0e0e0": "#2c323e",
@@ -207,6 +208,9 @@ _DARK_TEXT_HEX_MAP = {
     "#475569": "#9ca3af",
     "#555555": "#9ca3af",
     "#555": "#9ca3af",
+    "#666666": "#cbd5e1",
+    "#666": "#cbd5e1",
+    "#6b5b4e": "#9ca3af",
     "#5d4037": "#9ca3af",
     "#64748b": "#9ca3af",
     "#6b7280": "#9ca3af",
@@ -219,6 +223,8 @@ _DARK_TEXT_HEX_MAP = {
     "#0369a1": "#7dd3fc",
     "#166534": "#86efac",
     "#15803d": "#86efac",
+    "#2f5b29": "#86efac",
+    "#2e7d32": "#86efac",
     "#065f46": "#6ee7b7",
     "#92400e": "#fcd34d",
     "#b45309": "#fcd34d",
@@ -234,6 +240,8 @@ _DARK_BORDER_HEX_MAP = {
     "#e2e8f0": "#353b48",
     "#cbd5e1": "#353b48",
     "#d7ccc8": "#353b48",
+    "#d1c7bd": "#353b48",
+    "#e5cfa8": "#4b5563",
     "#e5e7eb": "#353b48",
     "#d1d5db": "#353b48",
     "#f1f5f9": "#2c323e",
@@ -864,6 +872,37 @@ def get_chevron_icon_path():
     name = "chevron_down_dark.svg" if is_dark_mode() else "chevron_down.svg"
     return os.path.join(get_base_path(), "assets", "Icons", name).replace("\\", "/")
 
+
+def get_chevron_right_icon_path():
+    """Returns the forward-slash path to the right-pointing tree branch chevron icon (Dark Mode)."""
+    return os.path.join(get_base_path(), "assets", "Icons", "chevron_right_dark.svg").replace("\\", "/")
+
+
+def get_elo_cap_pixmap(size: int = 18, color: str = None):
+    """Renders a crisp, theme-aware graduation-cap SVG QPixmap for Elo badges."""
+    from PyQt6.QtCore import Qt, QByteArray, QRectF
+    from PyQt6.QtGui import QPixmap, QPainter
+    from PyQt6.QtSvg import QSvgRenderer
+
+    col = color or (COLORS["burnt_orange"] if not is_dark_mode() else "#f0bc88")
+    svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+        f'stroke="{col}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+        f'<path d="M22 10L12 5 2 10l10 5 10-5z"/>'
+        f'<path d="M6 12v5c0 1.66 2.69 3 6 3s6-1.34 6-3v-5"/>'
+        f'<path d="M22 10v6"/>'
+        f'</svg>'
+    )
+    px = max(12, scale(size)) * 2
+    pm = QPixmap(px, px)
+    pm.fill(Qt.GlobalColor.transparent)
+    renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))
+    painter = QPainter(pm)
+    renderer.render(painter, QRectF(0, 0, px, px))
+    painter.end()
+    pm.setDevicePixelRatio(2.0)
+    return pm
+
 def get_chevron_up_icon_path():
     """Returns the forward-slash path to the chevron up icon for stylesheets."""
     name = "chevron_up_dark.svg" if is_dark_mode() else "chevron_up.svg"
@@ -1195,10 +1234,33 @@ def get_indicator_style(accent_color=None, border_color="rgba(62, 39, 35, 0.35)"
         border: 1.5px solid rgba(180, 180, 180, 0.7);
         image: url("{get_checkmark_icon_path()}");
     }}
-    """
+    """ + (f"""
+    QRadioButton::indicator {{
+        width: {scale(16)}px;
+        height: {scale(16)}px;
+        border: 1.5px solid #64748b;
+        border-radius: {scale(8)}px;
+        background-color: #262b35;
+    }}
+    QRadioButton::indicator:hover {{
+        border: 1.5px solid {accent_color};
+        background-color: #313744;
+    }}
+    QRadioButton::indicator:checked {{
+        border: {scale(4)}px solid {accent_color};
+        border-radius: {scale(8)}px;
+        background-color: #f8fafc;
+    }}
+    QRadioButton::indicator:disabled {{
+        background-color: rgba(255, 255, 255, 0.05);
+        border: 1.5px solid rgba(255, 255, 255, 0.18);
+    }}
+    """ if is_dark_mode() else "")
 
 def get_scrollbar_style():
     """Returns a modern, slim scrollbar style string."""
+    handle_bg = "rgba(226, 232, 240, 0.30)" if is_dark_mode() else "rgba(15, 23, 42, 0.28)"
+    handle_hover = "rgba(204, 111, 51, 0.72)" if is_dark_mode() else "rgba(211, 84, 0, 0.6)"
     return f"""
     QScrollBar:vertical {{
         border: none;
@@ -1207,12 +1269,12 @@ def get_scrollbar_style():
         margin: 0px;
     }}
     QScrollBar::handle:vertical {{
-        background: rgba(15, 23, 42, 0.28);
+        background: {handle_bg};
         min-height: {scale(30)}px;
         border-radius: {scale(4)}px;
     }}
     QScrollBar::handle:vertical:hover {{
-        background: rgba(211, 84, 0, 0.6);
+        background: {handle_hover};
     }}
     QScrollBar::handle:vertical:pressed {{
         background: {COLORS['burnt_orange']};
@@ -1232,12 +1294,12 @@ def get_scrollbar_style():
         margin: 0px;
     }}
     QScrollBar::handle:horizontal {{
-        background: rgba(15, 23, 42, 0.28);
+        background: {handle_bg};
         min-width: {scale(30)}px;
         border-radius: {scale(4)}px;
     }}
     QScrollBar::handle:horizontal:hover {{
-        background: rgba(211, 84, 0, 0.6);
+        background: {handle_hover};
     }}
     QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{
         width: 0px;
@@ -2525,6 +2587,11 @@ def get_bw_glass_style():
     QPushButton:hover {{
         background-color: #313744;
     }}
+    QPushButton:disabled {{
+        background-color: #1e222a;
+        color: #64748b;
+        border-color: #2c323e;
+    }}
     QPushButton[class="SmallBtn"] {{
         background-color: #262b35;
         color: #e5e7eb;
@@ -2534,6 +2601,15 @@ def get_bw_glass_style():
         background-color: #313744;
         border-color: #64748b;
     }}
+    QPushButton[class="Primary"] {{
+        background-color: #cc6f33;
+        color: #ffffff;
+        border: 1px solid #cc6f33;
+    }}
+    QPushButton[class="Primary"]:hover {{
+        background-color: #b86028;
+        border-color: #b86028;
+    }}
     QTabBar::tab {{
         background-color: #22262e;
         color: #9ca3af;
@@ -2542,6 +2618,20 @@ def get_bw_glass_style():
     QTabBar::tab:selected {{
         background-color: #262b35;
         color: #f1f5f9;
+    }}
+    QSlider::groove:horizontal, QSlider::add-page:horizontal {{
+        background: #353b48;
+    }}
+    QSlider::sub-page:horizontal {{
+        background: #cc6f33;
+    }}
+    QSlider::handle:horizontal {{
+        background: #f1f5f9;
+        border: {slider_border_w}px solid #cc6f33;
+    }}
+    QSlider::handle:horizontal:hover {{
+        background: #ffffff;
+        border-color: #f0bc88;
     }}
     """ if is_dark_mode() else "")
 

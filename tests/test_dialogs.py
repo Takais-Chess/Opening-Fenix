@@ -17,13 +17,25 @@ def test_export_dialog_init(qtbot, complex_backend):
     qtbot.addWidget(dialog)
     assert "Exportieren" in dialog.windowTitle()
     
-    # Toggle DB format
-    dialog.r_db.setChecked(True)
+    # Toggle Whole Course ZIP format
+    assert not hasattr(dialog, "r_db")
+    dialog.r_zip.setChecked(True)
     assert not dialog.g_opt.isVisible()
+    assert not dialog.g_scope.isVisible()
     
     # Accept
     dialog.on_accept()
-    assert dialog.result_data[0] == "db"
+    assert dialog.result_data[0] == "zip"
+
+
+def test_handle_export_result_dispatches_zip_to_backup_export():
+    """_handle_export_result routes fmt == 'zip' to export_external_backup_zip."""
+    from unittest.mock import MagicMock
+    from opening_fenix.gui.dialogs.settings.page_creator import CreatorPagesMixin
+
+    dummy = MagicMock(spec=CreatorPagesMixin)
+    CreatorPagesMixin._handle_export_result(dummy, MagicMock(), ("zip", "all", 0, None, None, None))
+    dummy.export_external_backup_zip.assert_called_once()
 
 def test_faq_dialog_interaction(qtbot):
     """Test FAQ Dialog content and items."""

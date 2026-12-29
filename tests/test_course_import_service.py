@@ -766,3 +766,56 @@ def test_course_import_with_chapter_target_override_from_intro_to_level_2(temp_c
     assert import_res.intro_games_saved == 1
 
 
+def test_course_import_success_summary_en_and_de_clean_units_and_path(tmp_path):
+    """Rendered success_summary uses Tactics/Tactics.pgn, no doubled units, and no German leak in EN."""
+    from opening_fenix.core.translation import translator
+
+    pgn_file = str(tmp_path / "summary_test.pgn")
+    pgn_content = """[Event "Course - Main Line"]
+[White "Line 1"]
+[Black "Opponent"]
+1. e4 e5 2. Nf3 Nc6 *
+
+[Event "Course - Tactics"]
+[White "Puzzle 1"]
+[Black "Opponent"]
+1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# *
+
+[Event "Course - Model Games"]
+[White "GM A"]
+[Black "GM B"]
+1. d4 d5 2. c4 e6 *
+
+[Event "Course - Introduction"]
+[White "Intro"]
+[Black "Note"]
+{ Welcome } *
+"""
+    with open(pgn_file, "w", encoding="utf-8") as f:
+        f.write(pgn_content)
+
+    prev_lang = translator.current_lang
+    try:
+        for idx, lang in enumerate(("en", "de")):
+            translator.load_language(lang)
+            plan = CourseImportPlan(
+                pgn_paths=[pgn_file],
+                repo_name=f"Summary Test {idx}",
+                side="w",
+                chapter_targets={},
+            )
+            res = execute_course_import(plan)
+            assert res.success is True
+            assert "Tactics/Tactics.pgn" in res.message
+            if lang == "en":
+                assert "puzzles puzzles" not in res.message.lower()
+                assert "Partien" not in res.message
+                assert "games games" not in res.message.lower()
+            else:
+                assert "Puzzles Puzzles" not in res.message
+                assert "Partien Partien" not in res.message
+    finally:
+        translator.load_language(prev_lang)
+
+
+

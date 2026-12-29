@@ -295,6 +295,7 @@ class GameReviewDialog(QDialog):
         hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.tbl_deviations.itemDoubleClicked.connect(lambda _it: self._on_drill_selected())
+        self.tbl_deviations.itemSelectionChanged.connect(self._update_row_action_buttons_state)
         lay.addWidget(self.tbl_deviations, 1)
 
         self.lbl_dev_empty = QLabel(
@@ -340,7 +341,21 @@ class GameReviewDialog(QDialog):
         act.addWidget(self.btn_reopen_dev)
         act.addWidget(self.btn_open_game)
         lay.addLayout(act)
+        self._update_row_action_buttons_state()
         return w
+
+    def _update_row_action_buttons_state(self):
+        has_sel = bool(hasattr(self, "tbl_deviations") and self.tbl_deviations.selectionModel() and self.tbl_deviations.selectionModel().hasSelection())
+        for btn_name in (
+            "btn_drill_selected",
+            "btn_accept_dev",
+            "btn_dismiss_dev",
+            "btn_reopen_dev",
+            "btn_open_game",
+        ):
+            btn = getattr(self, btn_name, None)
+            if btn is not None:
+                btn.setEnabled(has_sel)
 
     def _build_opponent_placeholder_tab(self) -> QWidget:
         w = QWidget()
@@ -587,6 +602,7 @@ class GameReviewDialog(QDialog):
                 ))
         if hasattr(self, "btn_reopen_dev"):
             self.btn_reopen_dev.setVisible(include_res)
+        self._update_row_action_buttons_state()
 
     def _refresh_recent_games_table(self):
         sess = getattr(self.training_manager, "user_session", None) if self.training_manager else None

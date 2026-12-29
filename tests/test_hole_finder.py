@@ -95,6 +95,80 @@ def test_hole_exemption(backend):
 
     assert any(h['move_san'] == 'e5' for h in holes)
 
+
+def test_per_mode_exemptions_are_isolated(backend):
+    from opening_fenix.core.services.hole_finder_service import get_exempt_fens, VALID_EXEMPT_MODES
+
+    e4_fen = clean_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -")
+    # Ignore only in 'holes'
+    backend.set_position_hole_exempt(e4_fen, True, mode="holes")
+    assert e4_fen in get_exempt_fens(backend.session, "holes")
+    assert e4_fen not in get_exempt_fens(backend.session, "unanswered")
+    assert e4_fen not in get_exempt_fens(backend.session, "transpositions")
+    assert e4_fen not in get_exempt_fens(backend.session, "level_check")
+    assert e4_fen not in get_exempt_fens(backend.session, "priority")
+    assert e4_fen not in get_exempt_fens(backend.session, "level_down")
+    assert backend.get_hole_exemption_count(mode="holes") == 1
+    assert backend.get_hole_exemption_count(mode="transpositions") == 0
+
+    # Ignore in 'transpositions' too; resetting 'holes' must keep 'transpositions'
+    backend.set_position_hole_exempt(e4_fen, True, mode="transpositions")
+    assert backend.reset_hole_exemptions(mode="holes") == 1
+    assert e4_fen not in get_exempt_fens(backend.session, "holes")
+    assert e4_fen in get_exempt_fens(backend.session, "transpositions")
+    assert backend.get_hole_exemption_count(mode="transpositions") == 1
+
+    # Ignore in remaining modes and verify clearing all resets every mode
+    for m in VALID_EXEMPT_MODES:
+        backend.set_position_hole_exempt(e4_fen, True, mode=m)
+    for m in VALID_EXEMPT_MODES:
+        assert backend.get_hole_exemption_count(mode=m) == 1
+    assert backend.reset_hole_exemptions() == 1
+    for m in VALID_EXEMPT_MODES:
+        assert backend.get_hole_exemption_count(mode=m) == 0
+
+
+def test_v4_repo_db_migrates_hole_exempt_modes(tmp_path):
+    """Existing v4 repertoire DBs without hole_exempt_modes migrate automatically and backfill legacy exemptions."""
+    import sqlite3
+    from sqlalchemy import text
+    from opening_fenix.core.db.database import DatabaseManager, _REPO_SCHEMA_VERSION
+
+    db_path = tmp_path / "legacy_v4.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE positions (id INTEGER PRIMARY KEY, fen VARCHAR UNIQUE, comment TEXT, "
+        "variation_1 VARCHAR, variation_2 VARCHAR, variation_3 VARCHAR, "
+        "cached_v1 VARCHAR, cached_v2 VARCHAR, cached_v3 VARCHAR, "
+        "analysis_depth INTEGER, good_moves VARCHAR, popularity INTEGER, "
+        "popularity_elo VARCHAR, engine_eval INTEGER, last_overhaul_review DATETIME, "
+        "is_hole_exempt BOOLEAN DEFAULT 0, is_explanatory_comment BOOLEAN DEFAULT 0)"
+    )
+    conn.execute(
+        "INSERT INTO positions (id, fen, is_hole_exempt) VALUES (1, 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -', 1)"
+    )
+    conn.execute("CREATE TABLE moves (id INTEGER PRIMARY KEY, from_position_id INTEGER, to_position_id INTEGER, uci VARCHAR, san VARCHAR, priority_score FLOAT DEFAULT 0.0, nag INTEGER DEFAULT 0)")
+    conn.execute("CREATE TABLE repertoire_moves (id INTEGER PRIMARY KEY, move_id INTEGER, level INTEGER, is_active BOOLEAN DEFAULT 1)")
+    conn.execute("CREATE TABLE repertoire_levels (id INTEGER PRIMARY KEY, name VARCHAR, \"order\" INTEGER, target_elo INTEGER DEFAULT 1500)")
+    conn.execute("CREATE TABLE lichess_data (id INTEGER PRIMARY KEY, fen VARCHAR, elo_range VARCHAR, moves_json TEXT, fetched_at DATETIME)")
+    conn.execute("PRAGMA user_version = 4")
+    conn.commit()
+    conn.close()
+
+    mgr = DatabaseManager(str(db_path))
+    try:
+        with mgr.engine.connect() as c:
+            ver = c.execute(text("PRAGMA user_version")).fetchone()[0]
+            assert ver == _REPO_SCHEMA_VERSION
+            cols = [r[1] for r in c.execute(text("PRAGMA table_info(positions)")).fetchall()]
+            assert "hole_exempt_modes" in cols
+        sess = mgr.get_session()
+        pos = sess.query(Position).filter_by(id=1).first()
+        assert pos.hole_exempt_modes == "holes,unanswered,transpositions"
+        sess.close()
+    finally:
+        mgr.close()
+
 def test_deep_propagation(backend):
     # start -> e4 -> e5 (User turn at e5)
     # Reach prob for e5 position = 1.0 * 0.5 = 0.5 (if e4->e5 by opponent is 50%)

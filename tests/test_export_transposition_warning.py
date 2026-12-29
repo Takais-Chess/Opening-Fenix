@@ -44,8 +44,8 @@ def test_export_dialog_banner_updates(qtbot, complex_backend):
     assert not dialog.banner_est.isHidden()
     assert "Geschätzte Größe" in dialog.lbl_est_title.text() or "Estimated size" in dialog.lbl_est_title.text()
 
-    # Switch to DB: banner should hide
-    dialog.r_db.setChecked(True)
+    # Switch to ZIP: banner should hide
+    dialog.r_zip.setChecked(True)
     assert not dialog.banner_est.isVisible()
 
     # Switch back to PGN: banner should show

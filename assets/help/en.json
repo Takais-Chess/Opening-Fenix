@@ -33,10 +33,8 @@
   ],
   "articles": [
     {
-      "id": "quick_start",
       "category": "getting_started",
-      "title": "Quick Start & Recommended Training Routine",
-      "summary": "Always practice your due moves first, then optionally learn 20–50 new moves and reinforce them immediately.",
+      "id": "quick_start",
       "keywords": [
         "start",
         "quick start",
@@ -48,98 +46,161 @@
         "training",
         "getting started"
       ],
+      "related": [
+        "profiles_repertoires",
+        "training_modes",
+        "levels",
+        "priorities",
+        "srs_leitner",
+        "creator_overview",
+        "hole_finder"
+      ],
       "sections": [
         {
           "heading": "How Opening Fenix Works",
           "paragraphs": [
-            "Opening Fenix combines two tightly connected workspaces: the Trainer for daily spaced-repetition practice and the Repertoire Creator for editing, expanding, and analyzing your openings.",
-            "Instead of forcing you to memorize huge trees blindly, the app uses Priorities and Levels to guide you toward the moves that actually appear most often at your rating."
+            "Opening Fenix uses two separate windows: the Trainer for spaced-repetition practice, and the Repertoire Creator for editing, expanding, and analyzing your openings. Changes saved in the Creator aren't live-synced—they load into the Trainer automatically when you close the Creator window.",
+            "Instead of forcing you to memorize huge trees blindly, the app pairs cumulative Levels (core lines first, deeper theory later) with Priorities (how often moves appear in Lichess games) so you practice the most common replies first. Multi-Elo courses use their default Lichess Elo bracket until you choose another in Settings → Repertoire Configuration—separate from your displayed repertoire Elo (🎓)."
           ],
           "bullets": [
             "Trainer: Practice due moves, learn new lines, and track your progress.",
-            "Creator (✏️ button): Edit moves, write comments, draw arrows, manage levels, and find repertoire holes."
+            "Creator (✏️ button or C): Edit moves, write comments, draw arrows, manage levels, and find missing opponent replies (repertoire holes) in the Search Mode / HOLES tab (hidden by default—enable it with the + tab button). Clicking ✏️ opens the starting position; click a move in the Notation panel to jump straight to that position."
           ]
         },
         {
           "heading": "Recommended Session Routine",
           "paragraphs": [
-            "Short, consistent sessions outperform rare marathon sessions:"
+            "Short, consistent sessions outperform rare marathon sessions:",
+            "First time or using Free Training? In a regular profile, make sure a repertoire is enabled in Settings first. On a brand-new repertoire (0 due, 0 learned), the Trainer starts at Level 1 with Learn Mode (🧠) already on, so skip straight to Step 2. In a Free Training profile, Learn Mode is disabled, all levels are unlocked together, unseen moves count as Due, and progress is discarded when you close the session."
           ],
           "bullets": [
             "1. Clear your due moves first so existing knowledge stays locked into long-term memory.",
-            "2. If you still have time, learn roughly 20–50 new moves (optionally focused with the Variation Filter).",
-            "3. Practice those newly learned moves right away.",
-            "4. Once your repertoire feels solid, simply clear due moves regularly every few days or weeks."
+            "2. If you still have time, turn on Learn Mode (🧠 or L) to learn roughly 20–50 new moves. That range is just a guideline—daily new-move and review limits default to Unlimited. If you set a daily new-move limit, it applies across your whole profile and finishes the active variation before showing GOAL REACHED! Optionally pick a branch in Filter ▾: it filters both Due and Learn New, teaches unlearned lead-up moves first in Learn New, and resets when you switch repertoire tabs.",
+            "3. Turn Learn Mode off (🧠 or L) and click START TRAINING (Space) to practice those newly learned moves right away. On the default Standard timing (5-minute Box 1 interval), they become due immediately; on Relaxed (10 minutes) or longer custom intervals, they appear once they're within 5 minutes of being due.",
+            "4. Once your moves reach higher Leitner boxes (Standard Boxes 5–7 span 21–180 days), simply clear due moves every few days or weeks. Taking a longer break leaves earlier boxes overdue, which temporarily lowers your displayed repertoire Elo (🎓) by 2 boxes and queues every overdue move at once unless you set a session review limit in Settings. Answering an overdue move correctly still promotes it from its real saved box."
           ],
           "diagram": "training_loop"
         }
       ],
-      "related": [
-        "profiles_repertoires",
-        "levels",
-        "srs_leitner"
-      ],
-      "public_only": false,
-      "sidebar_title": "Quick Start & Routine"
+      "sidebar_title": "Quick Start & Routine",
+      "summary": "Recommended routine: clear due moves first, then optionally learn roughly 20–50 new moves and reinforce them once due (immediately on the default Standard timing).",
+      "title": "Quick Start & Recommended Training Routine"
     },
     {
-      "id": "profiles_repertoires",
       "category": "getting_started",
-      "title": "Profiles & Managing Repertoires",
-      "summary": "Profiles keep learning progress separate, while Settings let you choose which repertoires and target levels are active.",
+      "id": "profiles_repertoires",
       "keywords": [
         "profile",
         "profiles",
         "repertoire",
         "course",
         "free training",
+        "open training",
         "activate",
         "switch",
         "intro",
-        "course intro"
+        "course intro",
+        "target level",
+        "repertoire configuration",
+        "reset",
+        "rename",
+        "delete"
+      ],
+      "related": [
+        "quick_start",
+        "levels",
+        "priorities",
+        "srs_leitner",
+        "creator_overview",
+        "cloud_sync"
       ],
       "sections": [
         {
-          "heading": "Profiles & Free Training",
+          "heading": "Profiles & Open Training",
           "paragraphs": [
-            "When launching Opening Fenix, you select a profile. Each profile keeps its own Leitner progress, stats, and training preferences—useful if you want separate tracks or multiple players on the same PC.",
-            "Free Training mode lets you explore positions and repertoires freely without changing your regular review history."
+            "When launching Opening Fenix, you select a profile—ideal for separate tracks or multiple players on one PC. Each regular profile keeps its own Leitner (SRS) progress, stats, and core training settings, while visual settings can fall back to global defaults and some preferences are shared app-wide.",
+            "Open Training (at the top of the login screen) lets you drill a single repertoire without changing any profile's Leitner (SRS) progress or stats. Correct moves count for the current session only (mistakes stay due), finishing all moves reopens setup, and all move progress resets when you close it or rerun setup. It defaults to all levels and disables Learn New Moves, Online Game Review, welcome tours, and Course Intro, though display preferences like comment and app language are still saved."
           ],
           "bullets": [
-            "Create or switch profiles anytime from the login screen.",
-            "Your active profile is shown at the top of the app."
+            "Click your profile name in the top-right corner of the Trainer to return to the login screen and switch profiles (in Open Training, this opens a menu with Configure Training and Switch Profile). Switching automatically turns off \"Use this profile automatically on next start\".",
+            "On the login screen, create a profile (with at least one repertoire or empty, plus EN or DE notation), right-click a regular profile to rename or delete it, or open the Repertoire Creator without logging in.",
+            "The Trainer shows your active profile in the top-right button and window title; the Repertoire Creator is shared across profiles and has no active profile."
           ],
+          "table": {
+            "headers": [
+              "Scope",
+              "What It Covers"
+            ],
+            "rows": [
+              [
+                "Per regular profile",
+                "Leitner (SRS) progress, stats, and core training settings (such as interval presets, queue priority, daily limits, and lead-up skip rules)."
+              ],
+              [
+                "Profile with global fallback",
+                "Visual settings (such as board theme or piece set) fall back to global defaults if a profile hasn't saved its own."
+              ],
+              [
+                "Shared app-wide",
+                "Engine path, shortcuts, Lichess token, Cloud Sync, and Dark Mode design."
+              ]
+            ]
+          },
           "diagram": "profiles_isolation"
         },
         {
           "heading": "Activating & Switching Repertoires",
           "paragraphs": [
-            "Open Settings → Repertoire Selection to pick which repertoires appear in your Trainer tabs and which target level is active for each one.",
-            "If a course includes an introduction, it opens automatically the first time you select that repertoire."
+            "Open Settings (gear icon) → Trainer Settings → Repertoire Configuration. In the Repertoire Selection box, choose which repertoires appear in your Trainer tabs (ordered by due moves, then Elo rating, then name) and set each active repertoire's target level, comment language, and—for multi-Elo courses—opponent/priority Elo.",
+            "After you finish a profile's welcome tour, selecting a repertoire with no learned or due moves automatically opens its Course Intro popup (showing a short tip if no description is written yet). It reappears each time you reopen that repertoire until you learn at least one move—and again if you reset its progress. It never opens in Open Training."
           ],
           "bullets": [
-            "Turn off repertoires you are not actively studying to keep the interface uncluttered.",
-            "Each active repertoire can use its own independent target level."
-          ]
+            "Each active repertoire (also called a course) uses its own independent target level, controlling which cumulative opening tier (such as Basics or Deep Theory) is included in your drills. See Levels & Priorities for details.",
+            "Repertoires are shared across all profiles, so renaming or deleting one in the Repertoire Creator affects every profile—not just the active one."
+          ],
+          "table": {
+            "headers": [
+              "Action",
+              "Where",
+              "Effect on Progress & Settings"
+            ],
+            "rows": [
+              [
+                "Turn off (hide)",
+                "Repertoire Selection",
+                "Hides Trainer tabs for repertoires you aren't actively studying. Your Leitner review history is kept safe, but turning a repertoire back on resets its target level to Level 1, comment language to Auto, and opponent Elo to default."
+              ],
+              [
+                "Reset",
+                "Repertoire Configuration → Danger Zone (Reset button)",
+                "Wipes the repertoire's progress for the active profile only."
+              ],
+              [
+                "Rename",
+                "Repertoire Creator",
+                "Updates the name across all profiles while keeping everyone's progress, settings, matched games, and deviations intact."
+              ],
+              [
+                "Delete",
+                "Repertoire Creator",
+                "Permanently removes progress, settings, and deviations from every profile and unlinks matched online games. (To clear only the active profile's progress, use Reset instead.)"
+              ]
+            ]
+          }
         }
       ],
-      "related": [
-        "quick_start",
-        "levels",
-        "cloud_sync"
-      ],
-      "public_only": false,
-      "sidebar_title": "Profiles & Repertoires"
+      "sidebar_title": "Profiles & Repertoires",
+      "summary": "Profiles keep learning progress separate, Open Training drills without saving progress, and Settings control active repertoires and target levels.",
+      "title": "Profiles & Managing Repertoires"
     },
     {
-      "id": "levels",
       "category": "levels_priority",
-      "title": "Levels Explained – What They Are & When to Switch",
-      "summary": "Levels split one large repertoire into cumulative difficulty tiers (e.g., Basics → Deep Theory), so you are never overwhelmed by rare sidelines on day one.",
+      "id": "levels",
       "keywords": [
         "level",
         "levels",
         "elo",
+        "target elo",
         "difficulty",
         "tier",
         "basics",
@@ -155,7 +216,14 @@
         "sibling",
         "default level",
         "automatic level",
-        "gap protection"
+        "gap protection",
+        "active move"
+      ],
+      "related": [
+        "priorities",
+        "srs_leitner",
+        "creator_overview",
+        "faq_common"
       ],
       "sections": [
         {
@@ -171,9 +239,18 @@
           ]
         },
         {
+          "heading": "Quick Terms",
+          "bullets": [
+            "Numbering rule: Lower level numbers are more fundamental (Level 1 = core foundation); higher numbers add rarer sidelines (Level 3 = reference). Your active level filters both your moves and your opponent's moves.",
+            "Active move: An enabled move included in training, reachability, Priorities, and sibling checks. Inactive moves stay saved in your tree but are skipped by all of those rules.",
+            "Levels vs. Priorities: Levels decide which moves are included at your current tier. Priorities (see Priorities Explained) estimate how often moves occur at your chosen Elo bracket and determine your review order."
+          ]
+        },
+        {
           "heading": "Typical Level Structure (Example)",
           "paragraphs": [
-            "Exact names and target Elo values vary by course. A typical setup looks like this:"
+            "Exact names and Target Elo values vary by course. New repertoires start with three default levels, all set to Target Elo 1500—rename them, change how many you use, or adjust each Target Elo to match your goals.",
+            "A typical setup looks like this:"
           ],
           "table": {
             "headers": [
@@ -193,9 +270,9 @@
                 "Move up once Level 1 feels solid and your Elo grows."
               ],
               [
-                "Level 3: Reference & Explanations",
+                "Level 3: Reference and Explanations",
                 "Rare surprises, edge cases, and extra explanatory branches.",
-                "For lookup, deep prep, or advanced players."
+                "Optional lookup or deep prep."
               ]
             ]
           },
@@ -204,46 +281,51 @@
         {
           "heading": "How to Change Your Level (and When to Level Up)",
           "paragraphs": [
-            "You can switch your active training level anytime in Trainer Settings under Repertoire Selection.",
-            "Wait to move up until both conditions are true:"
+            "You can switch your active training level anytime in Settings → Repertoire Configuration → Repertoire Selection (each repertoire card shows its level dropdown once that repertoire is toggled on). In Free Training profiles, all levels are included by default, and you can also pick a level directly in the Open Training setup dialog.",
+            "Opening Fenix never locks you out of higher levels—these are just guidelines. Consider moving up when both feel true:"
           ],
           "bullets": [
-            "1. Your current level feels reliable (few mistakes on due moves).",
-            "2. Your own rating (Elo) has reached or passed the target Elo for the next level."
+            "1. Your current level feels reliable (few mistakes on due moves—moves scheduled for review by your Leitner box; see Spaced Repetition & Leitner Boxes).",
+            "2. Your external chess rating (club or online Elo) has reached or passed the next level's Target Elo. Opening Fenix's built-in Trainer Elo only counts moves in your current level and below, so it caps just above your current level's Target Elo and cannot reach a higher tier's target before you switch up. (This per-level Target Elo is separate from the Lichess Elo bracket used to sort Priorities.)"
+          ]
+        },
+        {
+          "heading": "Customizing Your Levels",
+          "paragraphs": [
+            "You can add, rename, reorder, or delete levels in the repertoire's level settings (every repertoire keeps at least one level), and set each level's Target Elo to match your goals.",
+            "Inserting a new level before an existing one can move existing lines into it, and adding or deleting levels automatically updates your moves and every profile's active level to stay aligned."
           ]
         },
         {
           "heading": "Which Level Does a Newly Added Move Get?",
           "paragraphs": [
-            "When you add a move in the Creator without picking a level explicitly, Opening Fenix assigns the level automatically based on the current position:"
+            "Playing on the board, double-clicking an engine or Lichess move, or opening a transposition line in the Creator always assigns a level automatically without a picker. (You can change any move's level afterward via its right-click menu. Choosing a level while adding is only available in Hole Finder, Transpositions add/bulk-add, and PGN import, which defaults to Level 1.)",
+            "How levels are assigned:"
           ],
           "bullets": [
-            "Position already has active sibling moves (alternative line): The new move automatically gets the highest level number in the repertoire (e.g., Level 3 – lowest priority), so adding sidelines never accidentally clutters your core lower levels.",
-            "No sibling moves yet (continuing a line): The new move inherits the minimum reachable level of the current position (or Level 1 from the starting position).",
-            "Explicitly chosen level: Clamped to at least the parent position's minimum reachable level (max(chosen_level, parent_level)) so unreachable/isolated moves cannot be created. If the move already exists in a deeper level and you add it at a lower (more important) level, it is promoted.",
-            "Automatic gap protection when linking into an existing line: If the move lands in a position where it is your turn and all existing replies sit in deeper levels, Opening Fenix automatically promotes the highest-priority reply to match the new reachable level so no level gap is created."
+            "An active sibling move already exists here (including at the starting position): The new move goes to your highest-numbered level (e.g., Level 3). For example, if 1. e4 is already active in Level 1, playing 1. d4 puts 1. d4 in Level 3—change it afterward if you want both openings in Level 1.",
+            "No active sibling moves exist yet: The new move inherits the lowest-numbered level that can reach this position across all active move orders from the start (or Level 1 at the starting position itself), regardless of which line you clicked through.",
+            "Chosen level (Hole Finder, Transpositions, PGN import): After the starting position, your chosen level is bumped up if needed so it is never lower-numbered than the lowest-numbered level that reaches the parent position—this prevents stranded moves, and earlier moves in the line are never promoted automatically. If the move already exists in a higher-numbered level, it is promoted to that adjusted level (for example, adding a Level 3 move as Level 1 under a Level 2-only parent promotes it to Level 2). Re-adding an existing move at a higher-numbered level never demotes it, and promoting an inactive move leaves it inactive until you re-enable it.",
+            "Automatic gap protection (when adding or promoting a move): If the move lands on your turn and every active reply currently sits in higher-numbered levels, Opening Fenix promotes only your single highest-priority immediate reply (breaking ties by lower level number) to match the new reachable level. Deeper forced continuations are not promoted automatically when adding a move—changing a move's level later via the right-click menu handles those—and opponent-turn positions are never auto-promoted."
           ]
         }
       ],
-      "related": [
-        "priorities",
-        "creator_overview",
-        "faq_common"
-      ],
-      "public_only": false,
-      "sidebar_title": "Levels Explained"
+      "sidebar_title": "Levels Explained",
+      "summary": "Levels split one large repertoire into cumulative difficulty tiers (e.g., Basics → Deep Theory), so you are never overwhelmed by rare sidelines on day one.",
+      "title": "Levels Explained – What They Are & When to Switch"
     },
     {
-      "id": "priorities",
       "category": "levels_priority",
-      "title": "Move Priorities & Target Elo",
-      "summary": "Priorities use probability propagation based on real Lichess game frequencies to calculate how likely each position and move is to appear on the board in your Elo range.",
+      "id": "priorities",
       "keywords": [
         "priority",
         "priorities",
         "prio",
+        "pos-prio",
         "elo",
         "target elo",
+        "priority elo",
+        "elo bracket",
         "frequency",
         "lichess",
         "order",
@@ -258,24 +340,32 @@
         "topological",
         "transposition"
       ],
+      "related": [
+        "levels",
+        "srs_leitner",
+        "hole_finder",
+        "transpositions",
+        "training_modes"
+      ],
       "sections": [
         {
           "heading": "Step-by-Step: How Each Position Gets Its Priority Score",
           "paragraphs": [
-            "Opening Fenix traverses your repertoire graph in topological depth order from the starting position outward and computes a reach probability (0 to 1, i.e., 0% to 100%) for every position."
+            "Starting from the opening position, Opening Fenix works forward move by move—evaluating earlier positions before later ones—to give every position a score from 0% to 100%."
           ],
           "bullets": [
-            "1. Root starts at 100% (1.0): The starting position always begins with 100% probability.",
-            "2. On YOUR turn: Every active repertoire move inherits 100% of the position's probability and passes it forward. If a position is reached through multiple move orders (transpositions), it keeps the highest incoming probability.",
-            "3. On your OPPONENT'S turn: Probability splits according to Lichess game counts for the selected Elo bracket: known moves receive current_prob × (move_games / effective_total).",
-            "4. Rare moves without Lichess stats: Receive a small fallback weight (default 1, or the child position's Lichess game count if known), capped at the smallest known sibling count so unproven moves never outrank statistically common ones.",
-            "5. No Lichess data at all: If no stats exist for an opponent position, probability is split equally across all active opponent moves."
+            "1. Starting position begins at 100%: The initial board position always starts at 100%.",
+            "2. On YOUR turn: Every active move (moves turned on in your repertoire) inherits 100% of the position's score—adding alternative replies does not split the score. Turned-off moves score 0%.",
+            "Transpositions (either turn): When a position is reached through multiple move orders, it keeps the single highest incoming score instead of adding paths together.",
+            "3. On your OPPONENT'S turn: Every active move splits the position's score by Lichess game counts for your chosen Elo bracket (rapid and classical games, falling back to Masters games deeper in the opening). Each known move receives a share equal to its game count divided by the total games at that position—including moves outside your repertoire and the small fallback weights for any rare replies you added.",
+            "4. Rare moves without Lichess stats: Receive a fixed fallback weight of 1 (or the resulting position's Lichess game count if higher), capped at the smallest game count among the known replies in your repertoire. That way an unproven sideline can tie, but never outrank, a common reply—and adding it slightly lowers the known replies' shares.",
+            "5. No Lichess stats for a position: Active opponent replies split the score using their fallback weights (1 each, or the resulting position's Lichess game count if higher). Moves only split equally when none of the resulting positions have Lichess data either—if one reply transposes into a known position, it gets nearly the entire share. (If Lichess has stats only for moves outside your repertoire, those games still count toward the total, shrinking your replies' shares.)"
           ]
         },
         {
           "heading": "Worked Example",
           "paragraphs": [
-            "Here is how probability propagates move by move through a line:"
+            "Here is how the priority score passes move by move through a line:"
           ],
           "table": {
             "headers": [
@@ -288,13 +378,13 @@
               [
                 "Starting position",
                 "—",
-                "Initial root value",
+                "Starting value",
                 "100%"
               ],
               [
                 "1. e4",
                 "You (White)",
-                "Inherits full probability",
+                "Inherits full score",
                 "100%"
               ],
               [
@@ -306,13 +396,13 @@
               [
                 "2. Nf3",
                 "You (White)",
-                "Inherits full probability",
+                "Inherits full score",
                 "45%"
               ],
               [
                 "2... d6",
                 "Opponent (Black)",
-                "50% of games after 2. Nf3 → 45% × 0.50",
+                "50% of games after 2. Nf3 → 45% × 50%",
                 "22.5%"
               ]
             ]
@@ -322,17 +412,23 @@
         {
           "heading": "Multi-Elo Priority Storage",
           "paragraphs": [
-            "Calculated scores are stored separately for each Elo bracket. When you switch your target Elo in the Trainer, your review queue immediately re-orders without needing a recalculation."
+            "Scores are stored separately for four Lichess Elo brackets: **Hobby Player** (below 1300), **Club Player** (around 1700), **Lichess Master Elo** (above 2100), and **Master Database**. These are separate from each Course Level's Target Elo label—switching Levels does not change move priorities.",
+            "Scores refresh automatically after Lichess imports, analysis updates, and when you toggle or delete moves in the Creator. Once more than one bracket has enough data, a **Priority Elo** dropdown appears in **Settings → Repertoire Configuration**. Changing it reorders your upcoming cards immediately without recalculating (the card already on screen stays put)."
           ],
           "bullets": [
-            "Prio (Move Priority): How frequently this specific move appears in your Elo range.",
-            "Pos-Prio (Position Priority): Overall likelihood of reaching the resulting position (including transpositions)."
+            "**Prio (Move Priority):** The move's overall priority score in the active Elo bracket (the position's score on your turn, or that score multiplied by the move's share on your opponent's turn). Turned-off or unreachable moves show **—** in the Creator. In the **Transpositions** tab, direct 1-move candidates estimate Prio from the parent score and the move's Lichess share.",
+            "**Pos-Prio (Position Priority):** Shows the move's local share at the current position—not the overall odds of reaching the next position. In the Creator's Candidate Moves tree, it shows the weighted share on your opponent's turn (when available), or falls back to the raw Lichess share (or **—**) on your turn and when Prio is 0; in the **Transpositions** tab, it always shows the raw Lichess share."
           ]
         },
         {
           "heading": "Queue Priority Order in Training",
           "paragraphs": [
-            "In Settings you can choose how due review cards are ordered:"
+            "In **Settings → Training Behavior → Test Card Queue Priority → Priority Order**, choose how **Due Moves** are sorted (lower Leitner boxes are weaker or newer—see **Spaced Repetition**):"
+          ],
+          "bullets": [
+            "**Same-line continuations come first:** After a correct move, the Trainer keeps following due moves deeper in that line (highest **Prio** first) before jumping to another line via Priority Order.",
+            "**Overdue lead-ups come first:** Before testing a due card, the Trainer checks earlier moves in the same line and asks any overdue move first.",
+            "**Modes that ignore this setting:** **Learn New Moves** ignores Leitner boxes and Priority Order (serving any lead-up moves first, then sorting by **Prio** and shorter depth). **Open Training** (Free Training) ignores boxes and Priority Order too, serving unplayed moves strictly by **Prio**."
           ],
           "table": {
             "headers": [
@@ -342,32 +438,26 @@
             ],
             "rows": [
               [
-                "Lowest Box first",
-                "Weakest cards (lowest Leitner box) first, then Repertoire Priority.",
-                "You want to patch your weakest spots first."
+                "**Repertoire Priority first** (Most important moves first, then Box) *(Default)*",
+                "Highest **Prio** moves first, then lowest Leitner box.",
+                "You want to focus on the lines you'll face most often."
               ],
               [
-                "Repertoire Priority first",
-                "Most important / common moves first, then Leitner box.",
-                "You want to prioritize the lines you will face most often."
+                "**Lowest Box first** (Weakest cards first, then Repertoire Priority)",
+                "Weakest cards (lowest Leitner box) first, then highest **Prio**.",
+                "You want to patch your weakest spots first."
               ]
             ]
           }
         }
       ],
-      "related": [
-        "levels",
-        "srs_leitner",
-        "hole_finder"
-      ],
-      "public_only": false,
-      "sidebar_title": "Priorities & Target Elo"
+      "sidebar_title": "Priorities & Elo Brackets",
+      "summary": "Priorities use Lichess game frequencies for your chosen Elo bracket to score which positions and moves matter most in your repertoire. Scores run from 0% to 100%, though they aren't strict game odds—each active choice on your turn keeps 100%, and transpositions keep only the highest incoming score.",
+      "title": "Move Priorities & Lichess Elo Brackets"
     },
     {
-      "id": "srs_leitner",
       "category": "training_srs",
-      "title": "Spaced Repetition (Leitner Boxes) & Due Moves",
-      "summary": "The Leitner system schedules reviews at growing intervals: well-known moves return less often, while missed moves come back sooner.",
+      "id": "srs_leitner",
       "keywords": [
         "srs",
         "spaced repetition",
@@ -378,72 +468,171 @@
         "due moves",
         "interval",
         "review",
-        "limit"
+        "limit",
+        "session limit",
+        "alternate moves",
+        "mouse-slip",
+        "relaxed",
+        "custom",
+        "reset"
+      ],
+      "related": [
+        "quick_start",
+        "priorities",
+        "training_modes",
+        "creator_overview",
+        "game_review"
       ],
       "sections": [
         {
           "heading": "How Leitner Boxes Work",
           "paragraphs": [
-            "Every learned move sits in a Leitner box. Getting a move right promotes it to a higher box with a longer interval before its next review.",
-            "Making a mistake drops it back so you reinforce it again before it fades."
+            "New moves start outside the boxes and enter Box 1 on your first attempt—whether you get them right or wrong. Each correct review promotes a move up one box with a longer interval until it reaches Box 7, where correct reviews keep it in Box 7 on the Box 7 interval.",
+            "Making a mistake in any box (Boxes 2–7) resets the move straight back to Box 1. If you simply misclicked, click \"↩ Mouse-slip?\" before revealing the solution arrow to undo the mistake."
           ],
           "bullets": [
-            "The progress chart in the Trainer shows how many moves sit in each box.",
+            "The progress chart in the Trainer shows 3 totals: New, Due, and Learned (all non-due moves across Boxes 1–7 combined). To see exact counts and due moves for each box (1–7), open the Repertoire Creator and click the Stats button in its toolbar.",
             "Due moves are the highest-value part of training because they catch positions right before you forget them."
           ],
           "diagram": "leitner_boxes"
         },
         {
-          "heading": "Daily Due Review Limit",
+          "heading": "Session Due Review Limit",
           "paragraphs": [
-            "If you return after a break to a large backlog, you can cap the maximum number of due reviews per session in Settings (0 = Unlimited)."
+            "Returning after a break to a large backlog? Set a cap in Trainer Settings → Training Behavior → Daily & Session Limits using \"Max reviews per session\" (default: 0 = Unlimited). This limit resets when you close Opening Fenix or switch profiles, so you can start another batch the same day. By contrast, \"Max new moves per day\" resets each calendar day."
+          ],
+          "bullets": [
+            "Always finish active variation (ON by default): Reaching the cap mid-line lets you finish the current variation before training pauses.",
+            "What counts: Only correctly answered due moves played from the normal prompt count toward the cap. Mistakes, retries after a mistake, and Free Training do not count."
           ]
         },
         {
-          "heading": "Interval Presets & Alternative Moves",
+          "heading": "Interval Presets",
           "paragraphs": [
-            "In Trainer Settings under Training Behavior, you can tune how the Leitner system behaves:"
+            "Choose your review pace in Trainer Settings → Training Behavior using Interval Preset. You can pick a built-in preset or use Custom to configure each box yourself:"
           ],
           "bullets": [
-            "Interval Preset: Choose between Standard (Leitner 7-Box), Relaxed (longer intervals), or Custom.",
-            "Alternative Move Policy: When a position has multiple valid repertoire moves, choose whether playing another valid move has no penalty (recommended), keeps the current box, or counts as a mistake."
+            "Custom: Set each box (1–7) individually in Minutes, Hours, Days, or Months (1 month = 30 days)."
+          ],
+          "table": {
+            "headers": [
+              "Box",
+              "Standard (default)",
+              "Relaxed (Long-term)"
+            ],
+            "rows": [
+              [
+                "Box 1",
+                "5 min",
+                "10 min"
+              ],
+              [
+                "Box 2",
+                "1 day",
+                "2 days"
+              ],
+              [
+                "Box 3",
+                "3 days",
+                "7 days"
+              ],
+              [
+                "Box 4",
+                "9 days",
+                "20 days"
+              ],
+              [
+                "Box 5",
+                "21 days",
+                "60 days"
+              ],
+              [
+                "Box 6",
+                "63 days",
+                "180 days"
+              ],
+              [
+                "Box 7",
+                "180 days",
+                "365 days"
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Alternate Moves Policy",
+          "paragraphs": [
+            "In Trainer Settings → Training Behavior → Alternate Good Moves, choose how Alternate Moves Policy handles other active repertoire moves from the same position (any level) as well as strong non-repertoire moves found by Stockfish:"
+          ],
+          "bullets": [
+            "No penalty (default, recommended): Your piece snaps back with a \"GOOD MOVE\" banner—play the expected repertoire move to continue and advance normally.",
+            "Do not advance box: Same snap-back and banner. When you play the expected move, it stays in its current box (new moves still enter Box 1), resets its review timer for a full interval, and counts toward your session review limit.",
+            "Mark as mistake: Immediately resets the move to Box 1. Click \"↩ Mouse-slip?\" before showing the solution to undo it."
+          ]
+        },
+        {
+          "heading": "When Moves Become Due",
+          "paragraphs": [
+            "A few scheduling rules keep reviews smooth and predictable:"
+          ],
+          "bullets": [
+            "5-minute lookahead: Moves due within 5 minutes already count as due. With Standard Box 1 set to 5 minutes, newly learned or missed moves return right away in the same session (under Relaxed at 10 minutes, they wait about 5 minutes).",
+            "4:00 AM day cutoff: Daily intervals (Box 2+) align to 4:00 AM local time so reviews arrive cleanly the next day instead of drifting later every session. For example, promoting a move to Standard Box 4 (9 days) at 11:30 PM on Tuesday schedules it for Thursday at 4:00 AM nine days later.",
+            "Line sync: When a Box 2+ move is scheduled, nearby upcoming Box 2+ moves in the same unbranched line may be pulled slightly earlier—never pushed later—so you can review the line together."
+          ]
+        },
+        {
+          "heading": "Review Order, Other Modes & Reset",
+          "bullets": [
+            "Review order: In Trainer Settings → Training Behavior → Priority Order, choose whether due moves are sorted by repertoire priority or lowest box first.",
+            "Other modes: Free Training never changes your boxes or counts toward session limits. Online Game Review SRS impact is OFF by default—when turned on, it only adjusts already-learned moves and skips unlearned ones.",
+            "Reset progress: To wipe a repertoire's training history, use Trainer Settings → Repertoire Configuration → Reset training progress."
           ]
         }
       ],
-      "related": [
-        "quick_start",
-        "priorities",
-        "training_modes"
-      ],
-      "public_only": false,
-      "sidebar_title": "Spaced Repetition (SRS)"
+      "sidebar_title": "Spaced Repetition (SRS)",
+      "summary": "The Leitner system schedules reviews at growing intervals: well-known moves return less often, while missed moves come back sooner.",
+      "title": "Spaced Repetition (Leitner Boxes) & Due Moves"
     },
     {
-      "id": "training_modes",
       "category": "training_srs",
-      "title": "Training Modes & Variation Filter",
-      "summary": "Use Due Moves for maintenance, Learn New Moves for fresh material, Open Training for free drills, and the Variation Filter for focused prep.",
+      "id": "training_modes",
       "keywords": [
         "mode",
         "training",
         "training mode",
+        "due moves",
         "new moves",
         "learn",
         "open training",
         "filter",
         "variation filter",
         "auto-next",
+        "auto-continue",
         "automatic",
         "intro",
         "lead-up",
+        "lead-up animation",
+        "variation intro",
         "skip intro",
+        "session refresher",
         "turbo",
+        "turbo slide",
         "instant",
         "session"
+      ],
+      "related": [
+        "srs_leitner",
+        "quick_start",
+        "mistakes_lichess",
+        "game_review"
       ],
       "sections": [
         {
           "heading": "Overview of Modes",
+          "paragraphs": [
+            "Tip: A brand-new repertoire with no learned or due moves opens in Learn New Moves automatically. When you quiz mistakes from Online Game Review, a temporary review mode turns on and disables Learn New Moves and the Variation Filter until you exit."
+          ],
           "table": {
             "headers": [
               "Mode",
@@ -451,35 +640,53 @@
             ],
             "rows": [
               [
-                "Due Moves",
-                "Regular spaced-repetition review of everything scheduled for today."
+                "Due Moves (default)",
+                "Reviews overdue moves plus moves due within the next 5 minutes in your active Level, so newly learned or missed moves reappear quickly. The daily/session limit defaults to Unlimited (adjustable in Settings)."
               ],
               [
-                "Learn New Moves",
-                "Guided introduction of unseen moves with solution arrows and comments."
+                "Learn New Moves (🧠, shortcut L)",
+                "Introduces unseen moves in your active Level with the solution arrow, Creator drawings (on by default), and notation comments. Correct moves enter spaced repetition at Box 1 (updating your Elo). Mistakes still reset the move to Box 1 and cannot be undone with Misclick? because the solution arrow is already shown."
               ],
               [
                 "Open Training",
-                "Free practice of lines without altering your regular SRS schedule."
+                "Temporary, unscheduled practice launched from its own Login-screen profile (see below)."
               ]
             ]
           }
         },
         {
-          "heading": "Variation Filter & Auto-Next",
+          "heading": "Open Training (Free Practice Profile)",
           "paragraphs": [
-            "Use the Variation Filter at the top of the Trainer to restrict learning and reviews to a specific branch.",
+            "Open Training is a separate profile on the Login screen—not a mode toggle inside your regular profile."
+          ],
+          "bullets": [
+            "Setup: Choose a Repertoire, Level (defaults to All Levels), Variation, and Comment Language; your choices are remembered between launches. Reopen the setup dialog anytime from Filter ▾ or the profile menu → Customize Training.",
+            "How it works: Your regular spaced-repetition schedule is untouched, Learn New Moves is disabled, and daily limits do not apply.",
+            "Progress: Correct moves are removed from the current drill, while missed moves stay in the queue. Re-running setup resets your temporary progress for that repertoire."
+          ]
+        },
+        {
+          "heading": "Variation Filter & Auto-Continue",
+          "paragraphs": [
+            "Click Filter ▾ in the top-right bar of the Trainer to pick a branch from the variation menu (with a mini-board preview) and limit training to that branch. While filtered, the main progress chart tracks that branch, while the repertoire tab mini-donut keeps showing the whole repertoire.",
             "This is ideal when learning a brand-new line from scratch or preparing for a specific opponent before a game."
           ],
           "bullets": [
-            "Enable Auto-Next to jump straight to the next due task when a line finishes.",
-            "Remember to clear the filter afterward to resume full-repertoire training."
+            "Auto-Continue (⚡ button, shortcut A; off by default): When enabled, jumps to the next line after a short delay (adjustable in Settings) once a line ends. Works in every mode—Due Moves, Learn New Moves, Open Training, and Online Game Review. Moves within the same line always advance automatically even when Auto-Continue is off.",
+            "Effect on Skip Intro & Learn New Moves: While a Variation Filter is active, your Skip Intro settings and Turbo Slide are bypassed—moves inside the filtered branch jump straight to the branch start, while lead-up moves before it play from move 1. In Learn New Moves, any unseen lead-up moves leading into the branch are quizzed before moves inside it.",
+            "Clearing the filter: Click the active filter button and select All [Repertoire], or switch to another repertoire, to resume full-repertoire training."
           ]
         },
         {
           "heading": "Skip Intro (Lead-up Modes in the Trainer)",
           "paragraphs": [
-            "In Trainer Settings you can control when the moves leading up to the start of a variation are skipped automatically:"
+            "Open Settings (⚙️ or Ctrl+,) → Training Behavior → Lead-up Animation (Variation Intro) to control when opening moves before a variation starts are skipped:"
+          ],
+          "bullets": [
+            "Skip Intro (Review): Applies to Due Moves reviews (see the modes table above).",
+            "Show intro at least 1× per session (Session Refresher): On by default whenever Skip Intro (Review) is not Off. Even with Always Start at Variation or By Lead-up Mastery, a variation still plays from move 1 the first time it appears in a session. Uncheck this option to skip on the very first view too.",
+            "New Moves Behavior: Controlled separately for Learn New Moves. It defaults to Always play from move 1, ignoring Skip Intro (Review). Switch to Follow Review Setting or Always start at variation (which also bypasses the once-per-session refresher) if you prefer to jump straight in.",
+            "Skip Style: Choose Instant Jump to Variation Start (default) or Turbo Slide (Fast-forward). Click the board during any animation to finish it immediately."
           ],
           "table": {
             "headers": [
@@ -489,45 +696,36 @@
             "rows": [
               [
                 "Off (Always from move 1)",
-                "Play every task starting from the initial position."
+                "Plays lead-up moves from the initial position when no Variation Filter is active (click the board to skip the animation; skipped automatically if you are already inside the variation)."
               ],
               [
-                "By Lead-up Mastery (Leitner Box)",
-                "Skips lead-up moves once you have mastered them in the Leitner system."
+                "By Lead-up Mastery (Leitner Box) [default]",
+                "Skips once all of your own lead-up moves reach your Target Leitner Box (default Box 3). Opponent moves are ignored, and it never skips if you have no moves before the variation starts (such as a Black variation after 1. e4)."
               ],
               [
                 "Once per Active Session",
-                "Plays the lead-up once per session and skips it afterward."
+                "Plays the lead-up once per variation, then skips it until you restart the app or switch profiles."
               ],
               [
                 "After N Times per Active Session",
-                "Skips to the variation start after you have played the lead-up N times."
+                "Shows the intro a set number of times (default 3) and skips from the next view onward. Counts automatic intro views per variation—not manual replays—and resets when you restart the app or switch profiles."
               ],
               [
                 "Always Start at Variation",
-                "Always skips the intro for maximum review speed."
+                "Skips the lead-up moves for maximum review speed (on every view after the first, or right away if Session Refresher is turned off)."
               ]
             ]
           },
-          "bullets": [
-            "Animation style: Choose between Instant jump to the variation start or Turbo animation."
-          ],
           "diagram": "skip_intro_flow"
         }
       ],
-      "related": [
-        "srs_leitner",
-        "quick_start",
-        "mistakes_lichess"
-      ],
-      "public_only": false,
-      "sidebar_title": "Modes & Variation Filter"
+      "sidebar_title": "Modes & Variation Filter",
+      "summary": "Use Due Moves for reviews, Learn New Moves for unseen moves, the Open Training profile for free drills, and the Variation Filter for focused prep.",
+      "title": "Training Modes & Variation Filter"
     },
     {
-      "id": "mistakes_lichess",
       "category": "training_srs",
-      "title": "Handling Mistakes, Stockfish & Lichess Analysis",
-      "summary": "When you miss a move, pause briefly to think why, then check the position with the Lichess button or built-in Stockfish analysis.",
+      "id": "mistakes_lichess",
       "keywords": [
         "mistake",
         "wrong",
@@ -537,45 +735,72 @@
         "engine",
         "analysis",
         "arrows",
-        "highlights"
+        "highlights",
+        "mouse-slip",
+        "undo",
+        "token",
+        "fairplay"
+      ],
+      "related": [
+        "training_modes",
+        "srs_leitner",
+        "creator_overview",
+        "game_review",
+        "faq_common"
       ],
       "sections": [
         {
           "heading": "What to Do After a Wrong Move",
           "paragraphs": [
             "Spend a few seconds thinking about why your move was worse than the repertoire move—that quick reflection is what builds lasting understanding.",
-            "Then click the Lichess button to inspect the position and see how your opponent punishes the inaccuracy."
+            "Click the Lichess button (or press O) to open the position in your browser. Because wrong moves snap back right away in the Trainer, Lichess loads the position before your wrong move—replay your move there to see how your opponent punishes it."
           ],
           "bullets": [
-            "Avoid blindly guessing until the board accepts a move.",
-            "Pay attention to any repertoire comments or drawn arrows attached to the position."
-          ]
+            "Avoid blindly guessing: In normal training, your first wrong move immediately drops the move back to Box 1 (default 5-minute interval; skipped in Free Training)—later guesses add no extra penalty.",
+            "Misclicked? Click ↩ Mouse-slip? (Ctrl+Z) before clicking WRONG! SHOW SOLUTION. Revealing the solution removes the undo option, and Game Deviation Quiz has no mouse-slip undo.",
+            "Valid alternatives: Other active repertoire moves and strong Stockfish alternatives aren't counted as mistakes by default—you can change this in Trainer Settings."
+          ],
+          "table": {
+            "headers": [
+              "Training Mode",
+              "Saved Arrows & Highlights",
+              "After a Mistake / Showing Solution"
+            ],
+            "rows": [
+              [
+                "Learn New Moves",
+                "Appear automatically (when enabled)",
+                "Stay visible after a mistake"
+              ],
+              [
+                "Review mode",
+                "Stay cleared to keep the board clean",
+                "Clicking WRONG! SHOW SOLUTION draws only the solution arrow and leaves earlier comments visible, without saved drawings or the solution move's own comment"
+              ]
+            ]
+          },
+          "diagram": "mistakes_stockfish_flow"
         },
         {
-          "heading": "Stockfish & Lichess Token",
+          "heading": "Stockfish, Lichess Token & Fairplay",
           "paragraphs": [
-            "Opening Fenix supports a local Stockfish engine for instant evaluations and an optional Lichess connection for deeper lookups and online games."
+            "Live Stockfish analysis lives in the Repertoire Creator—not the Trainer. Click ▶ Start Analysis (or press E) to check positions using saved evaluations, Lichess Cloud Eval, and your local Stockfish engine. (From the Trainer, press O to open Lichess or switch to the Creator.)",
+            "Configure all three options below under Settings → Global Settings → Chess Engine, Lichess APIs & Fairplay."
           ],
           "bullets": [
-            "Set up or update Stockfish right from Settings.",
-            "Add a Lichess API token in Settings if you want enhanced online features.",
-            "Fairplay Protection: Configure engine fairplay safeguards under Settings → Chess Engine, Lichess APIs & Fairplay."
+            "Download or update Stockfish: One-click downloads and automatic update checks (once per launch, when enabled) cover official stable Stockfish Windows releases only. Third-party engines like Komodo or Lc0, forks, and Stockfish dev builds aren't auto-updated.",
+            "Lichess API token (optional): The Lichess button, Cloud Eval, and Online Game Sync all work without a token. Add a token for single-position Explorer lookups, faster bulk Lichess imports (higher—though still bounded—rate limits), and automatic Lichess username fill-in for Game Sync and Fairplay Lockout. Your token stays local and isn't included in Cloud Sync.",
+            "Fairplay Lockout (off by default): Locks the Repertoire Creator—and pauses Lichess syncing in Online Game Review—whenever a monitored Lichess account is playing any live game (rated or casual). It doesn't lock the Trainer or check Chess.com. Checks run when you open the Creator, close Creator Settings, click recheck, or sync games. To unlock settings mid-game, hold Change Settings (hold 5s) for 5 seconds."
           ]
         }
       ],
-      "related": [
-        "training_modes",
-        "game_review",
-        "faq_common"
-      ],
-      "public_only": false,
-      "sidebar_title": "Mistakes & Stockfish"
+      "sidebar_title": "Mistakes & Stockfish",
+      "summary": "When you miss a move, pause briefly to think why, then inspect the position on Lichess (O) or analyze it with Stockfish in the Repertoire Creator (E).",
+      "title": "Handling Mistakes, Stockfish & Lichess Analysis"
     },
     {
-      "id": "game_review",
       "category": "training_srs",
-      "title": "Online Game Review",
-      "summary": "Connect your Lichess or Chess.com games to see immediately where real games left your repertoire.",
+      "id": "game_review",
       "keywords": [
         "game review",
         "games",
@@ -586,17 +811,37 @@
         "analysis",
         "review"
       ],
+      "related": [
+        "hole_finder",
+        "mistakes_lichess",
+        "creator_overview"
+      ],
       "sections": [
+        {
+          "heading": "Before You Start: Setup & Sync Rules",
+          "bullets": [
+            "Enable it first: Online Game Review is off by default and unavailable in Free Training profiles. Open Settings → Trainer Settings → Online Games, turn it on, and add your Lichess or Chess.com usernames (your saved Lichess token account is added automatically unless you remove it). Once enabled, the button appears in the top bar and opens the Online Games & Deviations window.",
+            "What gets synced: Completed standard chess games from the last 6 months (default) in classical, rapid, and blitz (bullet and daily are off by default). The app also checks for new games automatically in the background at most once every 15 minutes. Moving the start date forward automatically clears older cached games and deviations.",
+            "Matching rules: Only the first 15 moves (30 half-moves) are checked. A game must stay in your active repertoire for at least 2 half-moves (1 move by each side, e.g., 1. e4 e5) before a deviation is flagged—earlier deviations appear as Unmatched. When multiple same-color repertoires match, the deepest match wins (ties favor Your Deviation, then Opponent Deviated, then In Book)."
+          ]
+        },
         {
           "heading": "From Real Games Back to Your Repertoire",
           "paragraphs": [
             "Game Review compares your recent Lichess and Chess.com games against your active repertoires.",
-            "You can immediately see whether you forgot a learned move or your opponent played a surprise you have not covered yet."
+            "Each game is checked against all active moves in your profile's enabled repertoires up to your active level—including moves you haven't practiced yet. Moves in a higher level of the same repertoire count as In Book and aren't flagged as deviations."
           ],
           "diagram": "game_review_flow"
         },
         {
-          "heading": "The 3 Tabs in Game Review",
+          "heading": "The 3 Tabs in Online Games & Deviations",
+          "bullets": [
+            "Manual sync: Click Sync Now in the header to pull your latest games. If no accounts are added yet, nothing happens—and any sync errors are shown only in Settings → Trainer Settings → Online Games.",
+            "Adding opponent replies: To add an opponent's surprise reply, double-click the game in Recent Games to open it on Lichess or Chess.com, find the move there, and enter it manually in the Creator (there is no direct link to the Creator yet).",
+            "Quiz & SRS rules: Wrong guesses carry no mistake penalty. If you enable SRS updates in Settings, unlearned moves are skipped—only already-learned moves are updated. Playing the right move marks the item Resolved and applies your configured Leitner box update (default: Box 2) to an already-learned move—even if you guessed wrong first or revealed the solution arrow.",
+            "Accept, Dismiss & Reopen: Drilling a move correctly marks it Resolved, though a newer game deviating there reopens it automatically. Clicking Accept my move or Dismiss keeps that position hidden for that expected repertoire move—even if you play a different off-book move there later—until you reopen it (turn on Show resolved, accepted & dismissed).",
+            "Clear History: Use Settings to remove synced games and deviation items for the current profile without affecting your repertoires or Leitner progress. (Moving the start date forward also clears older cached games and deviations automatically.)"
+          ],
           "table": {
             "headers": [
               "Tab",
@@ -605,7 +850,7 @@
             "rows": [
               [
                 "My Deviations",
-                "Interactive quiz queue of positions where you left your repertoire—ready to drill immediately."
+                "Interactive quiz queue of positions where you left your repertoire (without spoiling the expected move). Drills are practice-only by default—turn on SRS updates in Settings → Trainer Settings → Online Games if you want them to adjust Leitner boxes for moves you've already learned."
               ],
               [
                 "Opponent Sidelines",
@@ -613,29 +858,19 @@
               ],
               [
                 "Recent Games",
-                "Overview of your synced online games and where each game left your repertoire."
+                "Your 50 newest synced games with platform, opponent, time control, repertoire, result, and a status badge (Your Deviation, Opponent Deviated, In Book, or Unmatched). Exact deviation moves are not shown here yet—double-click a row to open the game online."
               ]
             ]
-          },
-          "bullets": [
-            "Click Sync Now in the top-right corner to pull your latest games.",
-            "Add missing opponent replies directly in the Creator to keep your repertoire current."
-          ]
+          }
         }
       ],
-      "related": [
-        "hole_finder",
-        "mistakes_lichess",
-        "creator_overview"
-      ],
-      "public_only": false,
-      "sidebar_title": "Online Game Review"
+      "sidebar_title": "Online Game Review",
+      "summary": "Sync your Lichess and Chess.com games to spot off-book games in the Online Games & Deviations window and drill your deviations (practice-only by default).",
+      "title": "Online Game Review"
     },
     {
-      "id": "creator_overview",
       "category": "creator",
-      "title": "Repertoire Creator & Editing Levels",
-      "summary": "Use the Creator to manage moves, comments, arrows, cover art, and your repertoire's level structure.",
+      "id": "creator_overview",
       "keywords": [
         "creator",
         "editor",
@@ -645,46 +880,105 @@
         "add level",
         "edit level",
         "identity",
-        "repertoire identity"
+        "repertoire identity",
+        "highlights",
+        "delete level",
+        "candidate moves",
+        "rep. control",
+        "shortcuts"
+      ],
+      "related": [
+        "levels",
+        "priorities",
+        "hole_finder",
+        "rep_control",
+        "transpositions",
+        "imports_exports"
       ],
       "sections": [
         {
           "heading": "What You Can Do in the Creator",
           "paragraphs": [
-            "Click the Creator button (✏️) in the Trainer to jump straight into the editor, where you can view and shape the entire repertoire tree."
+            "Click the Creator button (✏️) in the Trainer (or press C) to open the editor and shape your repertoire tree. Note: this button always opens at — or resets an already-open Creator window back to — the starting position, not your current Trainer move."
           ],
           "bullets": [
-            "Add, remove, rename, or reorganize moves and variations.",
-            "Write annotations and draw colored arrows/highlights to explain key ideas.",
-            "Manage course metadata, player color, priority Elo, cover image, and Levels under Repertoire Identity & Levels.",
-            "Press F1 inside the Creator anytime to jump straight back to this page.",
-            "Candidate Moves table (Move, Prio, Pos-Prio, Comment, Level, Active) plus the 3 audit tabs: Search Mode, Transpositions, and Repertoire Control."
-          ]
+            "Add, remove, and manage moves — Play any legal move on the board to add it (details save automatically). Right-click a move in Candidate Moves to delete it (showing affected moves and positions first), toggle it Active or Inactive (updates priorities and levels), assign a move symbol (!, ?, !!, ??, !?, ?!), or change its Level (single move or including sub-lines, while protecting stronger shared transpositions). Chess moves can't be renamed or dragged into a custom order; instead, add up to 3 custom variation names in the Details tab (with 💡 opening-name suggestions).",
+            "Comments, arrows, and highlights — Write plain-text comments (auto-saved, with spell check, eval symbols, and optional Google Translate support) in Details. Draw on the board by right-click dragging for arrows or right-clicking a square for highlights. Default colors are green (plain), red (Alt), yellow (Ctrl), blue (Shift), and orange (Ctrl+Alt or Shift+Alt). Left-clicking doesn't clear drawings in the Creator, and drawings stay synced across all comment languages for that position.",
+            "Repertoire Identity & Levels — Click ⚙ Settings in the Creator toolbar to jump straight to Repertoire Identity & Levels. There you can rename the course, edit its description (with spell check), set Comment Language, choose Your Color (note: changing color doesn't immediately flip an already-open Creator board), set Prio-Score ELO (Low, Mid, High, or Masters — picks the Lichess group used for move priorities, separate from a level's Trainer Target Elo), upload a cover image (PNG/JPG), view course stats, manage Levels, or permanently delete the repertoire in the Danger Zone.",
+            "Toolbar & file drop — The top bar gives quick access to Active Repertoire, ⚙ Settings, Variation Tree, Lichess, Resources, and Statistics (you can also drag and drop .pgn or .zip files onto the Creator).",
+            "Candidate Moves table — Shows Move, Prio, Pos-Prio, Comment, and Level, always sorted highest Prio first. A 6th Active column appears only on your turn when there are 2 or more candidate moves (it's hidden on opponent turns and single-move positions). Toggle Show Move Arrows in the header for priority-scaled arrows, and see Priorities for how Prio and Pos-Prio work (on opponent turns, Pos-Prio shows Lichess frequency or relative share).",
+            "Bottom-right tabs — Fresh installs show Details (comments, eval symbols, translation, and up to 3 variation names), Analysis, and Transpositions by default. Search Mode (Hole Finder) and Rep. Control are hidden by default. Click the + tab at the right end of the tab bar (or open Settings → Creator → Workspace & Editor) to show or hide tabs; right-click any tab to hide it. At least one tab always stays visible."
+          ],
+          "diagram": "creator_workspace_layout"
         },
         {
           "heading": "Adding or Adjusting Levels",
           "paragraphs": [
-            "When adding a level, pick a name (for example, Main Lines), set a target Elo for the Trainer, and choose where it sits in the level order.",
-            "You can optionally let the new level take over existing moves so your hierarchy stays clean."
+            "New repertoires start with 3 levels — Basics, Deep Theory, and Reference and Explanations (all at 1500 Elo). Click Add Level to enter a name, a Target Elo for Trainer progression (default 1500 — separate from Prio-Score ELO under Repertoire Identity), and where it sits in the level order. A live preview shows the result before you save.",
+            "If you place the new level at the end of the list, it always starts empty and the takeover option is hidden. Only when inserting at or before an existing level can you choose \"Take over moves\" (checked by default): existing moves at that slot move into the new level while the shifted old level becomes empty, and higher levels shift up by 1. Uncheck it to start the new level empty and shift those existing moves up by 1 instead."
+          ],
+          "bullets": [
+            "Editing & reordering — Use the row buttons in Level Structure to rename (✏️), edit Target Elo (🎯), or delete (🗑️) a level. Double-clicking cells doesn't edit them, and existing levels can't be reordered after creation.",
+            "Deleting a level — You can't delete the last remaining level. When deleting any lower level (such as Level 1), you must reassign its moves to another level — bulk deletion isn't available. The option to permanently delete a level's moves (plus lines that only follow from them) appears only when deleting the highest level. Higher levels and active profile levels shift down by 1."
           ]
+        },
+        {
+          "heading": "Creator Shortcuts",
+          "paragraphs": [
+            "Use these keyboard shortcuts while working inside the Creator:"
+          ],
+          "table": {
+            "headers": [
+              "Shortcut",
+              "Action"
+            ],
+            "rows": [
+              [
+                "F1",
+                "Open this help page"
+              ],
+              [
+                "Left / Right",
+                "Previous / next move"
+              ],
+              [
+                "Up / Down",
+                "Previous / next variation"
+              ],
+              [
+                "E",
+                "Toggle Stockfish"
+              ],
+              [
+                "F",
+                "Flip board"
+              ],
+              [
+                "T",
+                "Variation Tree"
+              ],
+              [
+                "O",
+                "Lichess"
+              ],
+              [
+                "Ctrl+,",
+                "Settings"
+              ]
+            ]
+          }
         }
       ],
-      "related": [
-        "levels",
-        "hole_finder",
-        "imports_exports",
-        "transpositions"
-      ],
-      "public_only": false,
-      "sidebar_title": "Creator & Editing Levels"
+      "sidebar_title": "Creator & Editing Levels",
+      "summary": "Use the Creator to manage moves, comments, arrows, cover art, and your repertoire's level structure.",
+      "title": "Repertoire Creator & Editing Levels"
     },
     {
-      "id": "hole_finder",
       "category": "creator",
-      "title": "Search Mode (Hole Finder) – All 5 Modes Explained",
-      "summary": "Search Mode audits your repertoire with five specialized modes: missing opponent moves, unanswered dead ends, level promotions, level demotions, and level health.",
+      "id": "hole_finder",
       "keywords": [
         "hole",
+        "holes",
         "hole finder",
         "gap",
         "gaps",
@@ -698,13 +992,28 @@
         "level promotion",
         "level demotion",
         "level health",
+        "isolated moves",
+        "structural gaps",
         "threshold",
+        "cumulative reach",
         "max ply",
-        "ignored"
+        "ignored",
+        "blunder rule",
+        "safely fix all"
+      ],
+      "related": [
+        "creator_overview",
+        "transpositions",
+        "priorities",
+        "levels"
       ],
       "sections": [
         {
           "heading": "All 5 Search Modes at a Glance",
+          "paragraphs": [
+            "Search Mode (the **HOLES** tab in Repertoire Creator) is hidden on fresh installs — enable it from the **`+` tab menu** (or workspace settings). It opens on an **Overview** screen with all five modes and shared filters, and running any mode switches to the **Results** view.",
+            "This is separate from the *Transpositions* tab's \"Search Modes\". If your Lichess data coverage is missing or low, a warning banner lets you open the Task Center to download more."
+          ],
           "table": {
             "headers": [
               "Search Mode",
@@ -714,8 +1023,8 @@
             "rows": [
               [
                 "Missing Opponent Moves",
-                "Frequent opponent replies from Lichess data that are missing from your repertoire.",
-                "Filling practical gaps above a chosen popularity threshold (e.g., ≥ 1% or Top 50)."
+                "Missing opponent replies whose **cumulative reach probability** from move 1 meets your threshold (assuming you play your repertoire moves and opponents follow Lichess frequencies). Positions without cached Lichess data are skipped.",
+                "Filling practical gaps (default **≥ 1.0%**, or **All (Top 50)**)."
               ],
               [
                 "Unanswered Moves",
@@ -724,17 +1033,17 @@
               ],
               [
                 "Level Promotion",
-                "Moves sitting in deeper levels whose priority is high enough to move up into a more important level.",
-                "Important lines ended up buried in Level 2 or 3."
+                "**Opponent moves only** in your selected level **and deeper** (Level 1 is excluded) that meet **Min. Pop.** — promoted straight to the level **right above** your selection (e.g., picking Level 2 scans Level 2+ and promotes directly to Level 1). Requires at least 2 levels.",
+                "When important opponent lines ended up buried in deeper levels."
               ],
               [
                 "Level Demotion",
-                "Rare, low-priority moves inside an important level that can be pushed to a deeper/reference level.",
-                "Keeping Level 1 focused and manageable."
+                "**Opponent moves only** from your first level **through** your selected level (your deepest level is excluded) at or below **Max. Pop.**, including moves with no frequency data — demoted straight to the level **right below** your selection. Requires at least 2 levels.",
+                "Keeping Level 1 and core levels focused and manageable."
               ],
               [
                 "Level Health",
-                "Structural gaps and isolated moves in the level tree (a position is reachable at Level X, but has no reply at Level ≤ X).",
+                "Two checks on your active repertoire: **(1) Structural gaps** — a position on your turn reachable at a higher-priority level (e.g., Level 1) where all stored replies sit in deeper levels (dead ends with *zero* replies are not flagged here; use *Unanswered Moves*); **(2) Isolated moves** — an active move (yours or your opponent's) assigned to a higher-priority level (e.g., Level 1) that can only be reached through a deeper level (e.g., Level 2+).",
                 "After major edits, imports, or manual level changes."
               ]
             ]
@@ -744,124 +1053,150 @@
         {
           "heading": "Filters & Settings",
           "bullets": [
-            "Variation & Max Ply: Scope the scan to a specific subtree or the first N half-moves.",
-            "Popularity Threshold: Controls how common an opponent move must be on Lichess to appear under Missing Opponent Moves (e.g., Top 50 or ≥ 1%).",
-            "Settings Gear: Configure Engine Depth, recommendation rules, and ignored positions."
+            "**Variation & \"Up to move:\":** *Variation* filters by your assigned variation tags (1–3). **Up to move:** uses fixed presets from **≤ 5** to **≤ 20 moves** plus **All Moves** (not a custom half-move number). Changing either filter re-scans immediately in *Unanswered Moves* and *Level Health*, but in the other three modes you need to click **Search** again. Filter choices stay synced between Overview and Results.",
+            "**Popularity Threshold (`Min. Pop.` / `Max. Pop.`):** Measures **cumulative reach probability** from move 1 — not how often an opponent picks the reply at that single position (for example, a 10% position × a 5% reply = **0.5%**, so it is hidden at the default **1.0%** setting). In **Missing Opponent Moves**, choose **All (Top 50)** or **0.1%–10.0%** (default **1.0%**). The same threshold also powers **Level Promotion** (**Min. Pop.:** moves at or above the threshold) and **Level Demotion** (**Max. Pop.:** moves at or below it, including moves with no frequency data), without *Top 50*. It is hidden in **Unanswered Moves**. If your active Elo bracket has no cached Lichess data, Search Mode falls back to another available rating range and shows a notice.",
+            "**Settings Gear / \"Rules\" Button:** Open it via the **gear icon** in the **Results** header (or **Rules** on the *Missing Opponent Moves* card on Overview). **Engine Depth** (default **18**) and **Recommendation Rules** apply *only* to Missing Opponent Moves: the **blunder rule (eval loss)** runs first (enabled by default at **≥ 2.00 pawns**, recommending your deepest level with **★**), before per-level popularity thresholds (defaults: **L1 1.0%, L2 0.5%, L3 0.1%, L4+ 0.05%**). Without a configured engine, only popularity rules run. **Ignored positions** shows a count and a **Reset** button to clear ignored entries at once (there is no list to restore individual positions)."
+          ]
+        },
+        {
+          "heading": "Taking Action & Fixing Issues",
+          "bullets": [
+            "**Add Missing Moves (`+ L1`, `+ L2`, …):** Adds the reply (★ marks the recommended level), removes the row, and switches to the **Analysis** tab (enabling it if hidden).",
+            "**Answer Dead Ends (`Find answer →`):** Jumps straight to the position in the **Analysis** tab (enabling it if hidden).",
+            "**Ignore (`×`):** Ignoring a position is **per-mode** across all 5 Search Modes and Transpositions — hiding it in one mode does **not** hide it in any other mode. A **5-second Undo** bar appears right after ignoring; later, use **Reset** in Settings to restore ignored positions.",
+            "**Promote / Demote Rows:** Click a row to preview it on the board without leaving Search Mode. Applying a change runs with **no automatic backup**: promotions also pull up the earlier moves needed to reach the line (plus forced single-move follow-ups), and all affected rows clear from the list.",
+            "**Level Health Repairs:** **Group by root causes** is on by default so you aren't overwhelmed by follow-up isolated moves. Per-row fixes run **without** an automatic backup. **Safely fix all** creates a backup first and defaults to **\"Review gaps manually (only fix isolated moves)\"**, leaving structural gaps untouched unless you choose a gap-repair option."
           ]
         }
       ],
-      "related": [
-        "creator_overview",
-        "transpositions",
-        "priorities",
-        "levels"
-      ],
-      "public_only": false,
-      "sidebar_title": "Search Mode (Hole Finder)"
+      "sidebar_title": "Search Mode (Hole Finder)",
+      "summary": "Search Mode (the HOLES tab) audits your repertoire with five specialized modes: missing opponent moves, unanswered dead ends, level promotions, level demotions, and level health.",
+      "title": "Search Mode (Hole Finder) – All 5 Modes Explained"
     },
     {
-      "id": "transpositions",
       "category": "creator",
-      "sidebar_title": "Transpositions Tab",
-      "title": "Transpositions Tab & Search Modes",
-      "summary": "A transposition happens when a different move order leads back into a position already prepared in your repertoire. This tab offers four views and search modes.",
+      "id": "transpositions",
       "keywords": [
         "transposition",
         "transpositions",
         "move order",
+        "1-move",
         "deep search",
         "2-move scan",
         "saved",
+        "prio",
         "pos-prio",
         "quality",
-        "engine depth"
-      ],
-      "sections": [
-        {
-          "heading": "What Is a Transposition?",
-          "paragraphs": [
-            "Many openings can be reached through different move orders. Instead of memorizing the same ideas twice, the Transpositions tab automatically discovers paths back into positions you already prepared."
-          ],
-          "diagram": "transposition_paths"
-        },
-        {
-          "heading": "All 4 Search & View Modes",
-          "table": {
-            "headers": [
-              "Mode / Button",
-              "Scope",
-              "What It Finds"
-            ],
-            "rows": [
-              [
-                "Immediate 1-Move",
-                "Current position (automatic)",
-                "A single move that lands directly inside an existing repertoire position."
-              ],
-              [
-                "Deep Search",
-                "Current position (local)",
-                "Searches for 3-, 4-, or multi-move paths leading back into the repertoire from here."
-              ],
-              [
-                "2-Move Scan",
-                "Entire repertoire (global)",
-                "Scans the whole repertoire for 1- and 2-move transpositions (opponent deviates, your reply transposes back), sorted by frequency."
-              ],
-              [
-                "Saved",
-                "Cached results",
-                "Instantly displays previously found, not-yet-added transpositions without re-scanning."
-              ]
-            ]
-          }
-        },
-        {
-          "heading": "Columns & Engine Depth",
-          "bullets": [
-            "Move / Sequence: The move or multi-move path leading back into your repertoire.",
-            "Prio & Pos-Prio: Move frequency and target position priority.",
-            "Quality (depth ≥ 2): Stockfish tactical check verifying whether a 2+ move transposition is sound.",
-            "Add to Level: Pick the target level directly when adding a transposition.",
-            "Settings Gear (Engine Depth 15–30): Controls how thoroughly Stockfish verifies 2-move transpositions."
-          ]
-        }
+        "engine depth",
+        "stockfish"
       ],
       "related": [
         "creator_overview",
         "hole_finder",
         "priorities",
-        "levels"
+        "levels",
+        "rep_control"
       ],
-      "public_only": false
+      "sections": [
+        {
+          "heading": "What Is a Transposition?",
+          "paragraphs": [
+            "Many openings can be reached through different move orders. Instead of memorizing the same ideas twice, the Transpositions tab automatically spots immediate 1-move links from the current board and gives you on-demand scans for longer paths back into positions you already prepared."
+          ],
+          "diagram": "transposition_paths"
+        },
+        {
+          "heading": "Views & Scans in the Transpositions Tab",
+          "table": {
+            "headers": [
+              "View / Button",
+              "Scope",
+              "What It Does"
+            ],
+            "rows": [
+              [
+                "Immediate 1-Move",
+                "Current position (automatic)",
+                "Checks legal moves for whichever side is to move (you or your opponent) and lists single moves that land in an existing repertoire position, excluding moves already in your repertoire (even inactive ones)."
+              ],
+              [
+                "Deep Search",
+                "Current position (local, requires Stockfish)",
+                "Starts at 2 half-moves (1 move pair) from the current position and expands by 1 half-move (ply) with each click to find paths back into your repertoire."
+              ],
+              [
+                "2-Move Scan",
+                "Entire repertoire (opponent turns)",
+                "Scans your active, reachable opponent-turn positions for 1-ply (immediate) and 2-ply (opponent deviates, your reply leads back in) transpositions, skipping moves already in your repertoire (even inactive ones). Results appear grouped with 1-ply paths first, then 2-ply paths—not strictly sorted by frequency."
+              ],
+              [
+                "Saved (ON/OFF toggle)",
+                "Cached results",
+                "Shows previously found, not-yet-added transpositions (shared with Hole Finder and Maintenance) without re-scanning, and automatically removes lines once you add them. Turns OFF each time you reopen Creator. Leaving it ON during a 2-Move Scan also re-checks your saved candidates."
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Columns, Quality & Stockfish",
+          "bullets": [
+            "Move / Sequence: The single move or multi-move path leading back into your repertoire.",
+            "Prio & Pos-Prio: Pos-Prio is how often the move is played at that specific position (using Lichess data for your selected Elo bracket). Prio weights that frequency by how likely you are to reach the position in your games. Moves without Lichess data show \"<0.01%\"; Deep Search rows always show \"—\".",
+            "Quality (2+ half-moves): Shown only on multi-step transpositions, with different checks per mode. In 2-Move Scan, Stockfish checks only your reply at your Settings Gear depth, marking it \"🟢 Excellent\" or \"🟡 Solid\" (and hiding weaker replies). In Deep Search, Stockfish runs a quicker check (fixed depth 10) on both sides' moves along the path, marking lines \"🟡 Possible\" or \"🔴 with Errors\".",
+            "Without Stockfish: Deep Search refuses to run and opens the Stockfish setup prompt. 2-Move Scan still runs without prompting—if no stored evaluation exists, it accepts candidate moves and still labels them \"🟢 Excellent\" without verifying them. Set up Stockfish before relying on 2-Move Scan quality badges.",
+            "Settings Gear (Engine Depth 15–30, default 25): Controls how deeply Stockfish verifies this tab's 2-Move Scan only. It does not affect Deep Search (fixed depth 10), Hole Finder's Transpositions mode (separate setting, default 18), or Maintenance batch scans (separate setting, default 25)."
+          ]
+        },
+        {
+          "heading": "Adding Lines & Row Actions",
+          "bullets": [
+            "Add to Level: The split button highlights a recommended level (★) and hides lower levels that would create repertoire gaps (bumping rare first moves from Level 1 to Level 2).",
+            "Row Actions: Double-clicking a 1-Move or Deep Search row adds it right away using default level rules rather than the ★ suggestion, and right-click menus work on those rows only. Clicking or double-clicking a 2-Move Scan row simply jumps to that position and highlights the move.",
+            "Bulk \"Add 1-Move\": Whenever immediate 1-move transpositions are available, a footer button lets you add them all at once to their recommended levels after confirmation.",
+            "Gold Tab Highlight: While you're working on another Creator tab, the Transpositions tab label turns gold when the current position has a 1-move link waiting."
+          ]
+        }
+      ],
+      "sidebar_title": "Transpositions Tab",
+      "summary": "A transposition happens when a different move order leads back into a position already prepared in your repertoire. This tab highlights immediate 1-move links automatically and offers on-demand scans plus a saved cache.",
+      "title": "Transpositions Tab"
     },
     {
-      "id": "rep_control",
       "category": "creator",
-      "sidebar_title": "Repertoire Control",
-      "title": "Repertoire Control – Systematic Review",
-      "summary": "Repertoire Control walks systematically through every position in a chosen Level and Variation so you can review, update, and check off your repertoire with saved session progress.",
+      "id": "rep_control",
       "keywords": [
         "repertoire control",
+        "rep control",
         "control",
         "overhaul",
         "review",
+        "review level",
         "audit",
         "session",
         "progress",
+        "auto-mark",
+        "next unchecked",
         "check off"
+      ],
+      "related": [
+        "creator_overview",
+        "hole_finder",
+        "transpositions",
+        "levels"
       ],
       "sections": [
         {
           "heading": "How a Control Session Works",
           "paragraphs": [
-            "Instead of clicking randomly through your repertoire tree, Repertoire Control guides you step by step through every position in your selected scope."
+            "Instead of clicking randomly through your repertoire tree, Repertoire Control jumps you to the nearest unchecked position in your chosen scope. (This is a Creator audit tool, separate from daily Due Moves practice and Online Game Review.)",
+            "The tab is hidden by default on a fresh install: click + on the Creator panel tab bar to enable Rep. Control, or turn on ✅ Control (Variation Filtering) in Settings → Workspace & Editor."
           ],
           "bullets": [
-            "1. Select the Check Level and optionally narrow the scope to a specific Variation.",
-            "2. Start the session—the progress bar tracks checked / total positions and percentage.",
-            "3. Review moves, comments, or engine evaluations and mark each position as checked.",
-            "4. Pause anytime and resume right where you left off."
+            "1. Choose your Review Level (default: All Levels (1–99)) and optionally narrow Variation (default: All Variations). Levels are cumulative—picking Level 2 covers active moves reachable through Levels 1 and 2, skipping deactivated lines and higher-numbered levels. Both dropdowns lock once a session starts, even while paused; end the session to change them.",
+            "2. Start the session—your current board position is immediately marked reviewed. Opening Fenix tracks checked / total positions, remaining count, and percentage, plus a per-variation breakdown and ✅ marks on finished Candidate Move branches. Click Next Unchecked Position → to jump to the nearest unchecked position in scope.",
+            "3. Inspect moves, comments, or engine evaluations. Positions are marked reviewed automatically as soon as they appear on the board—there is no manual check-off or uncheck button. While a session is active and unpaused, this happens on every Creator tab, including out-of-scope sidelines (they show ✓ Position reviewed, without affecting your scope count).",
+            "4. Click Pause to browse freely without auto-marking positions (note: saving edits to comments or variation tags still marks a position reviewed). Your progress and locked filters are saved with the repertoire, but reopening the Creator or switching repertoires resets the board to the starting position and always restores the session as Paused. Unpause and click Next Unchecked Position → to continue.",
+            "Finishing & restarting: At 100%, clicking Next Unchecked Position → distinguishes filtered scopes from your full repertoire. If you filtered to a specific Review Level or Variation, Opening Fenix reports that the filtered scope is complete and keeps the session open. When All Levels and All Variations are selected, it prompts you to end the session (choosing No leaves it open at 100%). Ending a session resets progress to 0%, and a new session only counts positions reviewed during that new session."
           ],
           "diagram": "rep_control_flow"
         },
@@ -874,71 +1209,103 @@
           ]
         }
       ],
-      "related": [
-        "creator_overview",
-        "hole_finder",
-        "transpositions",
-        "levels"
-      ],
-      "public_only": false
+      "sidebar_title": "Repertoire Control",
+      "summary": "Repertoire Control (the Rep. Control tab) helps you systematically audit every active position in a chosen Review Level and Variation. Positions are marked reviewed automatically as you view them or save edits, with session progress you can pause and resume.",
+      "title": "Repertoire Control – Systematic Review"
     },
     {
-      "id": "imports_exports",
       "category": "imports_sync",
-      "title": "PGN / Course Imports & Exports",
-      "summary": "Import PGN files or full courses into your repertoire, and see why Lichess enrichment takes time on very large imports.",
+      "id": "imports_exports",
       "keywords": [
         "import",
         "export",
         "pgn",
         "course",
+        "chessable",
+        "zip",
+        "backup",
+        "book",
+        "pdf",
+        "textbook",
+        "notation",
+        "german",
         "lichess",
+        "token",
+        "to-do",
         "slow",
         "rate limit",
         "speed",
-        "download"
+        "download",
+        "tactics",
+        "puzzles",
+        "motives",
+        "model games",
+        "introductions"
+      ],
+      "related": [
+        "creator_overview",
+        "priorities",
+        "levels",
+        "profiles_repertoires",
+        "faq_common"
       ],
       "sections": [
         {
           "heading": "Importing & Exporting Files",
           "paragraphs": [
-            "Opening Fenix lets you import PGN files and courses as well as export your repertoire for backups, study books, or other chess tools."
+            "Manage imports and exports from **Creator Settings → Import & Export** (or open the Course Import Assistant from **Repertoire Selection → Import Course (PGN)**).",
+            "The Export dialog offers three formats: **PGN**, **Book** (HTML needs no extra software; PDF requires Microsoft Edge or Google Chrome), and **Whole Course as ZIP**—there is no `.db` export option. For portable, restorable repertoire backups, use the `.zip` backup export on the **Backups & Restore** page."
           ],
           "bullets": [
-            "Make sure the player color (White/Black) matches your repertoire during import.",
-            "Exported PGNs open cleanly in Lichess or any standard chess viewer."
+            "**Import options & drag-and-drop:** For single files, choose **Paste PGN Text**, **Choose PGN File**, or **Import drawings only from PGN** (adds arrows and square highlights to existing positions). Dropping a repertoire backup `.zip` onto the Creator window launches backup restore; dropping multiple `.pgn` files, a course `.zip`, or a single `.pgn` with no active repertoire opens the Course Import Assistant.",
+            "**Color check:** Double-check your repertoire color before importing, because neither importer verifies the PGN's moves against it. Single-PGN import keeps your active repertoire's color, while the Course Import Assistant guesses color from filenames (defaulting to White) and never changes an existing repertoire's stored color.",
+            "**Safety backups & level protection:** Importing into an existing repertoire creates a safety backup automatically first. Single-PGN import only upgrades a move's priority level (for example, Level 2 to Level 1) and never downgrades existing moves.",
+            "**Export compatibility:** For best compatibility with Lichess and other viewers, switch **Language** to **Standard (English)** before exporting PGNs—German profile notation exports German piece letters (D, T, L, S, =D) that Lichess rejects. Keep transposition truncation turned on (the default) for transposition-heavy courses, because **Show all moves (do not truncate)** can create huge files that freeze viewers. **Prepare Course for Sharing** automatically switches to English notation and enables truncation per level."
           ]
         },
         {
           "heading": "Course Import Assistant Categories",
           "paragraphs": [
-            "When importing course PGNs (e.g., Chessable), the assistant automatically classifies chapters into target categories that you can adjust before importing:"
+            "The Course Import Assistant is **experimental**—external courses (such as Chessable PGNs) vary widely, so always review its suggestions before importing. You can select multiple `.pgn` files, choose a `.zip` archive of PGNs, or drag and drop them into the dialog. Chapters are automatically sorted into 7 categories:"
+          ],
+          "bullets": [
+            "**Line overrides:** Use **Customize Lines** to reassign individual lines inside a chapter. Note that changing that chapter's target dropdown afterward clears any line-level overrides you made for it.",
+            "**Automatic sorting of puzzles & embedded extras:** Unless you override a line manually, detected puzzles (custom starting positions, puzzle keywords, or 'White/Black to play' prompts) go to `Tactics/Tactics.pgn` from any category except **Ignored**. Embedded model games and comment-only intro notes inside Level 1 or Level 2 chapters are also pulled out into `Model Games.pgn` and `Introductions from pgn import.pgn`.",
+            "**Defaults & re-importing:** By default, source files are copied into `Original PGNs/` and sub-variations are converted into move comments. New courses start with 3 default levels (Basics, Deep Theory, and Reference and Explanations), though import only populates Levels 1 and 2 (Level 1 wins if a move appears in both). Re-importing the same chapters appends duplicates to side PGN files, so avoid importing the same chapter twice."
           ],
           "table": {
             "headers": [
               "Category",
-              "Purpose"
+              "Where It Goes & Purpose"
             ],
             "rows": [
               [
                 "Quickstarter (Level 1)",
-                "Core main lines for a fast, playable foundation."
+                "Added to Level 1 — core main lines for a fast foundation."
               ],
               [
                 "Deep Theory (Level 2)",
-                "Deeper main lines and practical sidelines."
+                "Added to Level 2 — deeper main lines and practical sidelines."
               ],
               [
-                "Motives / Model Games",
-                "Typical strategic ideas, plans, and instructive games."
+                "Motives",
+                "Appended to `Typical Motives.pgn` in your repertoire folder — typical plans and ideas."
+              ],
+              [
+                "Model Games",
+                "Appended to `Model Games.pgn` in your repertoire folder — instructive reference games."
               ],
               [
                 "Puzzles",
-                "Tactical exercises included in the course."
+                "Appended to `Tactics/Tactics.pgn` in your repertoire folder — tactical exercises."
               ],
               [
-                "Intro / Ignored",
-                "Introductory chapters or lines you want to skip."
+                "Introductions",
+                "Appended to `Introductions from pgn import.pgn` (**not** skipped) — intro chapters and comment-only notes; unrelated to the Trainer's **Skip Intro** setting."
+              ],
+              [
+                "Ignored",
+                "Skipped completely — not imported anywhere."
               ]
             ]
           },
@@ -947,24 +1314,22 @@
         {
           "heading": "Why Does Lichess Enrichment Take Longer for Big Courses?",
           "paragraphs": [
-            "Lichess provides its database for free but limits how many positions an app can query per minute (rate limit).",
-            "For large courses, simply let Opening Fenix run in the background for a while after importing until priority and frequency stats finish loading."
+            "After importing, Opening Fenix can fetch Lichess move frequencies and calculate priority scores (how likely each position is to occur, used to order your Trainer queue—see **Priorities**). Because Lichess limits free API requests per minute, large courses take time:"
+          ],
+          "bullets": [
+            "**Safe to close—resumes automatically:** Progress saves continuously as positions finish. With the Lichess to-do list and startup auto-resume enabled (the defaults), closing Opening Fenix simply pauses enrichment and picks up where it left off next launch.",
+            "**Faster with a free API token:** Without a token, enrichment runs at about 15–30 requests per minute. Adding a free personal Lichess API token raises that to about 20–80 requests per minute and slows down automatically if rate limits hit.",
+            "**Built-in time savers:** Enrichment reuses cached Lichess data from your other local repertoires, skips positions far down unplayed lines with no recorded Lichess games, and queries the Masters database directly for very deep positions."
           ]
         }
       ],
-      "related": [
-        "creator_overview",
-        "priorities",
-        "faq_common"
-      ],
-      "public_only": false,
-      "sidebar_title": "PGN Imports & Exports"
+      "sidebar_title": "PGN Imports & Exports",
+      "summary": "Import PGN files or multi-chapter courses (experimental), export PGNs, books, or whole-course ZIP files, and see how background Lichess enrichment resumes automatically.",
+      "title": "PGN / Course Imports & Exports"
     },
     {
-      "id": "cloud_sync",
       "category": "imports_sync",
-      "title": "Cloud Sync & Backups",
-      "summary": "Sync your repertoires across devices safely—a local workspace keeps live SQLite databases protected from sync corruption.",
+      "id": "cloud_sync",
       "keywords": [
         "cloud",
         "sync",
@@ -975,35 +1340,132 @@
         "google drive",
         "database",
         "sqlite",
-        "local_workspace"
-      ],
-      "sections": [
-        {
-          "heading": "Safe Local Workspace (local_workspace)",
-          "paragraphs": [
-            "When Cloud Sync is enabled, Opening Fenix runs live SQLite databases inside local_workspace rather than directly inside your synced folder.",
-            "This prevents cloud clients from corrupting open WAL files or creating conflicting database copies."
-          ],
-          "bullets": [
-            "Keep automatic backups enabled so you can always restore an earlier snapshot.",
-            "Close the app normally so updates are synced back cleanly."
-          ],
-          "diagram": "cloud_sync_workspace"
-        }
+        "local_workspace",
+        "icloud",
+        "nextcloud",
+        "restore",
+        "conflict",
+        "offline",
+        "zip",
+        "sync inspector"
       ],
       "related": [
         "profiles_repertoires",
         "imports_exports",
         "shortcuts_support"
       ],
-      "public_only": false,
-      "sidebar_title": "Cloud Sync & Backups"
+      "sections": [
+        {
+          "heading": "Safe Local Workspace (local_workspace)",
+          "paragraphs": [
+            "Once Cloud Sync is set up—even when your cloud folder is temporarily offline—Opening Fenix keeps your live databases inside an app-managed local_workspace folder in your Opening Fenix data directory, never directly inside your cloud folder.",
+            "This keeps sync apps away from active database files so they cannot corrupt your data or create duplicate copies. Avoid editing or moving files inside local_workspace or cloud_sync manually. Multi-device edit conflicts are handled separately below."
+          ],
+          "bullets": [
+            "Repertoires are backed up automatically whenever you open the Trainer (there is no on/off toggle). Opening only the Repertoire Creator skips automatic backups, profiles are not backed up on a schedule, and the Original PGNs folder is excluded—use Settings → Backups & Restore for manual backups or portable .zip exports.",
+            "Changes upload automatically in the background and when you switch away from the app, while closing normally uploads anything left and frees your device lock. If your cloud folder was offline at launch—or you turned on Cloud Sync mid-session—closing skips the automatic upload, so click Sync Now in Settings → Storage & Data (or restart) before exiting."
+          ],
+          "diagram": "cloud_sync_workspace"
+        },
+        {
+          "heading": "Setup & What Syncs",
+          "paragraphs": [
+            "Cloud Sync is off by default. Turn it on from the Login screen's Cloud Sync button or in Settings → Storage & Data. Opening Fenix auto-detects Google Drive, OneDrive, Dropbox, iCloud Drive, and Nextcloud, or lets you pick any custom folder.",
+            "Synced data is stored as safe snapshots inside a cloud_sync folder. Choosing Disconnect copies your data back to your default local folder without deleting existing cloud files."
+          ],
+          "bullets": [
+            "Sync controls: Use Sync Now, Open Cloud Folder, Disconnect, or Sync Inspector in Settings → Storage & Data.",
+            "Status icon: The Trainer shows a top-right sync status icon when Cloud Sync is set up (the Repertoire Creator does not)."
+          ],
+          "table": {
+            "headers": [
+              "Item",
+              "Default",
+              "What syncs"
+            ],
+            "rows": [
+              [
+                "Repertoires (including Original PGNs)",
+                "Always on",
+                "Synced unless excluded per device in Sync Inspector."
+              ],
+              [
+                "Profiles & training progress",
+                "Always on",
+                "Includes profile settings."
+              ],
+              [
+                "Portable app settings",
+                "On",
+                "Shares general preferences while keeping device-specific ones local (engine path, sync folder, window layout, Lichess token, and auto-login profile)."
+              ],
+              [
+                "Custom spellcheck dictionary",
+                "On",
+                "Combines words from all your devices."
+              ],
+              [
+                "Stockfish evaluation cache",
+                "Off",
+                "Optional toggle in Settings → Storage & Data."
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Sync Timing, Conflicts, Sleep & Deletions",
+          "bullets": [
+            "Two devices at once: At launch, Opening Fenix checks for newer cloud data and marks your session active. If another device appears open, choose Retry, Open Anyway, or Exit.",
+            "Offline use & reconnecting: Keep training normally while your cloud folder is disconnected. Once it reconnects, click Sync Now (or restart) before closing so final changes upload.",
+            "Repertoire conflicts: During a normal two-way sync, the cloud version is kept and your local copy is backed up first—click Restore My Local Version if you want to push yours instead. During upload-only syncs, you can choose Cloud or Local. Recent overwritten cloud versions can be viewed in Cloud History inside Sync Inspector.",
+            "Profile conflicts: Profiles merge automatically per move, keeping your most recent review so training on two devices never wipes out your progress. During upload-only syncs, you can choose Merge, Cloud, or Local.",
+            "Laptop sleep: After wake, Opening Fenix waits for your cloud app to catch up and pauses auto-uploads if newer cloud data appears.",
+            "Deletions: Deleting a repertoire or profile removes it on other devices only if they have no unsynced local edits.",
+            "Crashes: After a crash, your local work stays safe in local_workspace."
+          ]
+        },
+        {
+          "heading": "Automatic & Manual Backups",
+          "bullets": [
+            "When they run: Repertoires are backed up automatically whenever you open the Trainer (there is no on/off toggle). Opening only the Repertoire Creator skips automatic backups, so open the Trainer periodically or take a manual backup.",
+            "What's included: Repertoires only (database, cover image, and resource PGNs). Original PGNs, PDFs, and exported files are excluded—even though Cloud Sync still syncs Original PGNs. Profiles have no scheduled backup or restore menu; profile backups are only created automatically during sync conflicts or merges.",
+            "Where they are saved: Inside a backups folder in your cloud folder when online, in local_workspace when offline, or in your default app data folder if Cloud Sync is not set up.",
+            "Manual backup & restore: Open Settings → Backups & Restore to create a manual backup, export or import a portable .zip backup (you can also drag a backup .zip onto the Creator), restore an earlier snapshot (a safety copy is saved first), or delete old backups.",
+            "How long they are kept: At least 7 snapshots are always kept per repertoire. Beyond that, Opening Fenix keeps backups according to the schedule below."
+          ],
+          "table": {
+            "headers": [
+              "Backup age",
+              "Snapshots kept per repertoire"
+            ],
+            "rows": [
+              [
+                "Past week",
+                "Every backup"
+              ],
+              [
+                "Past month",
+                "1 per week"
+              ],
+              [
+                "Past year",
+                "1 per month"
+              ],
+              [
+                "Older than 1 year",
+                "1 per year"
+              ]
+            ]
+          }
+        }
+      ],
+      "sidebar_title": "Cloud Sync & Backups",
+      "summary": "Sync your repertoires, profiles, training progress, and shared preferences safely across devices, and manage automatic and manual repertoire backups.",
+      "title": "Cloud Sync & Backups"
     },
     {
-      "id": "faq_common",
       "category": "faq",
-      "title": "Frequently Asked Questions (FAQ)",
-      "summary": "Quick answers to the most common questions—from training routines and level changes to Lichess imports and feedback.",
+      "id": "faq_common",
       "keywords": [
         "faq",
         "questions",
@@ -1014,68 +1476,106 @@
         "bug",
         "routine",
         "level",
-        "lichess"
+        "lichess",
+        "mistakes",
+        "undo",
+        "elo",
+        "token",
+        "github"
+      ],
+      "related": [
+        "quick_start",
+        "srs_leitner",
+        "mistakes_lichess",
+        "levels",
+        "imports_exports",
+        "shortcuts_support"
       ],
       "sections": [
         {
           "heading": "How should I structure my training?",
           "paragraphs": [
-            "I always recommend practicing due moves first, and if you have time left, learning a block of variations at once (about 20-50 moves) and practicing them immediately.",
-            "Follow this pattern a few times a week until you know your repertoire, and then just review due moves every few weeks."
+            "Build your repertoire by running this quick loop a few times a week:"
+          ],
+          "bullets": [
+            "Clear Due Moves first. When they run out, the button displays \"DONE!\".",
+            "Switch manually to Learn Mode (🧠 / shortcut L) to pick up a batch of new moves—about 20–50 moves is a good manual goal, and you can optionally set a daily new-move cap in Trainer Settings.",
+            "Switch back to Due Moves right after to drill those newly learned Box 1 moves—they're ready to practice immediately.",
+            "Expect frequent reviews at first: on the default Standard schedule, Boxes 1–4 come back quickly (5 min, 1 day, 3 days, and 9 days). Only mastered moves stretch to weeks or months—Boxes 5–7 space out to 21, 63, and 180 days (or 60, 180, and 365 days on Relaxed)."
           ]
         },
         {
           "heading": "What should I do if I get a move wrong?",
           "paragraphs": [
-            "Think briefly about why the move was wrong, and then use the Lichess button to see why your chosen move is bad."
+            "A wrong move snaps back and drops immediately to Box 1 (streak reset to 0, due again in 5 minutes on Standard intervals). See \"Mistakes & Lichess\" for details."
+          ],
+          "bullets": [
+            "If it was an accident: click \"↩ Mouse-slip?\" (or press Ctrl+Z) before clicking \"WRONG! SHOW SOLUTION\", which reveals the answer arrow and hides Undo.",
+            "To see why your move failed: click the Lichess button (shortcut O). It opens the position before your mistake, so replay your move there (opening Lichess keeps Undo available).",
+            "Good alternatives outside your main line: these follow your Alternate Move Policy (no penalty by default)."
           ]
         },
         {
           "heading": "How do I change the training level and when should I do it?",
           "paragraphs": [
-            "You can change the level in the Trainer settings under Repertoire Selection. You should increase the level once the previous level is solid and your own Elo exceeds the target Elo for that repertoire level."
+            "Go to Settings → Trainer Settings → Repertoire Configuration → Repertoire Selection. (If an opening is switched off, its level dropdown and Target Elo badge are hidden—toggle it back on first.)"
+          ],
+          "bullets": [
+            "When to move up: once your current level feels solid and your in-app Repertoire Mastery Elo (the 🎓 badge starting at 800, not your external rating) reaches or passes the next level's Target Elo.",
+            "Your progress is safe: changing levels keeps all your spaced-repetition progress and will not drop your displayed Mastery Elo.",
+            "Target Elo vs. Priority Elo: this Target Elo is separate from the Priority Elo bracket used for Lichess move priorities."
           ]
         },
         {
           "heading": "Will the Lichess import for big courses ever get faster?",
           "paragraphs": [
-            "We are limited by the Lichess server (who are absolute heroes for providing the data for free), and they have a limit on how many positions we can get per minute.",
-            "If the program ever gets big, I could set up a server, download the whole Lichess database there, and then the import would take seconds instead of hours. But that would consistently cost money, and then I would need to think about some kind of monetization or subscription, and I am not very interested in that.",
-            "For now, we have to be content with having to keep the program running for a while after a big course import."
+            "Opening Fenix fetches opening explorer statistics directly from Lichess's free servers (avoiding paid hosting or subscriptions), so imports are paced by Lichess's per-minute request limits."
+          ],
+          "bullets": [
+            "No need to keep the app open the whole time: progress saves automatically, and unfinished course imports are added to the Lichess To-Do list by default and resume shortly after your next launch.",
+            "Reused across courses: previously fetched positions are reused across courses to avoid duplicate requests.",
+            "Optional speedup: add a personal Lichess API token in Settings → Chess Engine, Lichess APIs & Fairplay (Lichess rate limits still apply).",
+            "Rate limits & token errors: if Lichess asks the app to slow down, progress is saved and the import retries automatically after a short cooldown. If your token becomes invalid or expired, the import stops (and pauses auto-queued To-Do imports for that session) until you fix or remove it."
           ]
         },
         {
-          "heading": "Do you want to report Bugs or suggest Changes to the Program?",
+          "heading": "How do I report a bug or suggest a feature?",
           "paragraphs": [
-            "The fastest way is right inside the app via the small bug icon in the top-right title bar (next to Minimize/Close) — you can describe the issue and send it in one click along with a sanitized diagnostics bundle.",
-            "For feature requests, questions, or community discussion, you can also join our Discord: https://discord.gg/TevW5Wfkc"
+            "For bugs, click the small bug icon in the top-right title bar (between ? Help and — Minimize)."
+          ],
+          "bullets": [
+            "Description & diagnostics: write a short description—diagnostic logs are attached by default, though you can uncheck that option before sending (you just need either a description or diagnostics enabled).",
+            "Privacy: tokens, API keys, and passwords are stripped automatically, though non-secret details like usernames or custom folder paths may remain.",
+            "If sending fails (for example, while offline): no file is saved automatically—click \"📦 Save ZIP\" and share it on Discord or GitHub Issues (https://github.com/Takais-Chess/Opening-Fenix/issues/new).",
+            "Feature requests, questions & community discussion: join our Discord: https://discord.gg/TevW5Wfkc"
           ]
         }
       ],
-      "related": [
-        "levels",
-        "quick_start",
-        "shortcuts_support"
-      ],
-      "public_only": false,
-      "sidebar_title": "Common Questions (FAQ)"
+      "sidebar_title": "Common Questions (FAQ)",
+      "summary": "Quick answers to the most common questions—from training routines, mistakes, and level changes to Lichess imports and bug reports.",
+      "title": "Frequently Asked Questions (FAQ)"
     },
     {
-      "id": "shortcuts_support",
       "category": "faq",
-      "title": "Shortcuts & Bug Reports",
-      "summary": "Press F1 anytime to open this handbook, or click the bug icon in the top-right title bar to submit a sanitized diagnostic report.",
+      "id": "shortcuts_support",
       "keywords": [
         "shortcut",
         "shortcuts",
         "hotkey",
         "f1",
+        "keybindings",
         "bug",
         "report",
+        "crash",
         "support",
         "diagnostics",
         "discord",
         "help"
+      ],
+      "related": [
+        "faq_common",
+        "quick_start",
+        "cloud_sync"
       ],
       "sections": [
         {
@@ -1087,24 +1587,94 @@
             ],
             "rows": [
               [
-                "Open Guide & Lookup",
-                "Press F1 or click the ? icon in the top-right title bar"
+                "Open this Handbook",
+                "Press F1 or click ? in the Trainer or Creator title bar (opens Levels from Trainer, or Creator Overview from Creator)"
               ],
               [
-                "Report a Bug / Diagnostics",
-                "Click the bug icon in the top-right title bar"
+                "Report a Bug / Export Diagnostics",
+                "Click the bug icon in the Trainer or Creator title bar (not shown in Login or Settings)"
               ],
               [
                 "Settings & FAQ",
-                "Click the gear icon (Settings) in the Trainer"
+                "Click the gear icon in Trainer, Settings in Creator, or press Ctrl+, (then open Help & About → FAQ for the quick FAQ)"
               ],
               [
                 "Customize shortcuts",
-                "Settings → Keybindings"
+                "Settings → Global Settings → Keybindings & Controls"
               ],
               [
                 "Submit a question",
-                "“Ask a Question” button at the bottom of this Handbook"
+                "“Ask a Question” button at the bottom of this Handbook (sends without logs or settings)"
+              ]
+            ]
+          }
+        },
+        {
+          "heading": "Keyboard Shortcuts & Keybindings",
+          "paragraphs": [
+            "Open Settings → Global Settings → Keybindings & Controls (or press Ctrl+, in Trainer or Creator) to remap actions or choose right-click board-drawing presets. F1 cannot be remapped—it always opens this Handbook in Trainer or Creator (other dialogs like Login and Settings have their own ? button)."
+          ],
+          "bullets": [
+            "Changes take effect immediately—no Save button needed. Press Esc to cancel recording, × to unbind, ↺ to reset one shortcut, or Reset All to restore defaults.",
+            "Trainer and Creator can share the same key. If two actions in the same workspace share a key, you'll see a warning banner instead of a block, and only the first action triggers.",
+            "Shortcuts pause while you're typing in a text field, using an open menu, or viewing a tour or overlay."
+          ],
+          "table": {
+            "headers": [
+              "Area",
+              "Action",
+              "Default"
+            ],
+            "rows": [
+              [
+                "Global",
+                "Open Settings",
+                "Ctrl+,"
+              ],
+              [
+                "Trainer",
+                "Primary action",
+                "Space"
+              ],
+              [
+                "Trainer",
+                "Undo mouse slip",
+                "Ctrl+Z"
+              ],
+              [
+                "Trainer",
+                "Toggle Learn Mode / Auto-Continue",
+                "L / A"
+              ],
+              [
+                "Trainer",
+                "Flip board / Open on Lichess / Open Creator",
+                "F / O / C"
+              ],
+              [
+                "Creator",
+                "Previous / Next move",
+                "Left / Right"
+              ],
+              [
+                "Creator",
+                "Previous / Next variation",
+                "Up / Down"
+              ],
+              [
+                "Creator",
+                "Toggle engine / Flip board / Variation tree",
+                "E / F / T"
+              ],
+              [
+                "Creator",
+                "Open on Lichess / Clear drawings",
+                "O / (unbound)"
+              ],
+              [
+                "Board drawing",
+                "Right-click + modifier",
+                "ChessBase/Default: Green = none, Red = Alt, Yellow = Ctrl, Blue = Shift, Orange = Ctrl+Alt; Lichess: Red = Shift, Yellow = Shift+Alt, Blue = Alt, Orange = Ctrl+Alt"
               ]
             ]
           }
@@ -1112,18 +1682,20 @@
         {
           "heading": "Reporting Bugs & Community",
           "paragraphs": [
-            "If you ever run into a bug, click the small bug icon in the top-right title bar. You can describe the issue and send it with one click along with a sanitized diagnostics bundle.",
+            "Click the bug icon in the Trainer or Creator title bar to report a bug. Write a description, leave Attach diagnostics ZIP checked (the default) to include settings and logs, or uncheck it to send your description without the ZIP—just include at least one of the two. Basic app and system info (version, OS, active window, language, theme, and display settings) is always included even if you uncheck the ZIP. Click Save ZIP anytime to inspect or share the sanitized bundle yourself; it saves to your Desktop (or app folder).",
             "In public builds, you can also find our Discord link in the FAQ for feature requests and community discussion."
+          ],
+          "bullets": [
+            "What's inside the diagnostics ZIP: Basic system info, sanitized settings, recent app and crash logs (if any), and your written description (if you added one).",
+            "What “sanitized” removes—and doesn't: Passwords, tokens, and API keys are removed automatically. Free text you write, chess usernames, and file paths (which may contain your computer username) are not—so leave out anything private from your description.",
+            "After a crash: On the next launch after a detected crash, Opening Fenix asks whether to open a prefilled bug report (Send Report, Not Now, or Don't Ask Again). Nothing is ever sent automatically.",
+            "Ask a Question (Handbook footer): Sends your question to our support channel along with the Handbook topic you're reading and basic system info—no logs or settings ZIP. Your reply email is optional; leave it blank if you don't need a direct answer."
           ]
         }
       ],
-      "related": [
-        "faq_common",
-        "quick_start",
-        "cloud_sync"
-      ],
-      "public_only": false,
-      "sidebar_title": "Shortcuts & Support"
+      "sidebar_title": "Shortcuts & Support",
+      "summary": "Press F1 in the Trainer or Repertoire Creator to open this Handbook, customize shortcuts in Settings → Global Settings → Keybindings & Controls, or click the bug icon in the title bar to report a bug with optional diagnostics.",
+      "title": "Shortcuts & Bug Reports"
     }
   ]
 }

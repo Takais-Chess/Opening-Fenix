@@ -386,3 +386,492 @@ def test_editor_waterfall_shallow_cloud_not_shown(qapp, tmp_path):
             cache2.close()
     finally:
         cache.close()
+
+
+def test_toggle_engine_click_toggles_button_and_respects_disabled(qapp, tmp_path):
+    cache = EngineCacheService(db_path=str(tmp_path / "cache.db"))
+    try:
+        ed = _DummyEditor(cache)
+        ed.btn_engine_toggle.setChecked(False)
+        ed.toggle_engine_click()
+        assert ed.btn_engine_toggle.isChecked() is True
+
+        ed.toggle_engine_click()
+        assert ed.btn_engine_toggle.isChecked() is False
+
+        ed.btn_engine_toggle.setEnabled(False)
+        ed.toggle_engine_click()
+        assert ed.btn_engine_toggle.isChecked() is False
+    finally:
+        cache.close()
+
+
+def test_cloud_sync_merge_engine_cache_preserves_and_upgrades_multipv(tmp_path):
+    import sqlite3
+    from opening_fenix.core.services.cloud_sync_service import (
+        CloudSyncService,
+        _merge_engine_cache_dbs,
+    )
+
+    # 1. Delta bootstrap onto a fresh DB preserves all 5 multipv_* columns
+    delta_db = tmp_path / "delta_cache.db"
+    mpv_json = json.dumps([{"uci_moves": ["e2e4", "e7e5"], "cp": 35, "mate": None}])
+    cols = [
+        "fen", "depth", "best_uci", "eval_json", "alternate_moves_json",
+        "alternates_depth", "alternates_exhaustive", "multipv_lines_json",
+        "multipv_depth", "multipv_count", "multipv_source", "multipv_knodes",
+        "updated_at",
+    ]
+    rows = [[
+        START_FEN, 22, "e2e4", '{"cp":35}', None,
+        None, 0, mpv_json,
+        40, 2, "lichess_cloud", 9999,
+        "2026-12-29T10:00:00",
+    ]]
+    merged_count = CloudSyncService._merge_engine_cache_delta_rows(str(delta_db), cols, rows)
+    assert merged_count == 1
+
+    conn = sqlite3.connect(str(delta_db))
+    row = conn.execute(
+        "SELECT depth, best_uci, multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes "
+        "FROM engine_evals WHERE fen = ?",
+        (START_FEN,),
+    ).fetchone()
+    conn.close()
+    assert row == (22, "e2e4", mpv_json, 40, 2, "lichess_cloud", 9999)
+
+    # 2. Deeper single-PV delta does NOT wipe existing MultiPV columns
+    legacy_cols = ["fen", "depth", "best_uci", "eval_json", "updated_at"]
+    legacy_rows = [[START_FEN, 30, "d2d4", '{"cp":25}', "2026-12-29T10:05:00"]]
+    assert CloudSyncService._merge_engine_cache_delta_rows(str(delta_db), legacy_cols, legacy_rows) == 1
+
+    conn = sqlite3.connect(str(delta_db))
+    row = conn.execute(
+        "SELECT depth, best_uci, multipv_lines_json, multipv_depth, multipv_count, multipv_source "
+        "FROM engine_evals WHERE fen = ?",
+        (START_FEN,),
+    ).fetchone()
+    conn.close()
+    assert row == (30, "d2d4", mpv_json, 40, 2, "lichess_cloud")
+
+    # 3. Deeper MultiPV delta upgrades MultiPV fields cleanly
+    mpv_json_2 = json.dumps([
+        {"uci_moves": ["e2e4", "e7e5"], "cp": 38, "mate": None},
+        {"uci_moves": ["d2d4", "d7d5"], "cp": 31, "mate": None},
+    ])
+    mpv_rows_2 = [[
+        START_FEN, 20, "e2e4", '{"cp":38}', None,
+        None, 0, mpv_json_2,
+        45, 3, "local", 12345,
+        "2026-12-29T10:10:00",
+    ]]
+    assert CloudSyncService._merge_engine_cache_delta_rows(str(delta_db), cols, mpv_rows_2) == 1
+
+    conn = sqlite3.connect(str(delta_db))
+    row = conn.execute(
+        "SELECT depth, best_uci, multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes "
+        "FROM engine_evals WHERE fen = ?",
+        (START_FEN,),
+    ).fetchone()
+    conn.close()
+    assert row == (30, "d2d4", mpv_json_2, 45, 3, "local", 12345)
+
+    # 4. Full DB merge keeps Cloud MultiPV when local DB only has deeper single-PV row
+    local_db = tmp_path / "local_single.db"
+    merged_db = tmp_path / "merged.db"
+    lconn = sqlite3.connect(str(local_db))
+    lconn.execute(
+        "CREATE TABLE engine_evals (fen TEXT PRIMARY KEY, depth INTEGER NOT NULL, best_uci TEXT NOT NULL, eval_json TEXT)"
+    )
+    lconn.execute(
+        "INSERT INTO engine_evals (fen, depth, best_uci, eval_json) VALUES (?, ?, ?, ?)",
+        (START_FEN, 36, "c2c4", '{"cp":18}'),
+    )
+    lconn.commit()
+    lconn.close()
+
+    assert _merge_engine_cache_dbs(str(local_db), str(delta_db), str(merged_db)) is True
+    mconn = sqlite3.connect(str(merged_db))
+    mrow = mconn.execute(
+        "SELECT depth, best_uci, multipv_lines_json, multipv_depth, multipv_count, multipv_source "
+        "FROM engine_evals WHERE fen = ?",
+        (START_FEN,),
+    ).fetchone()
+    mconn.close()
+    assert mrow == (36, "c2c4", mpv_json_2, 45, 3, "local")
+
+
+def test_engine_cache_migrates_legacy_db_and_handles_corrupt_multipv_json(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy_cache.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE engine_evals (
+            fen TEXT PRIMARY KEY,
+            depth INTEGER NOT NULL,
+            best_uci TEXT NOT NULL,
+            eval_json TEXT,
+            alternate_moves_json TEXT,
+            alternates_depth INTEGER,
+            alternates_exhaustive INTEGER DEFAULT 0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.execute(
+        "INSERT INTO engine_evals (fen, depth, best_uci, eval_json, alternate_moves_json, alternates_depth) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -", 20, "e2e4", '{"cp":30}', '[{"uci":"d2d4"}]', 18),
+    )
+    conn.commit()
+    conn.close()
+
+    cache = EngineCacheService(db_path=str(db_path))
+    try:
+        conn = sqlite3.connect(str(db_path))
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(engine_evals)").fetchall()}
+        conn.close()
+        for needed in (
+            "multipv_lines_json",
+            "multipv_depth",
+            "multipv_count",
+            "multipv_source",
+            "multipv_knodes",
+        ):
+            assert needed in cols
+
+        assert cache.get_best_move(START_FEN, min_depth=20) == "e2e4"
+        assert cache.set_multipv(START_FEN, 24, [{"uci_moves": ["e2e4", "e7e5"], "cp": 35, "mate": None}], source="local") is True
+        got = cache.get_multipv(START_FEN)
+        assert got is not None and got["depth"] == 24
+
+        # Corrupt JSON & empty list handled cleanly
+        for bad_val in ("{bad json", "[]"):
+            conn = sqlite3.connect(str(db_path))
+            conn.execute("UPDATE engine_evals SET multipv_lines_json = ? WHERE fen = ?", (bad_val, "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -"))
+            conn.commit()
+            conn.close()
+            cache._multipv_cache.clear()
+            assert cache.get_multipv(START_FEN) is None
+
+        # Subsequent write overwrites cleanly
+        assert cache.set_multipv(START_FEN, 26, [{"uci_moves": ["d2d4", "d7d5"], "cp": 28, "mate": None}], source="local") is True
+        assert cache.get_multipv(START_FEN)["depth"] == 26
+    finally:
+        cache.close()
+
+
+def test_engine_cache_set_multipv_upgrade_matrix_and_local_cache_consistency(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "matrix_cache.db"
+    cache = EngineCacheService(db_path=str(db_path))
+    try:
+        # Invalid inputs rejected
+        assert cache.set_multipv(START_FEN, 0, [{"uci_moves": ["e2e4"], "cp": 10}]) is False
+        assert cache.set_multipv(START_FEN, 20, []) is False
+        assert cache.set_multipv(START_FEN, 20, [{"uci_moves": [""], "cp": 10}]) is False
+
+        def _lines(n, first="e2e4"):
+            base = [first, "d2d4", "c2c4", "g1f3", "b1c3"]
+            return [{"uci_moves": [base[i]], "cp": 30 - i, "mate": None} for i in range(n)]
+
+        # 2-PV d20 -> 3-PV d20 widens coverage
+        assert cache.set_multipv(START_FEN, 20, _lines(2, "e2e4"), source="local") is True
+        assert cache.set_multipv(START_FEN, 20, _lines(3, "e2e4"), source="local") is True
+        assert cache.get_multipv(START_FEN)["multipv_count"] == 3
+
+        # 3-PV d20 -> 2-PV d45 does NOT overwrite MultiPV, yet updates single-PV depth & best_uci
+        # Seed _local_cache first to verify invalidation fixes staleness
+        assert cache.get_best_move(START_FEN, min_depth=18) == "e2e4"
+        assert cache.set_multipv(START_FEN, 45, _lines(2, "d2d4"), source="local") is False
+        assert cache.get_multipv(START_FEN)["multipv_count"] == 3
+        assert cache.get_multipv(START_FEN)["depth"] == 20
+        assert cache.get_best_move(START_FEN, min_depth=40) == "d2d4"
+
+        # SQLite confirms single-PV upgrade
+        conn = sqlite3.connect(str(db_path))
+        row = conn.execute("SELECT depth, best_uci FROM engine_evals WHERE fen = ?", ("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",)).fetchone()
+        conn.close()
+        assert row == (45, "d2d4")
+
+        # 5-PV d20 -> 3-PV d44 replaces (new_count >= 3 and depth > prev_mpv_depth)
+        fen2 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+        assert cache.set_multipv(fen2, 20, _lines(5, "g1f3"), source="local") is True
+        assert cache.set_multipv(fen2, 44, _lines(3, "g1f3"), source="lichess_cloud") is True
+        got2 = cache.get_multipv(fen2)
+        assert got2["depth"] == 44 and got2["multipv_count"] == 3
+
+        # Deep-copy isolation
+        got2["lines"][0]["uci_moves"].append("h2h4")
+        assert "h2h4" not in cache.get_multipv(fen2)["lines"][0]["uci_moves"]
+    finally:
+        cache.close()
+
+
+def test_cloud_eval_worker_supersedes_pending_requests_and_stops_cleanly(qapp, monkeypatch):
+    import threading
+    import time
+    from opening_fenix.core.services import cloud_eval_service as ces
+
+    fen1 = START_FEN
+    fen2 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    fen3 = "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    fen4 = "rnbqkbnr/pppp1ppp/4p3/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+
+    entered_first = threading.Event()
+    release_first = threading.Event()
+    entered_cancel = threading.Event()
+    release_cancel = threading.Event()
+    fetched = []
+
+    def fake_fetch(fen, multipv=1, token=None, timeout=5.0):
+        fetched.append(fen)
+        if fen == fen1:
+            entered_first.set()
+            release_first.wait(timeout=2.0)
+        elif fen == fen4:
+            entered_cancel.set()
+            release_cancel.wait(timeout=2.0)
+        return {"depth": 30, "knodes": 1000, "source": "lichess_cloud", "multipv_count": 1, "lines": [{"uci_moves": ["e2e4"], "cp": 20, "mate": None}]}
+
+    monkeypatch.setattr(ces, "fetch_lichess_cloud_eval", fake_fetch)
+    worker = ces.CloudEvalWorker()
+    emitted = []
+    worker.cloud_eval_ready.connect(lambda f, rid, res: emitted.append((f, rid, res)))
+    worker.start()
+    try:
+        worker.request(fen1, 2, 1)
+        assert entered_first.wait(timeout=2.0)
+        worker.request(fen2, 2, 2)
+        worker.request(fen3, 2, 3)
+        release_first.set()
+
+        deadline = time.monotonic() + 2.0
+        while len(emitted) < 2 and time.monotonic() < deadline:
+            qapp.processEvents()
+            time.sleep(0.01)
+
+        assert fen2 not in fetched
+        assert [(f, rid) for f, rid, _ in emitted] == [(fen1, 1), (fen3, 3)]
+
+        # Stop while request is in-flight must not emit canceled result
+        emitted.clear()
+        worker.request(fen4, 2, 4)
+        assert entered_cancel.wait(timeout=2.0)
+        stop_done = threading.Event()
+        stopper = threading.Thread(target=lambda: (worker.stop(), stop_done.set()))
+        stopper.start()
+        time.sleep(0.05)
+        release_cancel.set()
+        assert stop_done.wait(timeout=2.5)
+        qapp.processEvents()
+        assert emitted == []
+        assert worker.wait(2000) is True
+    finally:
+        release_first.set()
+        release_cancel.set()
+        if worker.isRunning():
+            worker.stop()
+            worker.wait(1000)
+
+
+def test_cloud_eval_http_status_malformed_json_clamping_and_black_pov(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+    from opening_fenix.core.services import cloud_eval_service as ces
+
+    ces.reset_cloud_eval_state()
+    captured_reqs = []
+    behavior = {"mode": "ok", "body": b'{"depth": 32, "knodes": 500, "pvs": [{"moves": "e2e4 e7e5", "cp": 25}]}'}
+    fake_now = [1000.0]
+    monkeypatch.setattr(ces.time, "monotonic", lambda: fake_now[0])
+
+    class _FakeResp:
+        def __init__(self, raw):
+            self._buf = io.BytesIO(raw)
+        def read(self):
+            return self._buf.read()
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(req, timeout=5.0):
+        captured_reqs.append(req)
+        mode = behavior["mode"]
+        if mode == "http_err":
+            raise urllib.error.HTTPError(req.full_url, behavior["code"], "err", {}, None)
+        return _FakeResp(behavior["body"])
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    # Clamping & Authorization header
+    assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=0, token="lip_abc") is not None
+    qs = urllib.parse.parse_qs(urllib.parse.urlparse(captured_reqs[-1].full_url).query)
+    assert qs["multiPv"] == ["1"]
+    assert captured_reqs[-1].get_header("Authorization") == "Bearer lip_abc"
+
+    assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=9, token="YOUR_TOKEN_HERE") is not None
+    qs2 = urllib.parse.parse_qs(urllib.parse.urlparse(captured_reqs[-1].full_url).query)
+    assert qs2["multiPv"] == ["5"]
+    assert captured_reqs[-1].get_header("Authorization") is None
+
+    # 500 and 401 do NOT negative-cache
+    for code in (500, 401):
+        behavior["mode"] = "http_err"
+        behavior["code"] = code
+        before = len(captured_reqs)
+        assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+        assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+        assert len(captured_reqs) == before + 2
+
+    # 404 negative cache expires after TTL
+    ces.reset_cloud_eval_state()
+    behavior["mode"] = "http_err"
+    behavior["code"] = 404
+    before = len(captured_reqs)
+    assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+    assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+    assert len(captured_reqs) == before + 1
+    fake_now[0] += ces._NOT_FOUND_TTL_SECONDS + 1.0
+    assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+    assert len(captured_reqs) == before + 2
+
+    # 429 cooldown expires (use a fresh FEN not in 404 cache)
+    fen_429 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    behavior["code"] = 429
+    before = len(captured_reqs)
+    assert ces.fetch_lichess_cloud_eval(fen_429, multipv=1) is None
+    assert ces.fetch_lichess_cloud_eval(fen_429, multipv=1) is None
+    assert len(captured_reqs) == before + 1
+    fake_now[0] += ces._RATE_LIMIT_COOLDOWN_SECONDS + 1.0
+    behavior["mode"] = "ok"
+    assert ces.fetch_lichess_cloud_eval(fen_429, multipv=1) is not None
+    assert len(captured_reqs) == before + 2
+
+    # Malformed JSON / depth <= 0 / empty pvs
+    for bad_body in (
+        b"{invalid",
+        b"[]",
+        b'{"depth": 0, "pvs": [{"moves": "e2e4", "cp": 10}]}',
+        b'{"depth": 30, "pvs": []}',
+    ):
+        behavior["body"] = bad_body
+        assert ces.fetch_lichess_cloud_eval(START_FEN, multipv=1) is None
+
+    # Black-to-move POV normalization & mate formatting
+    black_fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    info = {
+        "score": chess.engine.PovScore(chess.engine.Cp(-120), chess.BLACK),
+        "pv": [chess.Move.from_uci("e7e5"), chess.Move.from_uci("g1f3")],
+    }
+    cached = ces.engine_infos_to_cached_lines([info])
+    assert cached[0]["cp"] == 120
+    ui_rows = ces.format_cached_multipv_for_ui(
+        black_fen,
+        {
+            "depth": 24,
+            "lines": [{"uci_moves": ["e7e5", "g1f3"], "cp": None, "mate": -3}],
+        },
+        max_lines=2,
+    )
+    assert ui_rows[0]["score"] == "M-3"
+    assert ui_rows[0]["cp_val"] == -10000
+
+
+def test_editor_waterfall_async_races_placeholder_takeover_and_toggles(qapp, tmp_path):
+    cache = EngineCacheService(db_path=str(tmp_path / "race_cache.db"))
+    try:
+        cache.set_multipv(
+            START_FEN,
+            18,
+            [{"uci_moves": ["e2e4", "e7e5"], "cp": 25, "mate": None}],
+            source="local",
+        )
+        ed = _DummyEditor(cache)
+        ed._request_engine_analysis(START_FEN)
+
+        # Shallow local placeholder renders badge, hides "+", starts both Cloud + Stockfish
+        assert ed.lbl_engine_source_badge.isHidden() is False
+        assert ed.btn_engine_go_deeper.isHidden() is True
+        ed.cloud_worker.request.assert_called_once()
+        ed.engine_thread.set_position.assert_called_once()
+
+        # Placeholder & shallow live depth-10 (1-PV) do NOT clobber depth-18 placeholder
+        ed.update_engine_output(["Analysiert..."])
+        assert ed._engine_placeholder_depth == 18
+        ed.update_engine_output([{"score": "+0.10", "depth": 10, "pv": "1. d4", "first_uci": "d2d4"}])
+        assert ed._engine_placeholder_depth == 18
+
+        # Live depth-12 with 2-PV takes over
+        ed.update_engine_output([
+            {"score": "+0.30", "depth": 12, "pv": "1. e4 e5", "first_uci": "e2e4"},
+            {"score": "+0.25", "depth": 12, "pv": "1. d4 d5", "first_uci": "d2d4"},
+        ])
+        assert ed._engine_placeholder_depth == 0
+        assert ed.lbl_engine_source_badge.isHidden() is True
+
+        # Cloud eval below live depth is ignored
+        req_id = ed._engine_cloud_req_id
+        ed._engine_live_depth = 45
+        ed.engine_thread.clear_position.reset_mock()
+        ed._on_cloud_eval_ready(START_FEN, req_id, {
+            "depth": 44, "knodes": 1000, "source": "lichess_cloud", "multipv_count": 2,
+            "lines": [{"uci_moves": ["e2e4"], "cp": 20, "mate": None}, {"uci_moves": ["d2d4"], "cp": 15, "mate": None}],
+        })
+        ed.engine_thread.clear_position.assert_not_called()
+
+        # Stale req_id and infinite mode ignore cloud eval
+        ed._engine_live_depth = 0
+        ed._on_cloud_eval_ready(START_FEN, req_id - 1, {
+            "depth": 50, "knodes": 1000, "source": "lichess_cloud", "multipv_count": 2,
+            "lines": [{"uci_moves": ["e2e4"], "cp": 20, "mate": None}, {"uci_moves": ["d2d4"], "cp": 15, "mate": None}],
+        })
+        ed.engine_thread.clear_position.assert_not_called()
+
+        # Config toggles: cache=False skips Tier 1, cloud=False skips cloud
+        ed_no = _DummyEditor(cache)
+        ed_no.config = {"engine_use_cache": False, "engine_use_cloud_eval": False}
+        ed_no._request_engine_analysis(START_FEN)
+        ed_no.cloud_worker.request.assert_not_called()
+        assert ed_no.lbl_engine_source_badge.isHidden() is True
+
+        # Cache snapshot persists (non-downgrade: 22 < 44 stays 44; 50 >= 2-PV upgrades) & clear cache removes entries
+        ed.on_engine_cache_snapshot(START_FEN, 22, [
+            {"score": chess.engine.PovScore(chess.engine.Cp(18), chess.WHITE), "pv": [chess.Move.from_uci("c2c4"), chess.Move.from_uci("e7e5")]},
+        ])
+        assert cache.get_multipv(START_FEN)["depth"] == 44
+        ed.on_engine_cache_snapshot(START_FEN, 50, [
+            {"score": chess.engine.PovScore(chess.engine.Cp(18), chess.WHITE), "pv": [chess.Move.from_uci("c2c4"), chess.Move.from_uci("e7e5")]},
+            {"score": chess.engine.PovScore(chess.engine.Cp(12), chess.WHITE), "pv": [chess.Move.from_uci("d2d4"), chess.Move.from_uci("d7d5")]},
+        ])
+        assert cache.get_multipv(START_FEN)["depth"] == 50
+        ed._on_clear_engine_cache_clicked()
+        assert cache.get_multipv(START_FEN) is None
+
+        # on_engine_analysis_finished exposes "+" go-deeper button
+        ed.on_engine_analysis_finished(START_FEN, 20, [])
+        assert ed.btn_engine_go_deeper.isHidden() is False
+    finally:
+        cache.close()
+
+
+def test_engine_thread_infinite_toggle_restart():
+    from opening_fenix.core.engine import EngineThread
+
+    et = EngineThread(engine_path="nonexistent")
+    et.set_position(START_FEN, infinite=True)
+    assert et._target_fen == START_FEN
+    assert et._position_infinite is True
+    et._force_restart = False
+    # Same FEN + same infinite flag -> no restart
+    et.set_position(START_FEN, infinite=True)
+    assert et._force_restart is False
+    # Flipping infinite flag -> triggers restart
+    et.set_position(START_FEN, infinite=False)
+    assert et._force_restart is True

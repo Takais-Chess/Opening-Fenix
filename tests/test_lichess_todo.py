@@ -325,3 +325,129 @@ def test_course_import_dialog_adds_to_todo_when_checked(qtbot, monkeypatch):
     dlg2.name_input.setText("SkipCourse")
     dlg2.on_import_finished(True, "OK", None)
     assert [it["repo_name"] for it in todo_svc.get_todo_items()] == ["BigCourse1"]
+
+
+def test_todo_removal_elo_superset_and_combined_batch_completion(qapp, monkeypatch):
+    import time
+    from opening_fenix.core.services import task_manager_service as tms
+    from opening_fenix.core.services.task_manager_service import (
+        BackgroundTaskManager,
+        BatchMaintenanceJob,
+        CombinedSyncJob,
+        JobStatus,
+    )
+
+    todo_svc.add_todo_item("RepoA", "high,mid")
+    todo_svc.add_todo_item("RepoB", "mid")
+    todo_svc.add_todo_item("RepoC", "masters")
+
+    # Subset Elo does NOT remove RepoA
+    assert todo_svc.remove_completed_todo_for_job("RepoA", "high") is False
+    assert "RepoA" in [it["repo_name"] for it in todo_svc.get_todo_items()]
+
+    BackgroundTaskManager.reset_instance()
+    tm = BackgroundTaskManager.get_instance()
+
+    class _FakeCombinedWorker:
+        def __init__(self, job):
+            self.job = job
+        def execute(self):
+            return True, "OK"
+
+    # Directly verify _finish_current_job completion semantics for COMBINED & BATCH_MAINTENANCE
+    j_comb = CombinedSyncJob("RepoA", "high,mid,masters", "stockfish", 18, 1)
+    j_comb.status = JobStatus.COMPLETED
+    tm._current_job = j_comb
+    tm._finish_current_job(j_comb, True, "OK")
+
+    j_batch = BatchMaintenanceJob(
+        repo_configs=[
+            {"name": "RepoB", "elos": ["mid"]},
+            {"name": "RepoC", "elos": ["masters"]},
+        ],
+        tasks={"lichess": True, "engine": False},
+    )
+    j_batch.status = JobStatus.COMPLETED
+    j_batch.completed_tasks = {"RepoB": {"lichess"}, "RepoC": set()}
+    tm._current_job = j_batch
+    tm._finish_current_job(j_batch, True, "OK")
+    qapp.processEvents()
+
+    remaining = [it["repo_name"] for it in todo_svc.get_todo_items()]
+    assert "RepoA" not in remaining
+    assert "RepoB" not in remaining
+    assert "RepoC" in remaining
+
+
+def test_401_cancels_only_todo_jobs_and_shutdown_if_initialized_is_lazy(qapp, monkeypatch):
+    import time
+    from opening_fenix.core.services import lichess_service
+    from opening_fenix.core.services.task_manager_service import (
+        BackgroundTaskManager,
+        EngineScanJob,
+        JobStatus,
+        LichessJob,
+    )
+
+    BackgroundTaskManager.reset_instance()
+    assert BackgroundTaskManager._instance is None
+    BackgroundTaskManager.shutdown_if_initialized()
+    assert BackgroundTaskManager._instance is None
+
+    item1, _ = todo_svc.add_todo_item("R1", "high")
+    item2, _ = todo_svc.add_todo_item("R2", "high")
+    id1, id2 = item1["id"], item2["id"]
+
+    tm = BackgroundTaskManager.get_instance()
+
+    monkeypatch.setattr(
+        lichess_service,
+        "run_lichess_import_and_calculate_scores",
+        lambda **kwargs: (False, "401 Unauthorized"),
+    )
+
+    j1 = LichessJob("R1", "high", todo_item_id=id1)
+    j_eng = EngineScanJob("ManualEng", "stockfish", 18, 1)
+    j2 = LichessJob("R2", "high", todo_item_id=id2)
+    tm._queue.extend([j_eng, j2])
+    j1.status = JobStatus.FAILED
+    tm._current_job = j1
+    tm._finish_current_job(j1, False, "401 Unauthorized")
+
+    assert j1.status == JobStatus.FAILED
+    assert j2.status == JobStatus.CANCELED
+    assert j_eng in tm._queue  # non-To-Do job preserved!
+    remaining = [it["repo_name"] for it in todo_svc.get_todo_items()]
+    assert "R1" in remaining and "R2" in remaining
+
+
+def test_repertoire_rename_hook_and_default_user_dir_todo_enqueue(tmp_path, monkeypatch):
+    from opening_fenix.core.services import repertoire_core_service as rcs
+    from opening_fenix.core.services.task_manager_service import (
+        BackgroundTaskManager,
+        CombinedSyncJob,
+    )
+
+    rcs.create_empty_repertoire("AlphaRepo", color="w")
+    svc = rcs.RepertoireService()
+    todo_svc.add_todo_item("AlphaRepo", "high")
+    todo_svc.add_todo_item("GhostRepo", "mid")
+
+    # Real rename hook updates To-Do
+    ok, _msg = svc.rename_repertoire("AlphaRepo", "BetaRepo")
+    assert ok is True
+    assert "BetaRepo" in [it["repo_name"] for it in todo_svc.get_todo_items()]
+    assert "AlphaRepo" not in [it["repo_name"] for it in todo_svc.get_todo_items()]
+
+    # Failed delete does NOT remove To-Do entry
+    monkeypatch.setattr(rcs, "delete_repertoire_db", lambda name: (False, "locked"))
+    assert svc.delete_repertoire("BetaRepo") is False
+    assert "BetaRepo" in [it["repo_name"] for it in todo_svc.get_todo_items()]
+
+    # prune_missing=False keeps GhostRepo and queued CombinedSyncJob prevents duplicate enqueue
+    BackgroundTaskManager.reset_instance()
+    tm = BackgroundTaskManager.get_instance()
+    tm._queue.append(CombinedSyncJob("BetaRepo", "high", "stockfish", 18, 1))
+    added = todo_svc.enqueue_pending_todos(tm, user_dir=None, prune_missing=False)
+    assert "GhostRepo" in [it["repo_name"] for it in todo_svc.get_todo_items()]
+    assert all(j.repo_name != "BetaRepo" for j in added)

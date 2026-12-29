@@ -7,7 +7,7 @@ import subprocess
 import time
 import chess
 import chess.engine
-from typing import Optional, Callable, Dict, Any, List
+from typing import Optional, Callable, Dict, Any, List, Set
 from sqlalchemy.orm import Session
 from opening_fenix.core.models import Position, Move, RepertoireMove, RepertoireLevel, LichessData, Metadata
 from opening_fenix.core.db.database import DatabaseManager, commit_with_retry
@@ -15,6 +15,33 @@ from opening_fenix.core.utils import get_repertoire_db_path, CASTLING_ALT, CASTL
 from opening_fenix.core.engine import disable_engine_power_throttling
 from opening_fenix.core.services.engine_cache_service import EngineCacheService
 from opening_fenix.core.logger import logger
+
+VALID_EXEMPT_MODES = ("holes", "unanswered", "level_check", "priority", "level_down", "transpositions")
+LEGACY_EXEMPT_MODES = frozenset({"holes", "unanswered", "transpositions"})
+
+
+def parse_exempt_modes(raw: Optional[str], legacy_flag: bool = False) -> Set[str]:
+    """Parses Position.hole_exempt_modes into a set of mode names, with legacy boolean fallback."""
+    if raw:
+        modes = {m.strip() for m in str(raw).split(",") if m.strip()}
+        if modes:
+            return modes
+    if legacy_flag:
+        return set(LEGACY_EXEMPT_MODES)
+    return set()
+
+
+def get_exempt_fens(session: Session, mode: str) -> Set[str]:
+    """Returns normalized 4-field FENs ignored for the given Search / Transpositions mode."""
+    exempt: Set[str] = set()
+    rows = session.query(Position.fen, Position.hole_exempt_modes, Position.is_hole_exempt).all()
+    for fen, raw_modes, legacy_flag in rows:
+        if not fen:
+            continue
+        if mode in parse_exempt_modes(raw_modes, bool(legacy_flag)):
+            exempt.add(" ".join(fen.strip().split(" ")[:4]))
+    return exempt
+
 
 def get_lichess_data_coverage(session: Session, elo_range: str = "high") -> Dict[str, Any]:
     """
@@ -300,10 +327,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
             lichess_cache[clean] = json.loads(ld.moves_json)
         except Exception: pass
 
-    exempt_fens = {
-        " ".join(row[0].split(" ")[:4])
-        for row in session.query(Position.fen).filter(Position.is_hole_exempt == True).all()
-    }
+    exempt_fens = get_exempt_fens(session, "holes")
 
     def covered_ucis_for(pid):
         ucis = set()
@@ -661,10 +685,7 @@ def find_unanswered_moves(session: Session, threshold: float = 0.0,
     for rm in rep_moves_db:
         rep_moves_from[rm.from_position_id].append(rm)
 
-    exempt_fens = {
-        " ".join(row[0].split(" ")[:4])
-        for row in session.query(Position.fen).filter(Position.is_hole_exempt == True).all()
-    }
+    exempt_fens = get_exempt_fens(session, "unanswered")
 
     # Root position
     sp = session.query(Position.id).filter(
@@ -990,6 +1011,13 @@ def find_level_mismatches(session: Session, cancel_check: Optional[Callable[[], 
                         "parent_priority": p_prio,
                     })
 
+    exempt_fens = get_exempt_fens(session, "level_check")
+    if exempt_fens:
+        mismatches = [
+            item for item in mismatches
+            if " ".join((item.get("fen") or "").strip().split(" ")[:4]) not in exempt_fens
+        ]
+
     mismatches.sort(
         key=lambda x: (
             x.get("ply_depth", 0),
@@ -1208,11 +1236,16 @@ def find_priority_mismatches(session: Session, level: int, threshold_pct: float,
             curr = parent_info[0]
         return depth
 
+    exempt_fens = get_exempt_fens(session, "level_down" if find_rare else "priority")
     for move, rm in moves_with_rm:
         if cancel_check and cancel_check():
             return []
         if move.from_position_id not in reachable_pos_ids:
             continue
+        if exempt_fens and move.from_position and move.from_position.fen:
+            clean_from = " ".join(move.from_position.fen.strip().split(" ")[:4])
+            if clean_from in exempt_fens:
+                continue
         if allowed_pids is not None and move.from_position_id not in allowed_pids and move.to_position_id not in allowed_pids:
             continue
         from_depth = get_depth_to_pos(move.from_position_id)
@@ -1284,11 +1317,7 @@ def find_repertoire_transpositions(session: Session, elo_range: str = "high",
     fen_to_pos = {clean_fen(p.fen): p for p in all_positions if p.fen}
     id_to_clean_fen = {p.id: clean_fen(p.fen) for p in all_positions if p.fen}
 
-    exempt_fens = {
-        clean_fen(row[0])
-        for row in session.query(Position.fen).filter(Position.is_hole_exempt == True).all()
-        if row[0]
-    }
+    exempt_fens = get_exempt_fens(session, "transpositions")
 
     # Repertoire moves
     all_rep_moves = session.query(Move, RepertoireMove).join(
@@ -2140,10 +2169,14 @@ def load_cached_transpositions(session: Session) -> list:
             return []
 
         active_edges = _build_active_edge_index(session) if items else {}
+        exempt_fens = get_exempt_fens(session, "transpositions")
         valid_items = []
         pruned_count = 0
         for h in items:
             if isinstance(h, dict):
+                h_fen = " ".join(str(h.get("search_fen") or h.get("fen") or "").strip().split()[:4])
+                if h_fen and h_fen in exempt_fens:
+                    continue
                 if is_transposition_path_in_repertoire(session, h, active_edges=active_edges):
                     pruned_count += 1
                 else:

@@ -971,31 +971,68 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
 
 
 
-    def get_hole_exemption_count(self) -> int:
+    def get_hole_exemption_count(self, mode=None) -> int:
         if not self.session:
             return 0
         try:
-            return int(self.session.query(Position).filter(Position.is_hole_exempt == True).count())
+            from opening_fenix.core.services.hole_finder_service import parse_exempt_modes
+            rows = self.session.query(Position.hole_exempt_modes, Position.is_hole_exempt).all()
+            if mode:
+                return sum(1 for raw, flag in rows if mode in parse_exempt_modes(raw, bool(flag)))
+            return sum(1 for raw, flag in rows if parse_exempt_modes(raw, bool(flag)))
         except Exception:
             return 0
 
-    def reset_hole_exemptions(self):
-        if not self.session: return 0
-        count = self.session.query(Position).filter(Position.is_hole_exempt == True).count()
+    def reset_hole_exemptions(self, mode=None):
+        if not self.session:
+            return 0
+        from opening_fenix.core.services.hole_finder_service import parse_exempt_modes
+        positions = self.session.query(Position).all()
+        count = 0
+        for pos in positions:
+            modes = parse_exempt_modes(pos.hole_exempt_modes, bool(pos.is_hole_exempt))
+            if not modes:
+                continue
+            if mode is None:
+                pos.hole_exempt_modes = ""
+                pos.is_hole_exempt = False
+                count += 1
+            elif mode in modes:
+                modes.discard(mode)
+                pos.hole_exempt_modes = ",".join(sorted(modes))
+                pos.is_hole_exempt = bool(modes)
+                count += 1
         if count > 0:
-            self.session.query(Position).filter(Position.is_hole_exempt == True).update({Position.is_hole_exempt: False})
             self.session.commit()
             self.clear_cache()
         return count
 
-    def set_position_hole_exempt(self, fen, exempt):
-        if not self.session: return
+    def set_position_hole_exempt(self, fen, exempt, mode=None):
+        if not self.session:
+            return
+        from opening_fenix.core.services.hole_finder_service import parse_exempt_modes
         clean_fen = " ".join(fen.strip().split(" ")[:4])
         pos = self.session.query(Position).filter(Position.fen.op('GLOB')(clean_fen + "*")).first()
-        if pos:
-            pos.is_hole_exempt = exempt
-            self.session.commit()
-            self.clear_cache(graph_changed=False)
+        if not pos:
+            return
+        modes = parse_exempt_modes(pos.hole_exempt_modes, bool(pos.is_hole_exempt))
+        if mode:
+            if exempt:
+                modes.add(mode)
+            else:
+                modes.discard(mode)
+            pos.hole_exempt_modes = ",".join(sorted(modes))
+            pos.is_hole_exempt = bool(modes)
+        else:
+            if exempt:
+                modes.update(("holes", "unanswered", "transpositions"))
+                pos.hole_exempt_modes = ",".join(sorted(modes))
+                pos.is_hole_exempt = True
+            else:
+                pos.hole_exempt_modes = ""
+                pos.is_hole_exempt = False
+        self.session.commit()
+        self.clear_cache(graph_changed=False)
 
     def set_position_explanatory_comment(self, fen: str, is_explanatory: bool) -> bool:
         if not self.session or not fen:

@@ -26,16 +26,24 @@ class _CachedPosition:
     cached_v3: Optional[str]
     is_explanatory_comment: bool = False
     _good_moves_set: Optional[frozenset] = None
+    norm_fen: str = ""
+
+
+_NORM_FEN4_CACHE: Dict[str, str] = {}
 
 
 def _norm_fen4(fen: str) -> str:
     if not fen:
         return ""
+    cached = _NORM_FEN4_CACHE.get(fen)
+    if cached is not None:
+        return cached
     s = fen.strip()
-    if s.count(" ") >= 5:
-        return s.rsplit(" ", 2)[0]
-    parts = s.split(" ")
-    return " ".join(parts[:4])
+    res = s.rsplit(" ", 2)[0] if s.count(" ") >= 5 else " ".join(s.split(" ")[:4])
+    if len(_NORM_FEN4_CACHE) > 32768:
+        _NORM_FEN4_CACHE.clear()
+    _NORM_FEN4_CACHE[fen] = res
+    return res
 
 
 @dataclass(slots=True)
@@ -812,7 +820,7 @@ class TrainingManager:
                 except Exception:
                     pass
 
-        pos_cache = {r[0]: _CachedPosition(*r[:10], bool(r[10])) for r in pos_rows}
+        pos_cache = {r[0]: _CachedPosition(*r[:10], bool(r[10]), None, _norm_fen4(r[1])) for r in pos_rows}
         forward_moves_cache: Dict[int, list] = {}
         move_parent_cache: Dict[int, list] = {}
         move_by_id_cache: Dict[int, _CachedMove] = {}
@@ -1047,7 +1055,7 @@ class TrainingManager:
                 ).fetchall()
                 pos_cache = self._pos_cache
                 for r in pos_rows:
-                    pos_cache[r[0]] = _CachedPosition(*r[:10], bool(r[10]))
+                    pos_cache[r[0]] = _CachedPosition(*r[:10], bool(r[10]), None, _norm_fen4(r[1]))
                 move_rows = conn.exec_driver_sql(
                     "SELECT id, from_position_id, to_position_id, uci, san, priority_score, nag FROM moves ORDER BY COALESCE(priority_score, 0.0) DESC"
                 ).fetchall()
@@ -2280,45 +2288,26 @@ class TrainingManager:
                     break
 
         old_box = int(entry.box) if (entry is not None and entry.box is not None) else 0
+        # Never learn previously unlearned moves via Online Game Review.
+        if entry is None or old_box <= 0:
+            return None
+
         mode = str(self.get_setting("game_sync_srs_mode") or "move_to_box_2_after_correct")
 
         if mode == "step_down_by":
             step = max(1, min(6, int(self.get_setting("game_sync_srs_step_down") or 1)))
-            new_box = max(1, old_box - step) if old_box > 0 else 1
+            new_box = max(1, old_box - step)
         elif mode == "set_to_box":
             target = max(1, min(7, int(self.get_setting("game_sync_srs_target_box") or 2)))
-            new_box = min(old_box, target) if old_box > 0 else target
+            new_box = min(old_box, target)
         else:
             # "move_to_box_2_after_correct"
             new_box = 2
 
         now = datetime.datetime.now()
-        if entry is None:
-            canonical_fen = fen
-            if active_repo == repertoire_name:
-                self._ensure_forward_cache()
-                if self._move_by_fen_uci_cache is not None:
-                    m_obj = self._move_by_fen_uci_cache.get((fen, move_uci))
-                    if m_obj is None and self._pos_cache:
-                        for pid, p_obj in self._pos_cache.items():
-                            if _norm_fen4(p_obj.fen) == target_norm:
-                                canonical_fen = p_obj.fen
-                                break
-                    elif m_obj is not None and self._pos_cache and m_obj.from_position_id in self._pos_cache:
-                        canonical_fen = self._pos_cache[m_obj.from_position_id].fen
-            entry = TrainingData(
-                repertoire_name=repertoire_name,
-                fen=canonical_fen,
-                move_uci=move_uci,
-                box=new_box,
-                streak=1 if new_box >= old_box else 0,
-                next_due=now,
-            )
-            self.user_session.add(entry)
-        else:
-            entry.box = new_box
-            if new_box < old_box:
-                entry.streak = 0
+        entry.box = new_box
+        if new_box < old_box:
+            entry.streak = 0
 
         interval = self.get_box_interval(new_box)
         entry.next_due = self._compute_aligned_next_due(now, interval)

@@ -27,7 +27,7 @@ def test_build_nag_menu_german(creator_window):
 
     expected_tips = [
         "Keine Annotation",
-        "Guter Zug",
+        "Guter Zug (!)",
         "Fehler",
         "Brillanter Zug",
         "Grober Patzer",
@@ -50,7 +50,7 @@ def test_build_nag_menu_english(creator_window):
 
     expected_tips = [
         "No annotation",
-        "Good move",
+        "Good move (!)",
         "Mistake",
         "Brilliant move",
         "Blunder",

@@ -112,7 +112,8 @@ class FAQDialog(QDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setStyleSheet("background: transparent;")
+        scroll.setObjectName("FAQScrollArea")
+        scroll.setStyleSheet("#FAQScrollArea { background: transparent; }")
         
         content = QWidget()
         content_layout = QVBoxLayout(content)

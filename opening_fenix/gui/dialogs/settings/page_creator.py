@@ -1118,15 +1118,42 @@ class CreatorPagesMixin:
         self._refresh_token_status_card()
         self._connect_task_manager_status()
 
+    def _on_task_manager_hub_signal(self, *_args):
+        if not self.isVisible():
+            return
+        self._refresh_hub_live_status()
+
     def _connect_task_manager_status(self):
+        if getattr(self, "_tm_hub_connected", False):
+            self._refresh_hub_live_status()
+            return
         from opening_fenix.core.services.task_manager_service import get_task_manager
         tm = get_task_manager()
-        tm.task_started.connect(lambda *_: self._refresh_hub_live_status())
-        tm.task_progress.connect(lambda *_: self._refresh_hub_live_status())
-        tm.task_finished.connect(lambda *_: self._refresh_hub_live_status())
-        tm.queue_updated.connect(self._refresh_hub_live_status)
-        tm.todo_list_updated.connect(self._refresh_hub_live_status)
+        tm.task_started.connect(self._on_task_manager_hub_signal)
+        tm.task_progress.connect(self._on_task_manager_hub_signal)
+        tm.task_finished.connect(self._on_task_manager_hub_signal)
+        tm.queue_updated.connect(self._on_task_manager_hub_signal)
+        tm.todo_list_updated.connect(self._on_task_manager_hub_signal)
+        self._tm_hub_connected = True
         self._refresh_hub_live_status()
+
+    def _disconnect_task_manager_status(self):
+        if not getattr(self, "_tm_hub_connected", False):
+            return
+        from opening_fenix.core.services.task_manager_service import get_task_manager
+        tm = get_task_manager()
+        for sig in (
+            tm.task_started,
+            tm.task_progress,
+            tm.task_finished,
+            tm.queue_updated,
+            tm.todo_list_updated,
+        ):
+            try:
+                sig.disconnect(self._on_task_manager_hub_signal)
+            except Exception:
+                pass
+        self._tm_hub_connected = False
 
     def _refresh_hub_live_status(self):
         if 'lbl_hub_live_status' not in self.__dict__ or not self.lbl_hub_live_status:
@@ -1635,6 +1662,10 @@ class CreatorPagesMixin:
         fmt, scope, transpos, max_l, lang = result[:5]
         est = result[5] if len(result) > 5 else None
         est_total = est.get("estimated_moves", 0) if isinstance(est, dict) else 0
+
+        if fmt == "zip":
+            self.export_external_backup_zip()
+            return
 
         if fmt == "pgn":
             start_fen = None
