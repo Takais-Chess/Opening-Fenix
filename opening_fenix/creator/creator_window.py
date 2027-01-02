@@ -754,6 +754,7 @@ class CreatorWindow(
         self.board_widget = ChessBoardWidget(self)
         self.board_widget.clear_drawings_on_left_click = False
         self.board_widget.move_executed.connect(self.on_board_move)
+        self.board_widget.drag_finished.connect(self._on_board_drag_finished)
         self.board_widget.drawings_changed.connect(self.on_board_drawings_changed)
         board_layout.addWidget(self.board_widget)
         
@@ -1558,7 +1559,7 @@ class CreatorWindow(
         self._lichess_live_pending = set()
         self._lichess_live_timer = QTimer(self)
         self._lichess_live_timer.setSingleShot(True)
-        self._lichess_live_timer.setInterval(150)
+        self._lichess_live_timer.setInterval(250)
         self._lichess_live_timer.timeout.connect(self._dispatch_live_db_fetches)
 
         self.analysis_splitter.addWidget(common_container)
@@ -1697,7 +1698,13 @@ class CreatorWindow(
 
         self._flush_pending_db_eval()
 
-        for timer_attr in ('hole_anim_timer', '_transpos_badge_timer'):
+        for timer_attr in (
+            'hole_anim_timer',
+            '_transpos_badge_timer',
+            '_engine_analysis_debounce_timer',
+            '_move_enrichment_timer',
+            '_lichess_live_timer',
+        ):
             tmr = getattr(self, timer_attr, None)
             if tmr:
                 try:

@@ -1357,12 +1357,48 @@ class EditorPanelMixin:
         pending = getattr(self, '_lichess_live_pending', None)
         if not pending:
             return
-        batch = list(pending)
+        if self._is_board_dragging():
+            timer = getattr(self, '_lichess_live_timer', None)
+            if timer is not None:
+                timer.start(150)
+            return
+
+        cur_fen = ""
+        if getattr(self, 'board_widget', None) and getattr(self.board_widget, 'board', None):
+            cur_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
+
+        # Drop stale intermediate FENs from rapid move entry; only fetch for the current board FEN
+        batch = [(f, cat) for (f, cat) in list(pending) if not cur_fen or f == cur_fen]
         pending.clear()
+        if not batch:
+            return
+
         repo_name = self.backend.active_repo_name
         threads = getattr(self, '_lichess_live_threads', None)
         if threads is None:
             return
+
+        # Prune finished threads and cap concurrency to avoid SQLite write lock contention
+        alive_threads = [
+            th for th in threads
+            if (not isinstance(th, sip.simplewrapper) or not sip.isdeleted(th)) and th.isRunning()
+        ]
+        threads[:] = alive_threads
+        max_concurrent = 3
+        available_slots = max(0, max_concurrent - len(alive_threads))
+        if available_slots == 0:
+            pending.update(batch)
+            timer = getattr(self, '_lichess_live_timer', None)
+            if timer is not None:
+                timer.start(200)
+            return
+        if len(batch) > available_slots:
+            overflow = batch[available_slots:]
+            batch = batch[:available_slots]
+            pending.update(overflow)
+            timer = getattr(self, '_lichess_live_timer', None)
+            if timer is not None:
+                timer.start(200)
 
         token = (self.config or {}).get("lichess_token") if hasattr(self, "config") else None
 
@@ -1379,16 +1415,20 @@ class EditorPanelMixin:
                         self.backend.clear_cache(graph_changed=False)
                 # Guard against stale/deleted widgets
                 try:
-                    cur_fen = ""
+                    cur_f = ""
                     if getattr(self, 'board_widget', None) and getattr(self.board_widget, 'board', None):
-                        cur_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
+                        cur_f = " ".join(self.board_widget.board.fen().strip().split()[:4])
+                    if cur_f != c_fen:
+                        return
                     if not success:
-                        if cur_fen == c_fen:
-                            for card in self._visible_db_cards():
-                                if card.current_category() == cat:
-                                    card.set_error_state(msg)
+                        for card in self._visible_db_cards():
+                            if card.current_category() == cat:
+                                card.set_error_state(msg)
                     elif hasattr(self, 'primary_db_card') and self.primary_db_card:
-                        self._refresh_analysis_databases(allow_live_fetch=False)
+                        if self._is_board_dragging():
+                            self._deferred_db_refresh = True
+                        else:
+                            self._refresh_analysis_databases(allow_live_fetch=False)
                 except RuntimeError:
                     pass
 
@@ -1443,6 +1483,77 @@ class EditorPanelMixin:
                 if not rep_moves:
                     self._schedule_live_db_fetch(fen, rep_elo)
 
+    def _is_board_dragging(self) -> bool:
+        bw = getattr(self, "board_widget", None)
+        return bool(bw is not None and isinstance(getattr(bw, "dragging_piece", None), chess.Piece))
+
+    def _on_board_drag_finished(self):
+        if not self._is_ui_valid() or self._is_board_dragging():
+            return
+
+        deferred_eng_fen = getattr(self, "_deferred_engine_analysis_fen", None)
+        self._deferred_engine_analysis_fen = None
+        if deferred_eng_fen:
+            cur_fen = (
+                self.board_widget.board.fen()
+                if getattr(self, "board_widget", None) and getattr(self.board_widget, "board", None)
+                else ""
+            )
+            if deferred_eng_fen == cur_fen:
+                self._run_debounced_engine_analysis(fen_override=deferred_eng_fen)
+
+        deferred_out = getattr(self, "_deferred_engine_output", None)
+        self._deferred_engine_output = None
+        if deferred_out is not None:
+            self.update_engine_output(deferred_out)
+
+        deferred_fin = getattr(self, "_deferred_engine_finished", None)
+        self._deferred_engine_finished = None
+        if deferred_fin is not None:
+            fen, depth, lines = deferred_fin
+            self.on_engine_analysis_finished(fen, depth, lines)
+
+        deferred_cloud = getattr(self, "_deferred_cloud_eval", None)
+        self._deferred_cloud_eval = None
+        if deferred_cloud is not None:
+            fen, request_id, result = deferred_cloud
+            self._on_cloud_eval_ready(fen, request_id, result)
+
+        deferred_db = getattr(self, "_deferred_db_refresh", False)
+        self._deferred_db_refresh = False
+        if deferred_db and hasattr(self, "primary_db_card") and self.primary_db_card:
+            self._refresh_analysis_databases(allow_live_fetch=False)
+
+    def _schedule_engine_analysis(self, fen: str, delay_ms: int = 160):
+        """Debounces Stockfish & cloud eval restarts during rapid move entry."""
+        if not hasattr(self, "_engine_analysis_debounce_timer") or self._engine_analysis_debounce_timer is None:
+            self._engine_analysis_debounce_timer = QTimer(self)
+            self._engine_analysis_debounce_timer.setSingleShot(True)
+            self._engine_analysis_debounce_timer.timeout.connect(self._run_debounced_engine_analysis)
+        self._pending_engine_analysis_fen = fen
+        self._engine_analysis_debounce_timer.start(delay_ms)
+
+    def _run_debounced_engine_analysis(self, fen_override: Optional[str] = None):
+        if not self._is_ui_valid() or not getattr(self, "engine_thread", None):
+            return
+        fen = fen_override or getattr(self, "_pending_engine_analysis_fen", None)
+        if not fen:
+            return
+        cur_fen = (
+            self.board_widget.board.fen()
+            if getattr(self, "board_widget", None) and getattr(self.board_widget, "board", None)
+            else ""
+        )
+        if cur_fen and fen != cur_fen:
+            return
+        if self._is_board_dragging():
+            self._deferred_engine_analysis_fen = fen
+            return
+        if hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked():
+            self._request_engine_analysis(fen)
+        else:
+            self.engine_thread.set_position(fen)
+
     def on_board_move(self, move):
         if not self.backend.active_repo_name: return
         self.save_current_details_now()
@@ -1453,23 +1564,22 @@ class EditorPanelMixin:
         is_cap = 'x' in s
         
         self.board_widget.board.push(move)
-        self.board_widget.update()
         self.play_sound("capture" if is_cap else "move")
         
         self.backend.add_move(from_fen, move.uci(), s)
         if hasattr(self, "remove_resolved_hole_move"):
             self.remove_resolved_hole_move(from_fen, move.uci(), s)
-        self.update_ui_from_fen()
+        self.update_ui_from_fen(defer_engine=True)
         self._schedule_board_move_enrichment(self.board_widget.board.fen())
 
     def _schedule_board_move_enrichment(self, fen):
-        """Debounces background enrichment during active move input (350ms) to avoid CPU churn and SQLite write locks."""
+        """Debounces background enrichment during active move input (750ms) to avoid CPU churn and SQLite write locks."""
         if not hasattr(self, '_move_enrichment_timer'):
             self._move_enrichment_timer = QTimer(self)
             self._move_enrichment_timer.setSingleShot(True)
             self._move_enrichment_timer.timeout.connect(self._on_move_enrichment_timeout)
         self._pending_move_enrichment_fen = fen
-        self._move_enrichment_timer.start(350)
+        self._move_enrichment_timer.start(750)
 
     def _on_move_enrichment_timeout(self):
         fen = getattr(self, '_pending_move_enrichment_fen', None)
@@ -1526,6 +1636,10 @@ class EditorPanelMixin:
                 return
 
         if not self.enrichment_queue:
+            return
+
+        if self._is_board_dragging():
+            QTimer.singleShot(150, self._process_next_enrichment)
             return
 
         if not self.backend or not self.backend.active_repo_name:
@@ -1737,7 +1851,7 @@ class EditorPanelMixin:
         
         self.update_ui_from_fen()
 
-    def update_ui_from_fen(self, force_details=False):
+    def update_ui_from_fen(self, force_details=False, defer_engine=False):
         # Guard: Ensure UI is initialized and valid before updating
         if not self._is_ui_valid():
             return
@@ -1871,8 +1985,20 @@ class EditorPanelMixin:
 
         pos_id = d.get("id") if isinstance(d, dict) else None
         self.refresh_candidate_moves_table(pos_id=pos_id)
+        engine_is_on = bool(hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked())
+        if (
+            not engine_is_on
+            and hasattr(self, "table_engine")
+            and self.table_engine is not None
+            and self.table_engine.rowCount() > 0
+        ):
+            displayed_fen = getattr(self, "_engine_displayed_fen", None)
+            if displayed_fen is None or curr_fen_4 != displayed_fen:
+                self._clear_engine_table_for_idle()
         if self.engine_thread:
-            if hasattr(self, "btn_engine_toggle") and self.btn_engine_toggle.isChecked():
+            if defer_engine:
+                self._schedule_engine_analysis(f)
+            elif engine_is_on:
                 self._request_engine_analysis(f)
             else:
                 self.engine_thread.set_position(f)
@@ -2718,6 +2844,9 @@ class EditorPanelMixin:
             return
         if getattr(self, "_engine_is_infinite", False):
             return
+        if self._is_board_dragging():
+            self._deferred_cloud_eval = (fen, request_id, result)
+            return
 
         try:
             target_depth = int(self.combo_depth.currentText())
@@ -2797,6 +2926,22 @@ class EditorPanelMixin:
         except Exception as err:
             logger.debug(f"Failed to save engine cache snapshot: {err}")
 
+    def _clear_engine_table_for_idle(self):
+        """Clears the engine analysis table and resets the panel to its initial idle appearance."""
+        if hasattr(self, "table_engine") and self.table_engine is not None:
+            self.table_engine.setRowCount(0)
+        self._engine_displayed_fen = None
+        self._deferred_engine_output = None
+        if hasattr(self, "_set_engine_source_ui"):
+            self._set_engine_source_ui(None, show_go_deeper=False)
+        if hasattr(self, "lbl_engine_big_score") and self.lbl_engine_big_score:
+            self.lbl_engine_big_score.hide()
+            self.lbl_engine_big_score.setText("")
+        if hasattr(self, "lbl_engine_meta_sub") and self.lbl_engine_meta_sub:
+            self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_idle", "Lokale Engine"))
+        if hasattr(self, "engine_eval_bar") and self.engine_eval_bar:
+            self.engine_eval_bar.reset()
+
     def _on_engine_toggle_toggled(self, checked):
         if checked:
             txt = tr_ui("creator.btn_engine_stop", "⏹ Analyse stoppen")
@@ -2805,6 +2950,15 @@ class EditorPanelMixin:
             if hasattr(self, 'lbl_engine_meta_sub') and self.lbl_engine_meta_sub:
                 self.lbl_engine_meta_sub.setText(tr_ui("creator.engine_status_running", "Analysiert..."))
         else:
+            if (
+                getattr(self, "_engine_displayed_fen", None) is None
+                and hasattr(self, "table_engine")
+                and self.table_engine is not None
+                and self.table_engine.rowCount() > 0
+                and getattr(self, "board_widget", None)
+                and getattr(self.board_widget, "board", None)
+            ):
+                self._engine_displayed_fen = " ".join(self.board_widget.board.fen().strip().split()[:4])
             self._engine_cloud_req_id = getattr(self, "_engine_cloud_req_id", 0) + 1
             self._engine_placeholder_depth = 0
             self._engine_placeholder_pv_count = 0
@@ -2900,6 +3054,11 @@ class EditorPanelMixin:
             self.btn_engine_toggle.blockSignals(False)
 
     def _render_engine_lines(self, d):
+        src_fen = getattr(self, "_engine_active_fen", None)
+        if not src_fen and getattr(self, "board_widget", None) and getattr(self.board_widget, "board", None):
+            src_fen = self.board_widget.board.fen()
+        self._engine_displayed_fen = " ".join(src_fen.strip().split()[:4]) if src_fen else None
+
         self.table_engine.setUpdatesEnabled(False)
         try:
             target_count = len(d)
@@ -2952,6 +3111,9 @@ class EditorPanelMixin:
 
     def update_engine_output(self, d):
         if not d:
+            return
+        if self._is_board_dragging():
+            self._deferred_engine_output = d
             return
         if (
             getattr(self, "_engine_showing_cached_source", None) is not None
@@ -3029,6 +3191,9 @@ class EditorPanelMixin:
 
     def on_engine_analysis_finished(self, fen, depth, lines):
         if not self.backend:
+            return
+        if self._is_board_dragging():
+            self._deferred_engine_finished = (fen, depth, lines)
             return
         if getattr(self, '_pending_db_eval', None) and self._pending_db_eval[0] == fen:
             self._pending_db_eval = None

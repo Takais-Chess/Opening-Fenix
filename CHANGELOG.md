@@ -2,6 +2,12 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.23] - 2027-01-02
+
+### Added & Improved
+- **Smoother Rapid Move Entry & Piece Dragging in Creator**: Deferred live Stockfish, cloud evaluation, and Lichess DB UI updates while dragging pieces (flushing on drag release), debounced engine restarts and background enrichment during rapid move bursts, dropped stale intermediate Lichess fetch requests, and switched `add_move` to targeted cache invalidation to eliminate drag lag and SQLite lock contention.
+- **Cleaner Idle Engine Panel on Position Change**: Kept the Creator engine analysis table visible when toggling the engine off on the current position, and automatically cleared it back to the initial idle state as soon as you change to a different position.
+
 ## [1.4.22] - 2027-01-02
 
 ### Added & Improved

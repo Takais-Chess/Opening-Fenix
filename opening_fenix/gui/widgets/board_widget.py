@@ -800,6 +800,7 @@ class PromotionPickerPopup(QWidget):
 
 class ChessBoardWidget(QWidget):
     move_executed = pyqtSignal(chess.Move)
+    drag_finished = pyqtSignal()
     piece_slide_finished = pyqtSignal()
     skip_all_animations_requested = pyqtSignal()
     drawings_changed = pyqtSignal()
@@ -1563,6 +1564,7 @@ class ChessBoardWidget(QWidget):
             if not self.is_animating:
                 self._invalidate_snapshot(preserve_buffer=True)
             self.update()
+            self.drag_finished.emit()
 
     def _get_active_selection_square(self, include_drag: bool = True):
         """Returns the currently selected/dragged square if it still holds a friendly piece."""
@@ -2962,12 +2964,22 @@ class ChessBoardWidget(QWidget):
         self.repaint(upd_rect)
 
     def hideEvent(self, event):
+        was_dragging = self.dragging_piece is not None
         self._end_drag_perf_mode()
+        if was_dragging:
+            self.dragging_piece = None
+            self.drag_start_square = None
+            self.drag_finished.emit()
         self.abort_piece_slide()
         super().hideEvent(event)
 
     def closeEvent(self, event):
+        was_dragging = self.dragging_piece is not None
         self._end_drag_perf_mode()
+        if was_dragging:
+            self.dragging_piece = None
+            self.drag_start_square = None
+            self.drag_finished.emit()
         self.abort_piece_slide()
         super().closeEvent(event)
 

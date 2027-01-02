@@ -79,6 +79,10 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
         from sqlalchemy import event as _sa_event
         @_sa_event.listens_for(self.session, "after_commit")
         def _invalidate_meta_caches_on_commit(_sess):
+            if getattr(self, "_skip_full_cache_clear_on_commit", False):
+                self._export_graph_cache = None
+                self._structure_tree_cache.clear()
+                return
             self._ui_cache.clear()
             self._pos_id_cache.clear()
             self._export_graph_cache = None
@@ -142,6 +146,29 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
         except Exception:
             pass
 
+    def invalidate_position_cache(self, *fens):
+        """Invalidates cached UI entries only for the given FEN(s) instead of wiping all caches."""
+        for fen in fens:
+            if not fen:
+                continue
+            clean_fen = " ".join(fen.strip().split()[:4])
+            if not clean_fen:
+                continue
+            self._ui_cache.pop(f"pos_data_{clean_fen}", None)
+            cand_prefix = f"cand_moves_{clean_fen}"
+            stale_keys = [k for k in self._ui_cache if k == cand_prefix or k.startswith(cand_prefix + " ")]
+            for k in stale_keys:
+                self._ui_cache.pop(k, None)
+        self._outgoing_transpositions_cache = {}
+        self._reachable_ids_cache = {}
+        self._export_graph_cache = None
+        self._structure_tree_cache = {}
+        try:
+            from opening_fenix.core.services.cloud_sync_manager import CloudSyncManager
+            CloudSyncManager.instance().schedule_background_push(delay_ms=15000, scopes={"repertoires"}, max_wait_ms=180000)
+        except Exception:
+            pass
+
     @staticmethod
     def _build_position_data_dict(pos) -> dict:
         data = {
@@ -153,6 +180,7 @@ class CreatorBackend(MoveEditorMixin, TranspositionMixin, LevelMixin, Diagnostic
             "v1_inherited": False,
             "v2_inherited": False,
             "v3_inherited": False,
+            "is_explanatory_comment": bool(getattr(pos, "is_explanatory_comment", False)),
         }
         if not pos.variation_1 and pos.cached_v1:
             data["variation_1"] = pos.cached_v1

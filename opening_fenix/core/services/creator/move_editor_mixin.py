@@ -816,8 +816,12 @@ class MoveEditorMixin:
 
                 if has_siblings:
                     # Assign the highest level available in the DB (lowest priority)
-                    max_level_in_db = self.session.query(func.max(RepertoireLevel.order)).scalar()
-                    final_level = max_level_in_db if max_level_in_db is not None else 1
+                    levels = self.get_repertoire_levels() if hasattr(self, "get_repertoire_levels") else []
+                    if levels:
+                        final_level = max(lvl["order"] for lvl in levels if lvl.get("order") is not None)
+                    else:
+                        max_level_in_db = self.session.query(func.max(RepertoireLevel.order)).scalar()
+                        final_level = max_level_in_db if max_level_in_db is not None else 1
                 else:
                     final_level = from_lvl if clean_from != clean_root else 1
             else:
@@ -840,8 +844,8 @@ class MoveEditorMixin:
             # ensure at least one reply is <= reach_to so linking into an existing line creates no gap.
             reach_to = max(from_lvl, final_level if final_level is not None else 1)
             to_parts = clean_to.split(" ")
-            m_color = self.session.query(Metadata).filter_by(key="color").first()
-            player_color = (m_color.value[0].lower() if (m_color and m_color.value) else "w")
+            repo_color = self.get_repertoire_color() if hasattr(self, "get_repertoire_color") else None
+            player_color = (repo_color[0].lower() if repo_color else "w")
             if len(to_parts) > 1 and to_parts[1].lower() == player_color and reach_to > 0:
                 existing_out = (
                     self.session.query(Move, RepertoireMove)
@@ -856,7 +860,14 @@ class MoveEditorMixin:
                     )
                     best_rm.level = reach_to
                     self.session.flush()
-            commit_with_retry(self.session)
+            from_pos_id = from_pos.id
+            to_pos_id = to_pos.id
+            to_pos_data = self._build_position_data_dict(to_pos)
+            self._skip_full_cache_clear_on_commit = True
+            try:
+                commit_with_retry(self.session)
+            finally:
+                self._skip_full_cache_clear_on_commit = False
             # Incrementally update in-memory reachable level cache instead of full cold Dijkstra wipe (saves 250ms UI freeze)
             if self._min_reachable_level_cache is not None:
                 from_lvl = self._min_reachable_level_cache.get(clean_from, 1)
@@ -868,9 +879,10 @@ class MoveEditorMixin:
                     self._min_reachable_level_cache[clean_to] = reach_to
             if getattr(self, "_repo_adj", None) is not None:
                 self._repo_adj.setdefault(clean_from, []).append(clean_to)
-            self.clear_cache(graph_changed=False)
-            self._outgoing_transpositions_cache = {}
-            self._reachable_ids_cache = {}
+            self.invalidate_position_cache(clean_from, clean_to)
+            self._pos_id_cache[clean_from] = from_pos_id
+            self._pos_id_cache[clean_to] = to_pos_id
+            self._ui_cache[f"pos_data_{clean_to}"] = to_pos_data
             if hasattr(self, "window") and self.window:
                 if hasattr(self.window, "clear_transposition_caches"):
                     try:
