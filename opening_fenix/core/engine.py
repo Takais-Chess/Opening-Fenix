@@ -1,12 +1,96 @@
 import chess
 import chess.engine
+import os
 import subprocess
 import sys
 import time
 import threading
+from typing import Optional
 from PyQt6.QtCore import QThread, pyqtSignal, QElapsedTimer
 from opening_fenix.core.logger import logger
 from opening_fenix.core.utils import resolve_engine_hash, clamp_engine_hash_to_available_ram
+
+_ENGINE_ID_CACHE_LOCK = threading.Lock()
+_ENGINE_ID_CACHE: dict = {}
+
+
+def _engine_path_cache_key(engine_path: Optional[str]) -> Optional[tuple]:
+    if not engine_path or not isinstance(engine_path, str):
+        return None
+    clean_path = engine_path.strip().strip('"\'')
+    if not clean_path or not os.path.isfile(clean_path):
+        return None
+    try:
+        st = os.stat(clean_path)
+        return (os.path.normcase(os.path.abspath(clean_path)), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def invalidate_engine_id_cache() -> None:
+    """Clears cached UCI engine identifier lookups."""
+    with _ENGINE_ID_CACHE_LOCK:
+        _ENGINE_ID_CACHE.clear()
+
+
+def register_engine_identifier(engine_path: Optional[str], engine_id: Optional[str]) -> None:
+    """Records a known UCI engine identifier for the given binary path and file metadata."""
+    if not isinstance(engine_id, str) or not engine_id.strip():
+        return
+    key = _engine_path_cache_key(engine_path)
+    if key is None:
+        return
+    with _ENGINE_ID_CACHE_LOCK:
+        _ENGINE_ID_CACHE[key] = engine_id.strip()
+
+
+def resolve_engine_identifier(engine_path: Optional[str]) -> Optional[str]:
+    """
+    Returns a cached UCI 'id name' identifier for the engine binary at engine_path.
+    Probes the binary once per (path, mtime_ns, size), falling back to basename on probe failure.
+    Returns None if engine_path is empty or does not exist on disk.
+    """
+    if not engine_path or not isinstance(engine_path, str):
+        return None
+    clean_path = engine_path.strip().strip('"\'')
+    key = _engine_path_cache_key(clean_path)
+    if key is None:
+        return None
+
+    with _ENGINE_ID_CACHE_LOCK:
+        if key in _ENGINE_ID_CACHE:
+            return _ENGINE_ID_CACHE[key]
+
+    engine_id: Optional[str] = None
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    try:
+        proc = subprocess.run(
+            [clean_path],
+            input="uci\nquit\n",
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=3,
+            creationflags=creationflags,
+        )
+        for line in (proc.stdout or "").splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("id name "):
+                name = stripped[8:].strip()
+                if name:
+                    engine_id = name
+                    break
+    except Exception:
+        pass
+
+    if not engine_id:
+        base = os.path.basename(clean_path).strip()
+        engine_id = base if base else None
+
+    with _ENGINE_ID_CACHE_LOCK:
+        _ENGINE_ID_CACHE[key] = engine_id
+    return engine_id
 
 
 def disable_windows_power_throttling(pid: int) -> bool:
@@ -93,6 +177,7 @@ class EngineThread(QThread):
         self.multipv = multipv
         self.hash_size = resolve_engine_hash(hash_size)
         self.engine = None
+        self.engine_id: Optional[str] = None
         self.board = None
         self.running = False
         self.is_active = False
@@ -213,6 +298,10 @@ class EngineThread(QThread):
                     creationflags = subprocess.CREATE_NO_WINDOW
 
                 self.engine = chess.engine.SimpleEngine.popen_uci(self.engine_path, creationflags=creationflags)
+                raw_id = (getattr(self.engine, "id", None) or {}).get("name")
+                if isinstance(raw_id, str) and raw_id.strip():
+                    self.engine_id = raw_id.strip()
+                    register_engine_identifier(self.engine_path, self.engine_id)
                 transport = getattr(self.engine, "transport", None)
                 pid = transport.get_pid() if transport is not None and hasattr(transport, "get_pid") else None
                 if isinstance(pid, int) and pid > 0:

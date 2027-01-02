@@ -69,7 +69,7 @@
           ],
           "bullets": [
             "Trainer: Übe fällige Züge, lerne neue Varianten und verfolge deinen Fortschritt.",
-            "Creator (✏️-Button oder C): Bearbeite Züge, schreibe Kommentare, zeichne Pfeile, verwalte Level und finde fehlende Gegnerantworten (Repertoire-Lücken) im Tab „Suchmodus / LÜCKEN“ (standardmäßig ausgeblendet – aktiviere ihn über den Tab-Button +). Ein Klick auf ✏️ öffnet die Grundstellung; klicke im Notationsbereich auf einen Zug, um direkt zu dieser Stellung zu springen."
+            "Creator (✏️-Button oder C): Bearbeite Züge, schreibe Kommentare, zeichne Pfeile, verwalte Level und finde fehlende Gegnerantworten (Repertoire-Lücken) im Tab „Check / LÜCKEN“ (standardmäßig ausgeblendet – aktiviere ihn über den Tab-Button +). Ein Klick auf ✏️ öffnet die Grundstellung; klicke im Notationsbereich auf einen Zug, um direkt zu dieser Stellung zu springen."
           ]
         },
         {
@@ -951,7 +951,7 @@
             "Repertoire-Identität & Level – Klicke in der Creator-Symbolleiste auf „⚙ Einstellungen“, um direkt zu „Repertoire-Identität & Level“ zu springen. Dort kannst du den Kurs umbenennen, seine Beschreibung bearbeiten (mit Rechtschreibprüfung), die Kommentarsprache festlegen, „Deine Farbe“ wählen (Hinweis: Ein Farbwechsel dreht ein bereits geöffnetes Creator-Brett nicht sofort um), die Prio-Score-Elo einstellen (Niedrig, Mittel, Hoch oder Masters – legt die Lichess-Gruppe für die Zugprioritäten fest, unabhängig von der Trainer-Ziel-Elo eines Levels), ein Deckblatt hochladen (PNG/JPG), Kursstatistiken ansehen, Level verwalten oder das Repertoire in der Gefahrenzone dauerhaft löschen.",
             "Symbolleiste & Dateien ablegen – Die obere Leiste bietet schnellen Zugriff auf Aktives Repertoire, ⚙ Einstellungen, Variantenbaum, Lichess, Ressourcen und Statistiken (du kannst außerdem .pgn- oder .zip-Dateien per Drag-and-drop auf den Creator ziehen).",
             "Kandidatenzüge-Tabelle – Zeigt Zug, Prio, Pos-Prio, Kommentar und Level, immer mit der höchsten Prio zuerst sortiert. Eine 6. Spalte „Aktiv“ erscheint nur, wenn du am Zug bist und es 2 oder mehr Kandidatenzüge gibt (bei Gegnerzügen und Stellungen mit nur einem Zug ist sie ausgeblendet). Schalte in der Kopfzeile „Zugpfeile anzeigen“ ein oder aus für nach Priorität skalierte Pfeile; wie Prio und Pos-Prio funktionieren, liest du unter „Prioritäten“ nach (bei Gegnerzügen zeigt Pos-Prio die Lichess-Häufigkeit oder den relativen Anteil).",
-            "Tabs unten rechts – Nach einer Neuinstallation werden standardmäßig Details (Kommentare, Bewertungssymbole, Übersetzung und bis zu 3 Variantennamen), Analyse und Überleitungen angezeigt. Suchmodus (Lückenfinder) und Rep-Kontrolle sind standardmäßig ausgeblendet. Klicke auf den „+“-Tab am rechten Ende der Tab-Leiste (oder öffne Einstellungen → Creator → Arbeitsbereich & Editor), um Tabs ein- oder auszublenden; per Rechtsklick auf einen beliebigen Tab kannst du ihn ausblenden. Mindestens ein Tab bleibt immer sichtbar."
+            "Tabs unten rechts – Nach einer Neuinstallation werden standardmäßig Details (Kommentare, Bewertungssymbole, Übersetzung und bis zu 3 Variantennamen), Analyse und Überleitungen angezeigt. Check (Lückenfinder) und Kontrollgang sind standardmäßig ausgeblendet. Klicke auf den „+“-Tab am rechten Ende der Tab-Leiste (oder öffne Einstellungen → Creator → Arbeitsbereich & Editor), um Tabs ein- oder auszublenden; per Rechtsklick auf einen beliebigen Tab kannst du ihn ausblenden. Mindestens ein Tab bleibt immer sichtbar."
           ],
           "diagram": "creator_workspace_layout"
         },
@@ -1033,6 +1033,8 @@
         "fehlende züge",
         "empfehlung",
         "suchmodus",
+        "check",
+        "kontrollgang",
         "search mode",
         "fehlende gegnerzüge",
         "unbeantwortete züge",
@@ -1065,12 +1067,12 @@
         {
           "heading": "Alle 5 Suchmodi im Überblick",
           "paragraphs": [
-            "Der Suchmodus (der Tab **LÜCKEN** im Repertoire-Creator) ist bei einer Neuinstallation ausgeblendet – aktiviere ihn über das **`+`-Tab-Menü** (oder in den Arbeitsbereichs-Einstellungen). Er öffnet sich mit der **Übersicht**, die alle fünf Modi und die gemeinsamen Filter zeigt. Sobald du einen Modus startest, wechselt die Ansicht zu **Ergebnisse**.",
+            "Der Tab **Check** (**LÜCKEN** im Repertoire-Creator) ist bei einer Neuinstallation ausgeblendet – aktiviere ihn über das **`+`-Tab-Menü** (oder in den Arbeitsbereichs-Einstellungen). Er öffnet sich mit der **Übersicht**, die alle fünf Modi und die gemeinsamen Filter zeigt. Sobald du einen Modus startest, wechselt die Ansicht zu **Ergebnisse**.",
             "Dieser Bereich ist getrennt von den „Suchmodi“ im Tab *Überleitungen*. Falls deine Lichess-Datenabdeckung fehlt oder gering ist, kannst du über ein Warnbanner direkt das Task-Center öffnen, um weitere Daten herunterzuladen."
           ],
           "table": {
             "headers": [
-              "Suchmodus",
+              "Check",
               "Was wird gesucht?",
               "Wann nutzen?"
             ],
@@ -1108,8 +1110,8 @@
           "heading": "Filter & Einstellungen",
           "bullets": [
             "**Variante & „Bis Zug“:** *Variante* filtert nach deinen zugewiesenen Varianten-Tags (1–3). **Bis Zug:** nutzt feste Vorgaben von **≤ 5** bis **≤ 20 Züge** sowie **Alle Züge** (keine frei wählbare Halbzugzahl). Wenn du einen der beiden Filter änderst, wird in *Unbeantwortete Züge* und *Level-Gesundheit* sofort neu gesucht; in den anderen drei Modi musst du erneut auf **Suchen** klicken. Deine Filterauswahl bleibt zwischen Übersicht und Ergebnissen synchron.",
-            "**Häufigkeits-Schwellenwert (`Min. Pop.` / `Max. Pop.`):** Misst die **kumulierte Erreichbarkeitswahrscheinlichkeit** ab Zug 1 – nicht, wie oft ein Gegner die Antwort in dieser einzelnen Stellung wählt (z. B. eine Stellung mit 10 % × eine Antwort mit 5 % = **0,5 %**, sodass sie beim Standardwert **1,0 %** ausgeblendet wird). In **Fehlende Gegnerzüge** wählst du **Alle (Top 50)** oder **0,1 %–10,0 %** (Standard: **1,0 %**). Derselbe Schwellenwert steuert auch **Level-Aufstieg** (**Min. Pop.:** Züge bei oder über dem Schwellenwert) und **Level-Abstieg** (**Max. Pop.:** Züge bei oder unter dem Schwellenwert, einschließlich Zügen ohne Häufigkeitsdaten) – dort ohne *Top 50*. In **Unbeantwortete Züge** ist er ausgeblendet. Falls für deinen aktiven Elo-Bereich keine zwischengespeicherten Lichess-Daten vorliegen, weicht der Suchmodus auf einen anderen verfügbaren Wertungsbereich aus und zeigt einen Hinweis an.",
-            "**Zahnrad-Einstellungen / Schaltfläche „Regeln“:** Öffne sie über das **Zahnrad-Symbol** in der Kopfzeile von **Ergebnisse** (oder über **Regeln** auf der Karte *Fehlende Gegnerzüge* in der Übersicht). **Engine-Tiefe** (Standard: **18**) und **Empfehlungsregeln** gelten *nur* für *Fehlende Gegnerzüge*: Zuerst greift die **Patzer-Regel (Bewertungsverlust)** (standardmäßig aktiviert ab **≥ 2,00 Bauern**; empfiehlt dein tiefstes Level mit **★**), noch vor den Häufigkeits-Schwellenwerten pro Level (Standardwerte: **L1 1,0 %, L2 0,5 %, L3 0,1 %, L4+ 0,05 %**). Ohne konfigurierte Schach-Engine laufen nur die Häufigkeitsregeln. **Ignorierte Stellungen** zeigt die Anzahl sowie die Schaltfläche **Zurücksetzen**, um alle ignorierten Einträge auf einmal zu löschen (eine Liste zum Wiederherstellen einzelner Stellungen gibt es nicht)."
+            "**Häufigkeits-Schwellenwert (`Min. Pop.` / `Max. Pop.`):** Misst die **kumulierte Erreichbarkeitswahrscheinlichkeit** ab Zug 1 – nicht, wie oft ein Gegner die Antwort in dieser einzelnen Stellung wählt (z. B. eine Stellung mit 10 % × eine Antwort mit 5 % = **0,5 %**, sodass sie beim Standardwert **1,0 %** ausgeblendet wird). In **Fehlende Gegnerzüge** wählst du **Alle (Top 50)** oder **0,1 %–10,0 %** (Standard: **1,0 %**). Derselbe Schwellenwert steuert auch **Level-Aufstieg** (**Min. Pop.:** Züge bei oder über dem Schwellenwert) und **Level-Abstieg** (**Max. Pop.:** Züge bei oder unter dem Schwellenwert, einschließlich Zügen ohne Häufigkeitsdaten) – dort ohne *Top 50*. In **Unbeantwortete Züge** ist er ausgeblendet. Falls für deinen aktiven Elo-Bereich keine zwischengespeicherten Lichess-Daten vorliegen, weicht der Check-Tab auf einen anderen verfügbaren Wertungsbereich aus und zeigt einen Hinweis an.",
+            "**Zahnrad-Einstellungen / Schaltfläche „Regeln“:** Öffne sie über das **Zahnrad-Symbol** in der Kopfzeile von **Ergebnisse** (oder über **Regeln** auf der Karte *Fehlende Gegnerzüge* in der Übersicht). **Engine-Tiefe** (Standard: **18**) und **Empfehlungsregeln** gelten *nur* für *Fehlende Gegnerzüge*: Zuerst greift die **Patzer-Regel (Bewertungsverlust)** (standardmäßig aktiviert ab **≥ 2,00 Bauern**; empfiehlt dein tiefstes Level mit **★**), noch vor den Häufigkeits-Schwellenwerten pro Level (Standardwerte: **L1 1,0 %, L2 0,3 %, L3 0,1 %, L4+ 0,05 %**). Ohne konfigurierte Schach-Engine laufen nur die Häufigkeitsregeln. **Ignorierte Stellungen** zeigt die Anzahl sowie die Schaltfläche **Zurücksetzen**, um alle ignorierten Einträge auf einmal zu löschen (eine Liste zum Wiederherstellen einzelner Stellungen gibt es nicht)."
           ]
         },
         {
@@ -1118,14 +1120,14 @@
             "**Fehlende Züge hinzufügen (`+ L1`, `+ L2`, …):** Fügt die Antwort hinzu (★ markiert das empfohlene Level), entfernt die Zeile und wechselt zum Tab **Analyse** (und aktiviert ihn, falls er ausgeblendet ist).",
             "**Sackgassen beantworten (`Antwort finden →`):** Springt direkt zur entsprechenden Stellung im Tab **Analyse** (und aktiviert ihn, falls er ausgeblendet ist).",
             "**Ignorieren (`×`):** Das Ignorieren einer Stellung gilt **pro Modus** über alle 5 Suchmodi und die *Überleitungen* hinweg – blendest du sie in einem Modus aus, bleibt sie in allen anderen Modi weiterhin sichtbar. Direkt nach dem Ignorieren erscheint eine **Rückgängig-Leiste (5 Sekunden)**; später kannst du ignorierte Stellungen über **Zurücksetzen** in den Einstellungen wiederherstellen.",
-            "**Zeilen hoch- / abstufen:** Klicke auf eine Zeile, um die Stellung als Vorschau auf dem Brett anzusehen, ohne den Suchmodus zu verlassen. Änderungen werden **ohne automatisches Backup** ausgeführt: Beim Hochstufen werden auch die früheren Züge mit hochgezogen, die zum Erreichen der Variante nötig sind (sowie erzwungene Einzelzug-Fortsetzungen), und alle betroffenen Zeilen werden aus der Liste entfernt.",
+            "**Zeilen hoch- / abstufen:** Klicke auf eine Zeile, um die Stellung als Vorschau auf dem Brett anzusehen, ohne den Check-Tab zu verlassen. Änderungen werden **ohne automatisches Backup** ausgeführt: Beim Hochstufen werden auch die früheren Züge mit hochgezogen, die zum Erreichen der Variante nötig sind (sowie erzwungene Einzelzug-Fortsetzungen), und alle betroffenen Zeilen werden aus der Liste entfernt.",
             "**Reparaturen bei Level-Gesundheit:** **Nach Grundursachen gruppieren** ist standardmäßig aktiv, damit du nicht von nachfolgenden isolierten Zügen überflutet wirst. Korrekturen für einzelne Zeilen laufen **ohne** automatisches Backup. **Alles sicher beheben** legt zuerst ein Backup an und verwendet standardmäßig **„Lücken manuell prüfen (nur isolierte Züge beheben)“** – strukturelle Lücken bleiben dabei unangetastet, es sei denn, du wählst eine Option zur Lückenreparatur."
           ]
         }
       ],
-      "sidebar_title": "Suchmodus (Hole Finder)",
-      "summary": "Der Suchmodus (Tab LÜCKEN) prüft dein Repertoire in fünf spezialisierten Modi: fehlende Gegnerzüge, unbeantwortete Sackgassen, Level-Aufstieg, Level-Abstieg und Level-Gesundheit.",
-      "title": "Suchmodus (Hole Finder) – Alle 5 Modi erklärt"
+      "sidebar_title": "Check (Hole Finder)",
+      "summary": "Der Tab Check (LÜCKEN) prüft dein Repertoire in fünf spezialisierten Modi: fehlende Gegnerzüge, unbeantwortete Sackgassen, Level-Aufstieg, Level-Abstieg und Level-Gesundheit.",
+      "title": "Check (Hole Finder) – Alle 5 Modi erklärt"
     },
     {
       "category": "creator",
@@ -1274,7 +1276,7 @@
           ]
         }
       ],
-      "sidebar_title": "Repertoire-Kontrolle",
+      "sidebar_title": "Kontrollgang (Repertoire-Kontrolle)",
       "summary": "Mit der Repertoire-Kontrolle (dem Tab „Rep-Kontrolle“) prüfst du systematisch jede aktive Stellung im gewählten Prüf-Level und in der gewählten Variante. Stellungen werden automatisch als geprüft markiert, sobald du sie ansiehst oder Änderungen speicherst – mit Session-Fortschritt, den du pausieren und fortsetzen kannst.",
       "title": "Repertoire-Kontrolle – Systematisch prüfen"
     },

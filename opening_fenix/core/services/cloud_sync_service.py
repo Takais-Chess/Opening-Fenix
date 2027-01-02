@@ -674,6 +674,8 @@ _ENGINE_EVALS_COLUMNS: Tuple[str, ...] = (
     "multipv_count",
     "multipv_source",
     "multipv_knodes",
+    "multipv_engine",
+    "multipv_updated_at",
     "updated_at",
 )
 
@@ -688,12 +690,14 @@ _ENGINE_EVALS_MIGRATION_COLS: Tuple[Tuple[str, str], ...] = (
     ("multipv_count", "INTEGER"),
     ("multipv_source", "TEXT"),
     ("multipv_knodes", "INTEGER"),
+    ("multipv_engine", "TEXT"),
+    ("multipv_updated_at", "TIMESTAMP"),
     ("updated_at", "TIMESTAMP"),
 )
 
 
 def _ensure_engine_evals_schema(conn: sqlite3.Connection) -> None:
-    """Ensures engine_evals exists with the full 13-column MultiPV schema."""
+    """Ensures engine_evals exists with the full 15-column MultiPV schema."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS engine_evals (
@@ -709,6 +713,8 @@ def _ensure_engine_evals_schema(conn: sqlite3.Connection) -> None:
             multipv_count INTEGER,
             multipv_source TEXT,
             multipv_knodes INTEGER,
+            multipv_engine TEXT,
+            multipv_updated_at TIMESTAMP,
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """
@@ -726,7 +732,7 @@ def _merge_engine_eval_record(
     """
     Merges single-PV, alternates, and MultiPV fields independently so a deeper
     single-PV row never wipes locally cached MultiPV/Cloud lines.
-    Returns the merged 13-column record if changed, or None if unchanged.
+    Returns the merged 15-column record if changed, or None if unchanged.
     """
     if existing is None:
         return {
@@ -742,6 +748,8 @@ def _merge_engine_eval_record(
             "multipv_count": incoming.get("multipv_count"),
             "multipv_source": incoming.get("multipv_source"),
             "multipv_knodes": incoming.get("multipv_knodes"),
+            "multipv_engine": incoming.get("multipv_engine"),
+            "multipv_updated_at": incoming.get("multipv_updated_at"),
             "updated_at": incoming.get("updated_at"),
         }
 
@@ -791,6 +799,8 @@ def _merge_engine_eval_record(
             merged["multipv_count"] = incoming.get("multipv_count")
             merged["multipv_source"] = incoming.get("multipv_source")
             merged["multipv_knodes"] = incoming.get("multipv_knodes")
+            merged["multipv_engine"] = incoming.get("multipv_engine")
+            merged["multipv_updated_at"] = incoming.get("multipv_updated_at")
             changed = True
 
     if not changed:

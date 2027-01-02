@@ -6,7 +6,7 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from opening_fenix.gui.styles import get_export_dialog_style, COLORS, set_consistent_icon
 from opening_fenix.gui.scaling import scale
-from opening_fenix.core.translation import tr_ui, translator
+from opening_fenix.core.translation import tr_ui, tr_widget, translator
 
 
 def _fmt_int(value: int) -> str:
@@ -59,7 +59,7 @@ class ExportDialog(QDialog):
         self.bg_fmt = QButtonGroup(self)
 
         self.r_pgn = QRadioButton(tr_ui("export.format_pgn", "PGN (Textdatei für andere Programme)"))
-        self.r_zip = QRadioButton(tr_ui("export.format_zip", "Gesamter Kurs als ZIP (.zip-Archiv zum Teilen & Backup)"))
+        self.r_zip = QRadioButton(tr_widget("export.format_zip", "Gesamter Kurs als ZIP (.zip-Archiv zum Teilen & Backup)"))
         self.r_book = QRadioButton(tr_ui("export.format_book", "Repertoire-Lehrbuch (.html / .pdf Druckformat)"))
         self.r_pgn.setChecked(True)
         self.bg_fmt.addButton(self.r_pgn, 1)

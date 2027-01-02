@@ -7,14 +7,14 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QMessageBox, QFrame,
     QComboBox, QCheckBox, QDialog, QHeaderView, QGridLayout,
-    QScrollArea, QRadioButton, QButtonGroup,
+    QScrollArea, QRadioButton, QButtonGroup, QMenu,
     QTableWidget, QTableWidgetItem, QApplication, QStackedWidget, QGraphicsDropShadowEffect, QAbstractItemView, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QTimer, QPoint, QSize
 from PyQt6.QtGui import QColor, QBrush
 
 from opening_fenix.core.utils import get_elo_display, format_move_notation, resolve_engine_hash
-from opening_fenix.core.threads import HoleFinderThread
+from opening_fenix.core.threads import HoleFinderThread, HoleEvalQueueThread
 
 
 # Import centralized styles
@@ -33,6 +33,57 @@ def _cw_mod():
     return _cw
 
 
+class _ClickableCellContainer(QWidget):
+    """Cell widget wrapper that forwards clicks on empty background to activate the table row."""
+
+    def __init__(self, on_bg_click=None, parent=None):
+        super().__init__(parent)
+        self._on_bg_click = on_bg_click
+        self.setAutoFillBackground(False)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and callable(self._on_bg_click):
+            self._on_bg_click()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class _ResponsiveHoleLevelCell(_ClickableCellContainer):
+    """Shows full '+ L1 / + L2 / ★ + L3' pills when wide, or a compact dropdown button when narrow."""
+
+    def __init__(self, pills_widget: QWidget, compact_btn: QPushButton, pills_needed_w: int, compact_min_w: int, on_bg_click=None, parent=None):
+        super().__init__(on_bg_click=on_bg_click, parent=parent)
+        self.pills_widget = pills_widget
+        self.compact_btn = compact_btn
+        self._pills_needed_w = pills_needed_w
+        self._compact_min_w = compact_min_w
+        self._is_compact = False
+
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(self.pills_widget)
+        outer.addWidget(self.compact_btn)
+        self.compact_btn.hide()
+        self.setMinimumWidth(compact_min_w)
+
+    def _update_mode(self, width: int):
+        use_compact = width < self._pills_needed_w
+        if use_compact != self._is_compact:
+            self._is_compact = use_compact
+            self.pills_widget.setVisible(not use_compact)
+            self.compact_btn.setVisible(use_compact)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_mode(event.size().width())
+
+
+_EVAL_DOT_FRAMES = ("• · ·", "· • ·", "· · •")
+
+
 class HoleFinderTabMixin:
     def init_hole_finder_tab(self):
         self._hole_ui_initialized = False
@@ -43,6 +94,15 @@ class HoleFinderTabMixin:
         self._hole_undo_timer = QTimer(self)
         self._hole_undo_timer.setSingleShot(True)
         self._hole_undo_timer.timeout.connect(self._hide_hole_undo_bar)
+        self._hole_eval_anim_phase = 0
+        self._hole_eval_anim_timer = QTimer(self)
+        self._hole_eval_anim_timer.setInterval(260)
+        self._hole_eval_anim_timer.timeout.connect(self._tick_hole_eval_anim)
+        self._hole_batch_queue = []
+        self._hole_batch_mode = None
+        self._hole_batch_idx = 0
+        self._hole_batch_gen = 0
+        self._hole_eval_thread = None
 
         layout = QVBoxLayout(self.tab_holes)
         layout.setContentsMargins(0, scale(5), 0, 0)
@@ -132,13 +192,19 @@ class HoleFinderTabMixin:
 
     def _build_hole_hub_page(self):
         self.hole_hub_scroll = QScrollArea()
+        self.hole_hub_scroll.setObjectName("HoleHubScroll")
         self.hole_hub_scroll.setWidgetResizable(True)
         self.hole_hub_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.hole_hub_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.hole_hub_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.hole_hub_scroll.setStyleSheet("#HoleHubScroll { background: transparent; border: none; }")
+        self.hole_hub_scroll.viewport().setObjectName("HoleHubScrollViewport")
+        self.hole_hub_scroll.viewport().setAutoFillBackground(False)
+        self.hole_hub_scroll.viewport().setStyleSheet("#HoleHubScrollViewport { background: transparent; border: none; }")
 
         self.hole_hub_page = QWidget()
+        self.hole_hub_page.setObjectName("HoleHubPage")
         self.hole_hub_page.setAutoFillBackground(False)
+        self.hole_hub_page.setStyleSheet("#HoleHubPage { background: transparent; border: none; }")
         hub_layout = QVBoxLayout(self.hole_hub_page)
         hub_layout.setContentsMargins(scale(2), scale(2), scale(2), scale(2))
         hub_layout.setSpacing(scale(12))
@@ -858,16 +924,51 @@ class HoleFinderTabMixin:
 
         self.combo_hole_engine_depth = QComboBox()
         self.combo_hole_engine_depth.setFixedWidth(scale(74))
-        self.combo_hole_engine_depth.addItems(["10", "12", "14", "16", "18", "20", "22", "25"])
-        saved_depth = str(self.config.get("hole_engine_depth", "18"))
+        self.combo_hole_engine_depth.addItems(["12", "14", "16", "18", "20", "22", "25", "28", "30"])
+        saved_depth = str(self.config.get("hole_engine_depth", "22"))
         if self.combo_hole_engine_depth.findText(saved_depth) != -1:
             self.combo_hole_engine_depth.setCurrentText(saved_depth)
         else:
-            self.combo_hole_engine_depth.setCurrentText("18")
+            self.combo_hole_engine_depth.setCurrentText("22")
         self.combo_hole_engine_depth.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
         self.combo_hole_engine_depth.currentTextChanged.connect(self._on_hole_engine_depth_changed)
         r_depth.addWidget(self.combo_hole_engine_depth)
         pl.addLayout(r_depth)
+
+        # Row 1b: Eval Top-N Moves
+        r_top_n = QHBoxLayout()
+        r_top_n.setSpacing(scale(12))
+        self.lbl_hole_eval_top_n = QLabel(tr_ui("creator.hole_eval_top_n_label", "Eval für Top-Züge:"))
+        self.lbl_hole_eval_top_n.setToolTip(
+            tr_ui(
+                "creator.hole_eval_top_n_tooltip",
+                "Maximale Anzahl der wichtigsten Züge, die mit Stockfish bewertet werden (sortiert nach Pop %).",
+            )
+        )
+        self.lbl_hole_eval_top_n.setStyleSheet(f"font-size: {scale(12)}px; color: {COLORS['brown_text']}; background: transparent;\n{get_tooltip_style()}")
+        r_top_n.addWidget(self.lbl_hole_eval_top_n)
+        r_top_n.addStretch(1)
+
+        self.combo_hole_eval_top_n = QComboBox()
+        self.combo_hole_eval_top_n.setFixedWidth(scale(74))
+        for n_val in (5, 10, 15, 20, 25, 50):
+            self.combo_hole_eval_top_n.addItem(str(n_val), n_val)
+        self.combo_hole_eval_top_n.addItem(tr_ui("creator.hole_eval_top_all", "Alle"), 0)
+        saved_top_n = self.config.get("hole_eval_top_n", 5)
+        try:
+            saved_top_n_int = int(saved_top_n) if saved_top_n is not None else 5
+        except (ValueError, TypeError):
+            saved_top_n_int = 5
+        idx_top_n = self.combo_hole_eval_top_n.findData(saved_top_n_int)
+        if idx_top_n >= 0:
+            self.combo_hole_eval_top_n.setCurrentIndex(idx_top_n)
+        else:
+            idx_def = self.combo_hole_eval_top_n.findData(5)
+            self.combo_hole_eval_top_n.setCurrentIndex(idx_def if idx_def >= 0 else 0)
+        self.combo_hole_eval_top_n.setStyleSheet(self._hole_combo_style(font_size=12, height=26))
+        self.combo_hole_eval_top_n.currentIndexChanged.connect(self._on_hole_eval_top_n_changed)
+        r_top_n.addWidget(self.combo_hole_eval_top_n)
+        pl.addLayout(r_top_n)
 
         # Row 2: Recommendation Rules
         self.btn_hole_rec_settings = QPushButton(tr_ui("creator.hole_btn_rec_settings", "Empfehlungsregeln öffnen…"))
@@ -1140,17 +1241,77 @@ class HoleFinderTabMixin:
         hdr.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
 
         if mode == "holes":
-            self.table_holes.setColumnCount(4)
+            try:
+                cur_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else int(self.config.get("hole_engine_depth", 22))
+            except (ValueError, TypeError):
+                cur_depth = 22
+            self.table_holes.setColumnCount(7)
             self.table_holes.setHorizontalHeaderLabels([
                 tr_ui("creator.hole_header_pop", "Pop %"),
+                tr_ui("creator.hole_header_pos_prio", "Pos. Prio"),
                 tr_ui("creator.hole_header_move", "Zug"),
-                tr_ui("creator.hole_header_eval_loss", "Verlust"),
-                tr_ui("creator.hole_header_action_level", "Zu Level")
+                tr_ui("creator.hole_header_eval_loss_depth", "Verlust (T{depth})", depth=cur_depth),
+                tr_ui("creator.hole_header_action_level", "Zu Level"),
+                tr_ui("creator.hole_header_inspect", "Ansehen"),
+                tr_ui("creator.hole_header_ignore", "Ignor."),
             ])
+            hdr_tips = {
+                0: tr_ui("creator.hole_header_pop_tooltip", "Globale Wahrscheinlichkeit, diese Stellung zu erreichen und diesen Zug zu sehen"),
+                1: tr_ui("creator.hole_header_pos_prio_tooltip", "Wahrscheinlichkeit, dass dieser Zug in genau dieser Stellung gespielt wird"),
+                3: tr_ui("creator.hole_engine_depth_tooltip", "Stockfish-Rechentiefe für die Verlust-Analyse unanalysierter Gegnerzüge."),
+                5: tr_ui("creator.hole_btn_inspect_tooltip", "Stellung im Analyse-Tab öffnen"),
+                6: tr_ui("creator.hole_header_ignore_tooltip", "Stellung in zukünftigen Suchen ignorieren"),
+            }
+            for col_i, tip in hdr_tips.items():
+                hi = self.table_holes.horizontalHeaderItem(col_i)
+                if hi:
+                    hi.setToolTip(tip)
+            hdr.setMinimumSectionSize(scale(42))
             hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
             hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
             hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-            hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+            hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+            hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+            self.table_holes.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+            if not getattr(self, "_hole_hdr_guard_connected", False):
+                self._hole_hdr_guard_connected = True
+                hdr.sectionResized.connect(lambda _idx, _old, _new: self._enforce_hole_level_col_min_width())
+                hdr.geometriesChanged.connect(self._enforce_hole_level_col_min_width)
+            self.table_holes.setStyleSheet(f"""
+                QTableWidget {{
+                    background-color: transparent;
+                    border: none;
+                    outline: none;
+                    font-size: {scale(11)}px;
+                    selection-background-color: #fde8d3;
+                    selection-color: {COLORS['brown_text']};
+                }}
+                QHeaderView::section {{
+                    background-color: transparent;
+                    color: {COLORS['light_text']};
+                    font-weight: 700;
+                    font-size: {scale(11)}px;
+                    padding: {scale(5)}px {scale(4)}px;
+                    border: none;
+                    border-bottom: 1px solid rgba(62, 39, 35, 0.10);
+                }}
+                QTableWidget::item {{
+                    border-bottom: 1px solid rgba(62, 39, 35, 0.06);
+                    padding: {scale(3)}px {scale(4)}px;
+                    border-radius: 0px;
+                }}
+                QTableWidget::item:hover {{
+                    background-color: rgba(211, 84, 0, 0.06);
+                }}
+                QTableWidget::item:selected {{
+                    background-color: #fde8d3;
+                    color: {COLORS['brown_text']};
+                    border-radius: 0px;
+                }}
+                {get_tooltip_style()}
+            """)
         elif mode == "unanswered":
             self.table_holes.setColumnCount(2)
             self.table_holes.setHorizontalHeaderLabels([
@@ -1204,9 +1365,36 @@ class HoleFinderTabMixin:
             hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
             hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
 
+    def _update_hole_eval_loss_header(self):
+        if not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        if mode != "holes" or self.table_holes.columnCount() < 4:
+            return
+        try:
+            cur_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else int(self.config.get("hole_engine_depth", 22))
+        except (ValueError, TypeError):
+            cur_depth = 22
+        hi = self.table_holes.horizontalHeaderItem(3)
+        lbl = tr_ui("creator.hole_header_eval_loss_depth", "Verlust (T{depth})", depth=cur_depth)
+        if hi:
+            hi.setText(lbl)
+
     def _on_hole_engine_depth_changed(self, text: str):
-        """Saves user-selected Stockfish engine depth for hole finder."""
+        """Saves user-selected Stockfish engine depth for hole finder and refreshes column header."""
         self.set_setting("hole_engine_depth", text)
+        self._update_hole_eval_loss_header()
+
+    def _on_hole_eval_top_n_changed(self, _index: int = 0):
+        """Saves user-selected Top-N limit for Stockfish hole evaluations."""
+        if hasattr(self, "combo_hole_eval_top_n") and self.combo_hole_eval_top_n:
+            val = self.combo_hole_eval_top_n.currentData()
+            self.set_setting("hole_eval_top_n", int(val) if val is not None else 5)
+            mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+            if mode == "holes":
+                self._hole_filters_dirty = True
+                if hasattr(self, "btn_hole_scan") and self.btn_hole_scan and not (hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning()):
+                    self.btn_hole_scan.setStyleSheet(self._hole_primary_btn_style(dirty=True, radius=15))
 
     def _populate_hole_threshold_combo(self, mode: Optional[str]):
         """Ensures the 'All (Top 50)' (0.0%) option is available only in Missing Opponent Moves mode."""
@@ -1412,6 +1600,12 @@ class HoleFinderTabMixin:
 
         if hasattr(self, "hole_anim_timer") and self.hole_anim_timer.isActive():
             self.hole_anim_timer.stop()
+
+        self._stop_hole_eval_queue()
+        self._hole_batch_gen = getattr(self, "_hole_batch_gen", 0) + 1
+        self._hole_batch_queue = []
+        if hasattr(self, "_hole_eval_anim_timer") and self._hole_eval_anim_timer.isActive():
+            self._hole_eval_anim_timer.stop()
 
         self._hole_scan_streamed = False
         self._hole_cached_levels = None
@@ -2184,7 +2378,11 @@ class HoleFinderTabMixin:
             
         target_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
         if not target_repo:
-            QMessageBox.warning(self, tr_ui("creator.dlg_error", "Fehler"), "Bitte lade zuerst ein Repertoire.")
+            QMessageBox.warning(
+                self,
+                tr_ui("creator.dlg_error", "Error"),
+                tr_ui("creator.msg_load_repo_first", "Please load a repertoire first."),
+            )
             return
             
         mode = self.combo_hole_mode.currentData()
@@ -2233,9 +2431,16 @@ class HoleFinderTabMixin:
         threads = int(self.combo_threads.currentText()) if hasattr(self, "combo_threads") else 1
 
         try:
-            hole_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else 18
+            hole_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else 22
         except (ValueError, TypeError):
-            hole_depth = 18
+            hole_depth = 22
+
+        try:
+            raw_top_n = self.combo_hole_eval_top_n.currentData() if hasattr(self, "combo_hole_eval_top_n") else self.config.get("hole_eval_top_n", 5)
+            top_n_val = int(raw_top_n) if raw_top_n is not None else 5
+        except (ValueError, TypeError):
+            top_n_val = 5
+        max_eval_count = None if top_n_val <= 0 else top_n_val
 
         if hasattr(self, "hole_thread") and self.hole_thread and self.hole_thread.isRunning():
             self.stop_hole_scan(silent=True)
@@ -2275,7 +2480,9 @@ class HoleFinderTabMixin:
             variation_filter=var_filter,
             max_ply=max_ply,
             max_results=max_results,
+            max_eval_count=max_eval_count,
         )
+        self.hole_thread.initial_list_signal.connect(self._on_hole_initial_list)
         self.hole_thread.item_found_signal.connect(self._on_hole_item_found)
         self.hole_thread.finished_signal.connect(self._on_hole_scan_finished)
         self._hole_scan_streamed = (mode in ("transpositions", "holes", "unanswered"))
@@ -2312,6 +2519,20 @@ class HoleFinderTabMixin:
             item_pop.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table_holes.setItem(row, 0, item_pop)
 
+            pos_prio_val = h.get('pos_prio')
+            if pos_prio_val is not None:
+                if 0 < pos_prio_val < 0.1:
+                    prio_text = f"{pos_prio_val:.2f}%"
+                else:
+                    prio_text = f"{pos_prio_val:.1f}%"
+            else:
+                prio_text = "—"
+            it_prio = QTableWidgetItem(prio_text)
+            it_prio.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            it_prio.setForeground(QBrush(QColor(COLORS['light_text'])))
+            it_prio.setData(Qt.ItemDataRole.UserRole + 10, h)
+            self.table_holes.setItem(row, 1, it_prio)
+
             raw_move = h.get('move_san', '—')
             fen = h.get('fen', '')
             disp_move = format_move_notation(fen, raw_move, ply_depth=h.get('ply_depth'))
@@ -2321,32 +2542,58 @@ class HoleFinderTabMixin:
             it_move.setFont(f)
             it_move.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             it_move.setData(Qt.ItemDataRole.UserRole + 10, h)
-            self.table_holes.setItem(row, 1, it_move)
+            self.table_holes.setItem(row, 2, it_move)
 
-            loss = h.get('eval_loss') if h.get('eval_loss') is not None else h.get('engine_loss')
-            if loss is not None:
-                loss_text = f"+{loss:.2f}" if loss > 0 else f"{loss:.2f}"
-                it_loss = QTableWidgetItem(loss_text)
-                lf = it_loss.font()
-                lf.setBold(True)
-                it_loss.setFont(lf)
-                if loss <= 0.20:
-                    it_loss.setForeground(QBrush(QColor("#15803d")))
-                elif loss <= 0.60:
-                    it_loss.setForeground(QBrush(QColor("#b45309")))
-                elif loss <= 1.50:
-                    it_loss.setForeground(QBrush(QColor("#c2410c")))
-                else:
-                    it_loss.setForeground(QBrush(QColor("#b91c1c")))
-            else:
-                it_loss = QTableWidgetItem("—")
-                it_loss.setForeground(QBrush(QColor(COLORS['light_text'])))
-            it_loss.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            it_loss.setData(Qt.ItemDataRole.UserRole + 10, h)
-            self.table_holes.setItem(row, 2, it_loss)
+            self._populate_hole_eval_cell(row, h)
 
             cell_widget = self._create_hole_level_cell(h, cached_levels=cached_levels, cached_rules=cached_rules)
-            self.table_holes.setCellWidget(row, 3, cell_widget)
+            self.table_holes.setCellWidget(row, 4, cell_widget)
+
+            # Col 5: Explicit Inspect button to jump to Analysis tab
+            inspect_container = _ClickableCellContainer(on_bg_click=lambda d=h: self._activate_hole_by_data(d))
+            ins_l = QHBoxLayout(inspect_container)
+            ins_l.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
+            ins_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            btn_inspect = QPushButton(tr_ui("creator.hole_btn_inspect", "Ansehen"))
+            btn_inspect.setFixedHeight(scale(23))
+            btn_inspect.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_inspect.setToolTip(tr_ui("creator.hole_btn_inspect_tooltip", "Stellung im Analyse-Tab öffnen"))
+            btn_inspect.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: rgba(255, 255, 255, 0.78);
+                    color: {COLORS['brown_text']};
+                    font-weight: 600;
+                    font-size: {scale(10)}px;
+                    border-radius: {max(5, scale(11) - 2)}px;
+                    padding: 0 {scale(7)}px;
+                    border: 1px solid rgba(62, 39, 35, 0.18);
+                }}
+                QPushButton:hover {{
+                    background-color: rgba(211, 84, 0, 0.12);
+                    color: #9a3412;
+                    border-color: rgba(211, 84, 0, 0.45);
+                }}
+                {get_tooltip_style()}
+            """)
+            btn_inspect.clicked.connect(lambda checked, d=h: self.open_hole_in_analysis(d))
+            ins_l.addWidget(btn_inspect)
+            self.table_holes.setCellWidget(row, 5, inspect_container)
+
+            # Col 6: Dedicated Ignore button column
+            ignore_container = _ClickableCellContainer(on_bg_click=lambda d=h: self._activate_hole_by_data(d))
+            ign_l = QHBoxLayout(ignore_container)
+            ign_l.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
+            ign_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            btn_ignore = QPushButton()
+            btn_ignore.setIcon(get_audit_icon("close", 12))
+            btn_ignore.setIconSize(QSize(scale(12), scale(12)))
+            btn_ignore.setFixedSize(scale(22), scale(22))
+            btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
+            btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
+            btn_ignore.clicked.connect(lambda checked, d=h: self.exempt_hole_row(d))
+            ign_l.addWidget(btn_ignore)
+            self.table_holes.setCellWidget(row, 6, ignore_container)
 
         elif mode == "unanswered":
             last_move = h.get('last_move_san', '—')
@@ -2517,6 +2764,361 @@ class HoleFinderTabMixin:
                 cell_action = self._create_level_health_action_cell(h)
                 self.table_holes.setCellWidget(row, 3, cell_action)
 
+    def _activate_hole_by_data(self, data: dict):
+        """Selects the matching row and activates it (used when clicking empty cell widget background)."""
+        if not data or not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        target_row = self._find_hole_row_index(data)
+        if target_row < 0:
+            return
+        self.table_holes.selectRow(target_row)
+        item0 = self.table_holes.item(target_row, 0)
+        if item0:
+            self._handle_hole_item_activated(item0)
+
+    def _find_hole_row_index(self, data: dict) -> int:
+        if not data or not hasattr(self, "table_holes") or not self.table_holes:
+            return -1
+        fen = data.get("fen") or ""
+        norm_fen = " ".join(str(fen).strip().split(" ")[:4]) if fen else ""
+        uci = str(data.get("move_uci") or "").strip().lower()
+        for r in range(self.table_holes.rowCount()):
+            it0 = self.table_holes.item(r, 0)
+            if not it0:
+                continue
+            d = it0.data(Qt.ItemDataRole.UserRole + 10)
+            if isinstance(d, dict) and d is data:
+                return r
+            if norm_fen and isinstance(d, dict):
+                r_fen = " ".join(str(d.get("fen") or "").strip().split(" ")[:4])
+                r_uci = str(d.get("move_uci") or "").strip().lower()
+                if r_fen == norm_fen and (not uci or r_uci == uci):
+                    return r
+        return -1
+
+    def _enforce_hole_level_col_min_width(self):
+        """Prevents Col 4 (Add to Level) from ever being crushed below its compact dropdown width."""
+        if getattr(self, "_in_hole_col_guard", False):
+            return
+        if not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        if hasattr(self, "combo_hole_mode") and self.combo_hole_mode and self.combo_hole_mode.currentData() != "holes":
+            return
+        if self.table_holes.columnCount() < 7:
+            return
+        hdr = self.table_holes.horizontalHeader()
+        min_col_w = scale(96)
+        self._in_hole_col_guard = True
+        try:
+            other_w = sum(self.table_holes.columnWidth(c) for c in range(7) if c != 4)
+            avail_w = self.table_holes.viewport().width()
+            if avail_w > 0 and (avail_w - other_w) < min_col_w:
+                if hdr.sectionResizeMode(4) != QHeaderView.ResizeMode.Fixed or self.table_holes.columnWidth(4) < min_col_w:
+                    hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+                    self.table_holes.setColumnWidth(4, min_col_w)
+            else:
+                if hdr.sectionResizeMode(4) != QHeaderView.ResizeMode.Stretch:
+                    hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        finally:
+            self._in_hole_col_guard = False
+
+    def _has_configured_hole_engine(self) -> bool:
+        import os
+        ep = self.config.get("engine_path", "") if hasattr(self, "config") and isinstance(self.config, dict) else ""
+        return bool(ep and os.path.exists(ep))
+
+    def _populate_hole_eval_cell(self, row: int, h: dict):
+        fen = h.get("fen", "")
+        loss = h.get("eval_loss") if h.get("eval_loss") is not None else h.get("engine_loss")
+        eval_depth = h.get("eval_depth")
+        if eval_depth is None:
+            try:
+                eval_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else int(self.config.get("hole_engine_depth", 22))
+            except (ValueError, TypeError):
+                eval_depth = 22
+
+        # Clear any previous cell widget when transitioning to text item
+        if loss is not None or h.get("eval_pending") or not h.get("eval_skipped") or not self._has_configured_hole_engine():
+            if self.table_holes.cellWidget(row, 3) is not None:
+                self.table_holes.removeCellWidget(row, 3)
+
+        if loss is not None:
+            if loss < 0.005:
+                it_loss = QTableWidgetItem("0.00")
+                it_loss.setForeground(QBrush(QColor("#15803d")))
+                it_loss.setToolTip(
+                    tr_ui("creator.hole_eval_best_tooltip", "Bester Engine-Zug (Tiefe {depth})", depth=eval_depth)
+                )
+            else:
+                it_loss = QTableWidgetItem(f"+{loss:.2f}")
+                if loss <= 0.20:
+                    it_loss.setForeground(QBrush(QColor("#15803d")))
+                elif loss <= 0.60:
+                    it_loss.setForeground(QBrush(QColor("#b45309")))
+                elif loss <= 1.50:
+                    it_loss.setForeground(QBrush(QColor("#c2410c")))
+                else:
+                    it_loss.setForeground(QBrush(QColor("#b91c1c")))
+                best_uci = h.get("best_move_uci")
+                best_disp = best_uci or "—"
+                if best_uci and fen:
+                    try:
+                        tb = chess.Board(fen)
+                        bm = chess.Move.from_uci(best_uci)
+                        if bm in tb.legal_moves:
+                            best_disp = tb.san(bm)
+                    except Exception:
+                        pass
+                it_loss.setToolTip(
+                    tr_ui("creator.hole_eval_loss_tooltip", "Bester Engine-Zug: {best} (Tiefe {depth})", best=best_disp, depth=eval_depth)
+                )
+            lf = it_loss.font()
+            lf.setBold(True)
+            it_loss.setFont(lf)
+        elif h.get("eval_pending"):
+            phase = getattr(self, "_hole_eval_anim_phase", 0) % len(_EVAL_DOT_FRAMES)
+            it_loss = QTableWidgetItem(_EVAL_DOT_FRAMES[phase])
+            it_loss.setForeground(QBrush(QColor(COLORS["burnt_orange"])))
+            lf = it_loss.font()
+            lf.setBold(True)
+            it_loss.setFont(lf)
+            it_loss.setToolTip(tr_ui("creator.hole_eval_analyzing_tooltip", "Engine analysis in progress…"))
+            if hasattr(self, "_hole_eval_anim_timer") and not self._hole_eval_anim_timer.isActive():
+                self._hole_eval_anim_timer.start()
+        elif h.get("eval_skipped"):
+            try:
+                top_n_cur = int(self.combo_hole_eval_top_n.currentData()) if hasattr(self, "combo_hole_eval_top_n") else int(self.config.get("hole_eval_top_n", 5))
+            except (ValueError, TypeError):
+                top_n_cur = 5
+            if self._has_configured_hole_engine() and h.get("move_uci"):
+                it_loss = QTableWidgetItem("")
+                it_loss.setData(Qt.ItemDataRole.UserRole + 10, h)
+                it_loss.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self.table_holes.setItem(row, 3, it_loss)
+                btn_container = _ClickableCellContainer(on_bg_click=lambda d=h: self._activate_hole_by_data(d))
+                bl = QHBoxLayout(btn_container)
+                bl.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
+                bl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                btn_eval = QPushButton("⚡")
+                btn_eval.setFixedSize(scale(28), scale(22))
+                btn_eval.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn_eval.setToolTip(
+                    tr_ui("creator.hole_btn_eval_move_tooltip", "Calculate engine evaluation for this move")
+                )
+                btn_eval.setStyleSheet(f"""
+                    QPushButton {{
+                        background-color: rgba(255, 255, 255, 0.72);
+                        color: {COLORS['brown_text']};
+                        font-size: {scale(10)}px;
+                        border-radius: {scale(6)}px;
+                        border: 1px solid rgba(62, 39, 35, 0.16);
+                        padding: 0;
+                    }}
+                    QPushButton:hover {{
+                        background-color: rgba(211, 84, 0, 0.12);
+                        border-color: rgba(211, 84, 0, 0.45);
+                    }}
+                    {get_tooltip_style()}
+                """)
+                btn_eval.clicked.connect(lambda checked, d=h: self._request_single_hole_eval(d))
+                bl.addWidget(btn_eval)
+                self.table_holes.setCellWidget(row, 3, btn_container)
+                return
+            it_loss = QTableWidgetItem("—")
+            it_loss.setForeground(QBrush(QColor(COLORS["light_text"])))
+            it_loss.setToolTip(
+                tr_ui("creator.hole_eval_skipped_tooltip", "Nicht berechnet (außerhalb der Top-{count}-Einstellung)", count=top_n_cur)
+            )
+        else:
+            it_loss = QTableWidgetItem("n/a")
+            it_loss.setForeground(QBrush(QColor(COLORS["light_text"])))
+            it_loss.setToolTip(tr_ui("creator.hole_eval_unavailable_tooltip", "Engine-Bewertung nicht verfügbar"))
+
+        it_loss.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        it_loss.setData(Qt.ItemDataRole.UserRole + 10, h)
+        self.table_holes.setItem(row, 3, it_loss)
+
+    def _tick_hole_eval_anim(self):
+        """Cycles jumping '• · ·' animation only on rows with eval_pending=True; auto-stops when idle."""
+        if not hasattr(self, "table_holes") or not self.table_holes:
+            self._hole_eval_anim_timer.stop()
+            return
+        self._hole_eval_anim_phase = (getattr(self, "_hole_eval_anim_phase", 0) + 1) % len(_EVAL_DOT_FRAMES)
+        frame = _EVAL_DOT_FRAMES[self._hole_eval_anim_phase]
+        any_pending = False
+        for r in range(self.table_holes.rowCount()):
+            it0 = self.table_holes.item(r, 0)
+            if not it0:
+                continue
+            d = it0.data(Qt.ItemDataRole.UserRole + 10)
+            if isinstance(d, dict) and d.get("eval_pending") and d.get("eval_loss") is None and d.get("engine_loss") is None:
+                any_pending = True
+                it3 = self.table_holes.item(r, 3)
+                if it3:
+                    it3.setText(frame)
+        if not any_pending:
+            self._hole_eval_anim_timer.stop()
+
+    def _on_hole_initial_list(self, holes, mode):
+        """Populates all discovered holes in batched chunks so the UI never freezes on large filters."""
+        scan_repo = getattr(self, "_hole_scan_repo_name", None)
+        current_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
+        if scan_repo and current_repo and scan_repo != current_repo:
+            return
+        if hasattr(self, "combo_hole_mode") and self.combo_hole_mode and self.combo_hole_mode.currentData() != mode:
+            return
+
+        self._hole_batch_gen = getattr(self, "_hole_batch_gen", 0) + 1
+        gen = self._hole_batch_gen
+        self._hole_batch_queue = list(holes or [])
+        self._hole_batch_mode = mode
+        self._hole_batch_idx = 0
+
+        self.table_holes.setRowCount(0)
+        total = len(self._hole_batch_queue)
+        if total == 0:
+            return
+        if hasattr(self, "_set_hole_empty_state"):
+            self._set_hole_empty_state("table")
+        self.lbl_hole_scan_res.setText(tr_ui("creator.hole_streaming_status", "Scan läuft... {count} Ergebnisse gefunden.", count=total))
+        self._pump_hole_batch(gen, chunk_size=60)
+
+    def _pump_hole_batch(self, gen: int, chunk_size: int = 80):
+        if gen != getattr(self, "_hole_batch_gen", 0):
+            return
+        queue = getattr(self, "_hole_batch_queue", [])
+        idx = getattr(self, "_hole_batch_idx", 0)
+        mode = getattr(self, "_hole_batch_mode", "holes")
+        if idx >= len(queue):
+            self._hole_batch_queue = []
+            self._enforce_hole_level_col_min_width()
+            return
+        end = min(len(queue), idx + chunk_size)
+        cached_levels = getattr(self, "_hole_cached_levels", None)
+        cached_rules = getattr(self, "_hole_cached_rules", None)
+        self.table_holes.setUpdatesEnabled(False)
+        try:
+            for i in range(idx, end):
+                self._add_hole_row(queue[i], mode, cached_levels=cached_levels, cached_rules=cached_rules)
+        finally:
+            self.table_holes.setUpdatesEnabled(True)
+            self.table_holes.viewport().update()
+        self._hole_batch_idx = end
+        self._enforce_hole_level_col_min_width()
+        if end < len(queue):
+            QTimer.singleShot(15, lambda g=gen: self._pump_hole_batch(g, chunk_size=80))
+        else:
+            self._hole_batch_queue = []
+
+    def _request_single_hole_eval(self, data: dict):
+        if not data or not data.get("fen") or not data.get("move_uci"):
+            return
+        if not self._has_configured_hole_engine():
+            return
+        data["eval_pending"] = True
+        data["eval_skipped"] = False
+        row = self._find_hole_row_index(data)
+        if row >= 0:
+            it0 = self.table_holes.item(row, 0)
+            if it0:
+                it0.setData(Qt.ItemDataRole.UserRole + 10, data)
+            self._populate_hole_eval_cell(row, data)
+        self._enqueue_hole_eval(data["fen"], data["move_uci"])
+
+    def _enqueue_hole_eval(self, fen: str, move_uci: str):
+        ep = self.config.get("engine_path", "")
+        if not ep:
+            return
+        try:
+            hole_depth = int(self.combo_hole_engine_depth.currentText()) if hasattr(self, "combo_hole_engine_depth") else int(self.config.get("hole_engine_depth", 22))
+        except (ValueError, TypeError):
+            hole_depth = 22
+        threads = int(self.combo_threads.currentText()) if hasattr(self, "combo_threads") else 1
+        hash_val = resolve_engine_hash(self.config.get("engine_hash"))
+
+        t = getattr(self, "_hole_eval_thread", None)
+        if t is None or not t.isRunning():
+            t = HoleEvalQueueThread(
+                engine_path=ep,
+                depth=hole_depth,
+                threads_count=threads,
+                hash_size=hash_val,
+                parent=self,
+            )
+            t.eval_done_signal.connect(self._on_single_hole_eval_done)
+            self._hole_eval_thread = t
+            t.enqueue(fen, move_uci)
+            t.start()
+        else:
+            t.enqueue(fen, move_uci)
+
+    def _stop_hole_eval_queue(self):
+        t = getattr(self, "_hole_eval_thread", None)
+        self._hole_eval_thread = None
+        if t is not None:
+            try:
+                t.eval_done_signal.disconnect()
+            except Exception:
+                pass
+            t.stop()
+            if t.isRunning():
+                if not hasattr(self, "_dying_hole_threads"):
+                    self._dying_hole_threads = set()
+                self._dying_hole_threads.add(t)
+                t.finished.connect(lambda th=t: self._dying_hole_threads.discard(th))
+                t.wait(150)
+
+    def _on_single_hole_eval_done(self, clean_fen: str, move_uci: str, res: dict):
+        if not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        row = self._find_hole_row_index({"fen": clean_fen, "move_uci": move_uci})
+        if row < 0:
+            return
+        it0 = self.table_holes.item(row, 0)
+        if not it0:
+            return
+        d = it0.data(Qt.ItemDataRole.UserRole + 10)
+        if not isinstance(d, dict):
+            return
+        d.update(res)
+        d["eval_pending"] = False
+        d["eval_skipped"] = False
+        it0.setData(Qt.ItemDataRole.UserRole + 10, d)
+        self._populate_hole_eval_cell(row, d)
+        cell_w = self._create_hole_level_cell(d)
+        self.table_holes.setCellWidget(row, 4, cell_w)
+
+    def _ensure_top_n_holes_evaluated(self):
+        """When a move is added/ignored, auto-enqueues eval for any newly exposed Top-N row missing eval."""
+        if not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        if not hasattr(self, "combo_hole_mode") or not self.combo_hole_mode or self.combo_hole_mode.currentData() != "holes":
+            return
+        if not self._has_configured_hole_engine():
+            return
+        try:
+            raw_top_n = self.combo_hole_eval_top_n.currentData() if hasattr(self, "combo_hole_eval_top_n") else self.config.get("hole_eval_top_n", 5)
+            top_n = int(raw_top_n) if raw_top_n is not None else 5
+        except (ValueError, TypeError):
+            top_n = 5
+        if top_n <= 0:
+            return
+        limit = min(top_n, self.table_holes.rowCount())
+        for r in range(limit):
+            it0 = self.table_holes.item(r, 0)
+            if not it0:
+                continue
+            d = it0.data(Qt.ItemDataRole.UserRole + 10)
+            if not isinstance(d, dict):
+                continue
+            has_eval = (d.get("eval_loss") is not None) or (d.get("engine_loss") is not None)
+            if not has_eval and not d.get("eval_pending") and d.get("move_uci") and d.get("fen"):
+                d["eval_pending"] = True
+                d["eval_skipped"] = False
+                it0.setData(Qt.ItemDataRole.UserRole + 10, d)
+                self._populate_hole_eval_cell(r, d)
+                self._enqueue_hole_eval(d["fen"], d["move_uci"])
+
     def _on_hole_item_found(self, h, mode):
         scan_repo = getattr(self, "_hole_scan_repo_name", None)
         current_repo = getattr(self, "active_repo_name", None) or (self.backend.active_repo_name if self.backend else None)
@@ -2529,6 +3131,24 @@ class HoleFinderTabMixin:
 
         cached_levels = getattr(self, "_hole_cached_levels", None)
         cached_rules = getattr(self, "_hole_cached_rules", None)
+
+        # If row already exists (from initial batched list), update eval & level recommendation in-place
+        if mode == "holes":
+            existing_row = self._find_hole_row_index(h)
+            if existing_row >= 0:
+                it0 = self.table_holes.item(existing_row, 0)
+                if it0:
+                    d = it0.data(Qt.ItemDataRole.UserRole + 10)
+                    if isinstance(d, dict):
+                        d.update(h)
+                        d["eval_pending"] = False
+                        it0.setData(Qt.ItemDataRole.UserRole + 10, d)
+                        h = d
+                self._populate_hole_eval_cell(existing_row, h)
+                cell_w = self._create_hole_level_cell(h, cached_levels=cached_levels, cached_rules=cached_rules)
+                self.table_holes.setCellWidget(existing_row, 4, cell_w)
+                return
+
         self._add_hole_row(h, mode, cached_levels=cached_levels, cached_rules=cached_rules)
         count = self.table_holes.rowCount()
         if mode == "transpositions":
@@ -2603,6 +3223,21 @@ class HoleFinderTabMixin:
                         self.table_holes.viewport().update()
                         self.table_holes.update()
             else:
+                # Clear any leftover eval_pending flags once scan completes (unless queue thread is active)
+                eval_t = getattr(self, "_hole_eval_thread", None)
+                queue_active = bool(eval_t is not None and eval_t.isRunning())
+                if mode == "holes" and not queue_active:
+                    for r in range(self.table_holes.rowCount()):
+                        it0 = self.table_holes.item(r, 0)
+                        if not it0:
+                            continue
+                        d = it0.data(Qt.ItemDataRole.UserRole + 10)
+                        if isinstance(d, dict) and d.get("eval_pending"):
+                            d["eval_pending"] = False
+                            it0.setData(Qt.ItemDataRole.UserRole + 10, d)
+                            self._populate_hole_eval_cell(r, d)
+                    if hasattr(self, "_hole_eval_anim_timer") and self._hole_eval_anim_timer.isActive():
+                        self._hole_eval_anim_timer.stop()
                 self.table_holes.viewport().update()
                 self.table_holes.update()
 
@@ -2786,7 +3421,7 @@ class HoleFinderTabMixin:
                 self.board_widget.last_move = self._search_highlight_move
                 self.board_widget.update()
 
-            if mode not in ("priority", "level_down"):
+            if mode not in ("holes", "priority", "level_down"):
                 active_tabs = self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
                 if "ANALYSIS" not in active_tabs:
                     active_tabs.append("ANALYSIS")
@@ -2799,6 +3434,57 @@ class HoleFinderTabMixin:
                 else:
                     self.tabs.setCurrentWidget(self.tab_analysis)
 
+    def open_hole_in_analysis(self, data: dict):
+        """Previews the hole position on the board, highlights the candidate move, and opens the Analysis tab."""
+        if not data or not isinstance(data, dict):
+            return
+        fen = data.get("fen")
+        if not fen:
+            return
+        self._transposition_highlight_fen = None
+        self._transposition_highlight_move = None
+
+        move_uci = data.get("move_uci")
+        if not move_uci and data.get("move_san"):
+            san_clean = str(data["move_san"]).split("(")[0].strip()
+            if san_clean and san_clean != "—":
+                try:
+                    tb = chess.Board(fen)
+                    move_uci = tb.parse_san(san_clean.split()[-1]).uci()
+                except Exception:
+                    try:
+                        tb = chess.Board(fen)
+                        move_uci = tb.parse_san(san_clean).uci()
+                    except Exception:
+                        pass
+
+        if move_uci and len(move_uci) >= 4:
+            try:
+                self._search_highlight_fen = " ".join(fen.strip().split()[:4])
+                self._search_highlight_move = chess.Move.from_uci(move_uci[:4])
+            except Exception:
+                self._search_highlight_fen = None
+                self._search_highlight_move = None
+        else:
+            self._search_highlight_fen = None
+            self._search_highlight_move = None
+
+        self.set_board_to_fen(fen)
+        if self._search_highlight_move and hasattr(self, "board_widget") and self.board_widget:
+            self.board_widget.last_move = self._search_highlight_move
+            self.board_widget.update()
+
+        active_tabs = self.config.get("creator_active_tabs", ["DETAILS", "ANALYSIS"])
+        if "ANALYSIS" not in active_tabs:
+            active_tabs.append("ANALYSIS")
+            self.set_setting("creator_active_tabs", active_tabs)
+            self.apply_tab_visibility()
+        idx = self.tabs.indexOf(self.tab_analysis)
+        if idx != -1:
+            self.tabs.setCurrentIndex(idx)
+        else:
+            self.tabs.setCurrentWidget(self.tab_analysis)
+
     def get_hole_recommendation_rules(self) -> dict:
         """Retrieves user-configured recommendation rules from config."""
         rules = self.config.get("hole_recommendation_rules")
@@ -2809,7 +3495,7 @@ class HoleFinderTabMixin:
             "max_engine_loss": 2.0,
             "level_thresholds": {
                 "1": 1.0,
-                "2": 0.5,
+                "2": 0.3,
                 "3": 0.1
             }
         }
@@ -2837,7 +3523,7 @@ class HoleFinderTabMixin:
                     d = it0.data(Qt.ItemDataRole.UserRole + 10)
                     if d and isinstance(d, dict):
                         cell_w = self._create_hole_level_cell(d, cached_levels=cached_levels, cached_rules=new_rules)
-                        self.table_holes.setCellWidget(r, 3, cell_w)
+                        self.table_holes.setCellWidget(r, 4, cell_w)
 
     def suggest_hole_level(self, data: dict, rules: dict = None, levels: list = None, min_reach_level: int = None) -> tuple:
         """Determines the recommended level order and explanation reason for an unanalyzed move."""
@@ -2876,7 +3562,7 @@ class HoleFinderTabMixin:
         found_match = False
         for lvl in sorted_levels:
             order = lvl.get("order", 1)
-            default_val = 1.0 if order == 1 else (0.5 if order == 2 else (0.1 if order == 3 else 0.05))
+            default_val = 1.0 if order == 1 else (0.3 if order == 2 else (0.1 if order == 3 else 0.05))
             thresh = float(saved_threshs.get(str(order), default_val))
             if pop >= thresh:
                 target_order = order
@@ -2904,9 +3590,10 @@ class HoleFinderTabMixin:
         return target_order, reason
 
     def _create_hole_level_cell(self, data: dict, cached_levels: list = None, cached_rules: dict = None) -> QWidget:
-        """Creates a container widget with '+ L1', '⭐ + L2' level assignment buttons for unanalyzed moves."""
-        container = QWidget()
-        layout = QHBoxLayout(container)
+        """Creates a responsive container with '+ L1', '★ + L2' pills when wide, or a compact dropdown when narrow."""
+        pills_widget = QWidget()
+        pills_widget.setAutoFillBackground(False)
+        layout = QHBoxLayout(pills_widget)
         layout.setContentsMargins(scale(2), scale(1), scale(2), scale(1))
         layout.setSpacing(scale(4))
         layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -2923,6 +3610,7 @@ class HoleFinderTabMixin:
         available_levels = [lvl for lvl in levels if lvl.get("order", 1) >= min_reach_level]
         if not available_levels:
             available_levels = levels
+        sorted_avail = sorted(available_levels, key=lambda x: x.get("order", 1))
 
         rules = cached_rules or getattr(self, "_hole_cached_rules", None)
         suggested_order, suggested_reason = self.suggest_hole_level(
@@ -2932,7 +3620,7 @@ class HoleFinderTabMixin:
             min_reach_level=min_reach_level,
         )
 
-        lvl_rad = max(6, scale(12) - 2)
+        lvl_rad = max(5, scale(11) - 2)
         style_suggested = f"""
             QPushButton {{
                 background-color: rgba(245, 158, 11, 0.18);
@@ -2940,7 +3628,7 @@ class HoleFinderTabMixin:
                 font-weight: 700;
                 font-size: {scale(10)}px;
                 border-radius: {lvl_rad}px;
-                padding: 0 {scale(8)}px;
+                padding: 0 {scale(6)}px;
                 border: 1px solid rgba(217, 119, 6, 0.42);
             }}
             QPushButton:hover {{
@@ -2959,7 +3647,7 @@ class HoleFinderTabMixin:
                 font-weight: 600;
                 font-size: {scale(10)}px;
                 border-radius: {lvl_rad}px;
-                padding: 0 {scale(8)}px;
+                padding: 0 {scale(6)}px;
                 border: 1px solid rgba(62, 39, 35, 0.16);
             }}
             QPushButton:hover {{
@@ -2973,8 +3661,8 @@ class HoleFinderTabMixin:
             {get_tooltip_style()}
         """
 
-        layout.addStretch(1)
-        for lvl in sorted(available_levels, key=lambda x: x.get("order", 1)):
+        pills_needed_w = scale(8)
+        for idx_l, lvl in enumerate(sorted_avail):
             order = lvl.get("order", 1)
             name = lvl.get("name", f"Level {order}")
             btn = QPushButton()
@@ -3006,23 +3694,99 @@ class HoleFinderTabMixin:
                 )
                 btn.setStyleSheet(style_normal)
 
-            btn_min_w = btn.fontMetrics().horizontalAdvance(btn.text()) + scale(18)
+            btn_min_w = btn.fontMetrics().horizontalAdvance(btn.text()) + scale(14)
             btn.setMinimumWidth(btn_min_w)
             btn.clicked.connect(lambda checked, d=data, o=order: self.add_unanalyzed_move_to_level(d, o))
             layout.addWidget(btn)
+            pills_needed_w += btn_min_w + (scale(4) if idx_l > 0 else 0)
 
-        layout.addStretch(1)
-        btn_ignore = QPushButton()
-        btn_ignore.setIcon(get_audit_icon("close", 12))
-        btn_ignore.setIconSize(QSize(scale(12), scale(12)))
-        btn_ignore.setFixedSize(scale(22), scale(22))
-        btn_ignore.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_ignore.setToolTip(tr_ui("creator.hole_inline_ignore_tooltip", "Diese Stellung ignorieren"))
-        btn_ignore.setStyleSheet(self._hole_inline_ignore_btn_style())
-        btn_ignore.clicked.connect(lambda checked, d=data: self.exempt_hole_row(d))
-        layout.addWidget(btn_ignore)
+        # Compact dropdown button shown automatically when space is tight
+        compact_btn = QPushButton(f"★ + L{suggested_order} ▾")
+        compact_btn.setFixedHeight(scale(24))
+        compact_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        compact_btn.setStyleSheet(style_suggested)
+        compact_btn.setToolTip(
+            tr_ui(
+                "creator.hole_level_menu_tooltip",
+                "Choose a level to add this move",
+            )
+        )
+        compact_min_w = max(scale(84), compact_btn.fontMetrics().horizontalAdvance(compact_btn.text()) + scale(16))
+        compact_btn.setMinimumWidth(compact_min_w)
 
-        return container
+        def _open_level_menu():
+            menu = QMenu(compact_btn)
+            for lvl in sorted_avail:
+                o = lvl.get("order", 1)
+                nm = lvl.get("name", f"Level {o}")
+                label = f"★ + L{o} ({nm})" if o == suggested_order else f"+ L{o} ({nm})"
+                act = menu.addAction(label)
+                act.triggered.connect(lambda checked=False, d=data, lv=o: self.add_unanalyzed_move_to_level(d, lv))
+            menu.exec(compact_btn.mapToGlobal(QPoint(0, compact_btn.height())))
+
+        compact_btn.clicked.connect(_open_level_menu)
+
+        return _ResponsiveHoleLevelCell(
+            pills_widget=pills_widget,
+            compact_btn=compact_btn,
+            pills_needed_w=pills_needed_w,
+            compact_min_w=compact_min_w + scale(4),
+            on_bg_click=lambda d=data: self._activate_hole_by_data(d),
+        )
+
+    def remove_resolved_hole_move(self, origin_fen: str, move_uci: Optional[str] = None, move_san: Optional[str] = None):
+        """Removes matching row(s) from the active Search Mode table after a move is manually added."""
+        if not origin_fen or not hasattr(self, "table_holes") or not self.table_holes:
+            return
+        if self.table_holes.rowCount() == 0:
+            return
+        mode = self.combo_hole_mode.currentData() if hasattr(self, "combo_hole_mode") and self.combo_hole_mode else None
+        if mode not in ("holes", "unanswered"):
+            return
+
+        from opening_fenix.core.utils import CASTLING_ALT
+
+        norm_origin = " ".join(str(origin_fen).strip().split(" ")[:4])
+        norm_uci = str(move_uci).strip().lower() if move_uci else ""
+        uci_variants = {norm_uci} if norm_uci else set()
+        if norm_uci and norm_uci in CASTLING_ALT:
+            uci_variants.add(CASTLING_ALT[norm_uci])
+        norm_san = str(move_san).strip() if move_san else ""
+
+        removed_any = False
+        for r in range(self.table_holes.rowCount() - 1, -1, -1):
+            it0 = self.table_holes.item(r, 0)
+            if not it0:
+                continue
+            d = it0.data(Qt.ItemDataRole.UserRole + 10)
+            row_fen = (d.get("fen") if isinstance(d, dict) else None) or it0.data(Qt.ItemDataRole.UserRole)
+            if not row_fen:
+                continue
+            if " ".join(str(row_fen).strip().split(" ")[:4]) != norm_origin:
+                continue
+
+            if mode == "unanswered":
+                self.table_holes.removeRow(r)
+                removed_any = True
+                continue
+
+            row_uci = str(d.get("move_uci") or "").strip().lower() if isinstance(d, dict) else ""
+            row_san = str(d.get("move_san") or "").strip() if isinstance(d, dict) else ""
+            if (row_uci and row_uci in uci_variants) or (norm_san and row_san == norm_san):
+                self.table_holes.removeRow(r)
+                removed_any = True
+
+        if removed_any:
+            count = self.table_holes.rowCount()
+            if hasattr(self, "_hole_session_counts"):
+                self._hole_session_counts[mode] = count
+                if hasattr(self, "_refresh_hole_hub_badges"):
+                    self._refresh_hole_hub_badges()
+            if count == 0 and hasattr(self, "_set_hole_empty_state"):
+                self._set_hole_empty_state("clean")
+            if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
+                self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
+            self._ensure_top_n_holes_evaluated()
 
     def add_unanalyzed_move_to_level(self, data: dict, level_order: int):
         """Adds an unanalyzed opponent move to the chosen level, sets the board, and switches to the Analysis tab."""
@@ -3082,6 +3846,7 @@ class HoleFinderTabMixin:
                 self._set_hole_empty_state("clean")
             if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
                 self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
+            self._ensure_top_n_holes_evaluated()
 
         if target_fen:
             self.set_board_to_fen(target_fen)
@@ -3214,6 +3979,7 @@ class HoleFinderTabMixin:
                 self._set_hole_empty_state("clean")
             if hasattr(self, "lbl_hole_scan_res") and self.lbl_hole_scan_res:
                 self.lbl_hole_scan_res.setText(tr_ui("creator.hole_results_found", f"✓ {count} Ergebnisse gefunden.", count=count))
+            self._ensure_top_n_holes_evaluated()
 
         raw_move = data.get("move_san") or data.get("last_move_san") or "—"
         disp_move = format_move_notation(fen, raw_move, ply_depth=data.get("ply_depth")) if raw_move != "—" else "—"

@@ -813,6 +813,7 @@ class CourseImportDialog(QDialog):
 
         self.lbl_file_hint = QLabel(tr_ui("course_import.file_hint", "Wähle eine oder mehrere PGN- oder ZIP-Dateien aus (oder ziehe sie per Drag & Drop hierher), um die Analyse zu starten."))
         self.lbl_file_hint.setStyleSheet(f"font-size: {scale(11)}px; color: #7f8c8d; font-style: italic; border: none; background: transparent; padding-left: {scale(2)}px;")
+        self.lbl_file_hint.setWordWrap(True)
         v_file_box.addWidget(self.lbl_file_hint)
 
         main_layout.addWidget(file_box)
@@ -1466,7 +1467,11 @@ class CourseImportDialog(QDialog):
                 res = analyze_course_pgns(self.selected_paths)
                 self._apply_analysis_result(res)
             except Exception as e:
-                QMessageBox.critical(self, tr_ui("creator.dlg_import_error_title", "Fehler"), f"Fehler beim Analysieren der PGN-Datei:\n{e}")
+                QMessageBox.critical(
+                    self,
+                    tr_ui("creator.dlg_import_error_title", "Error"),
+                    tr_ui("course_import.msg_pgn_parse_error", "Error parsing the PGN file:\n{error}", error=e),
+                )
             return
 
         # Start asynchronous scan with animated progress indication
@@ -1489,7 +1494,11 @@ class CourseImportDialog(QDialog):
         self.progress_bar.setRange(0, 100)
 
         if not success or not res:
-            QMessageBox.critical(self, tr_ui("creator.dlg_import_error_title", "Fehler"), f"Fehler beim Analysieren der PGN-Datei:\n{err_msg}")
+            QMessageBox.critical(
+                self,
+                tr_ui("creator.dlg_import_error_title", "Error"),
+                tr_ui("course_import.msg_pgn_parse_error", "Error parsing the PGN file:\n{error}", error=err_msg),
+            )
             return
 
         self._apply_analysis_result(res)
@@ -2083,7 +2092,15 @@ class CourseImportDialog(QDialog):
         bad = [c for c in repo_name if c in self._FORBIDDEN_CHARS]
         if bad:
             bad_str = "  " + "  ".join(sorted(set(bad)))
-            QMessageBox.warning(self, tr_ui("creator.new_repo_invalid_name_title", "Ungültiger Name"), f"Der Name enthält ungültige Zeichen:\n\n{bad_str}")
+            QMessageBox.warning(
+                self,
+                tr_ui("creator.new_repo_invalid_name_title", "Invalid Name"),
+                tr_ui(
+                    "creator.new_repo_invalid_name_chars",
+                    "The repertoire name contains characters that are not allowed in file names:\n\n{chars}\n\nPlease remove them and try again.",
+                    chars=bad_str,
+                ),
+            )
             return
 
         # Prepare Plan with multiple PGN paths and game overrides

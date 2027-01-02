@@ -443,6 +443,12 @@ def _upsert_game_and_deviation(
             if dev.status == "resolved" and was_newer:
                 dev.status = "pending"
                 new_or_reopened = True
+    elif re_evaluate_existing:
+        if game.played_at > (dev.last_seen_at or datetime.datetime.min):
+            dev.last_seen_at = game.played_at
+            dev.last_played_uci = analysis.played_uci
+            dev.last_played_san = analysis.played_san
+            dev.last_game_id = row.id
 
     return is_new_game, new_or_reopened
 

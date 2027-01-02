@@ -12,17 +12,12 @@ def creator_window(qapp, mock_user_dir, sample_repertoire):
 
 def test_overhaul_session_ui_flow(creator_window, qapp, monkeypatch):
     """Test the UI flow for starting and running an overhaul session."""
-    # 1. Ensure Rep. Kontrolle tab is visible
+    # 1. Ensure Audit / Kontrollgang tab is visible
     # By default, only DETAILS and ANALYSIS might be active
-    if not any("KONTROLLE" in creator_window.tabs.tabText(i).upper() for i in range(creator_window.tabs.count())):
+    idx = creator_window.tabs.indexOf(creator_window.tab_kontrolle)
+    if idx == -1:
         widget, title = creator_window._all_tabs["KONTROLLE"]
-        creator_window.tabs.addTab(widget, title)
-    
-    idx = -1
-    for i in range(creator_window.tabs.count()):
-        if "KONTROLLE" in creator_window.tabs.tabText(i).upper():
-            idx = i
-            break
+        idx = creator_window.tabs.addTab(widget, title)
     assert idx != -1
     creator_window.tabs.setCurrentIndex(idx)
     qapp.processEvents()

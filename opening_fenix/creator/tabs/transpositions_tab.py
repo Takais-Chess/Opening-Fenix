@@ -1756,6 +1756,8 @@ class TranspositionsTabMixin:
                         if m in self.board_widget.board.legal_moves:
                             self.board_widget.board.push(m)
                             self.backend.add_move(f_fen, u, s)
+                            if hasattr(self, "remove_resolved_hole_move"):
+                                self.remove_resolved_hole_move(f_fen, u, s)
                             added_fens.append(self.board_widget.board.fen())
                         else:
                             break
@@ -2015,6 +2017,8 @@ class TranspositionsTabMixin:
                     san = uci
             if origin_fen and uci:
                 self.backend.add_move(origin_fen, uci, san or uci, level_order=level_order)
+                if hasattr(self, "remove_resolved_hole_move"):
+                    self.remove_resolved_hole_move(origin_fen, uci, san or uci)
                 move_label = san or uci
                 target = data.get("target_fen")
                 if not target:
@@ -2078,6 +2082,8 @@ class TranspositionsTabMixin:
                     else:
                         for curr_fen, u, s, lo in bulk_steps:
                             self.backend.add_move(curr_fen, u, s, level_order=lo)
+                            if hasattr(self, "remove_resolved_hole_move"):
+                                self.remove_resolved_hole_move(curr_fen, u, s)
 
                 move_label = " ".join(path_sans) if path_sans else " ".join(path_ucis)
 
@@ -2324,6 +2330,8 @@ class TranspositionsTabMixin:
             else:
                 for orig_fen, uci, san_val, lvl_order in bulk_items:
                     self.backend.add_move(orig_fen, uci, san_val, level_order=lvl_order)
+                    if hasattr(self, "remove_resolved_hole_move"):
+                        self.remove_resolved_hole_move(orig_fen, uci, san_val)
 
         # 4. Clean up UI and global results
         if hasattr(self, "_global_transpos_results") and self._global_transpos_results:
@@ -2625,7 +2633,11 @@ class TranspositionsTabMixin:
 
     def run_global_transpos_scan(self):
         if not self.backend or not self.backend.active_repo_name:
-            QMessageBox.warning(self, tr_ui("creator.dlg_error", "Fehler"), "Bitte lade zuerst ein Repertoire.")
+            QMessageBox.warning(
+                self,
+                tr_ui("creator.dlg_error", "Error"),
+                tr_ui("creator.msg_load_repo_first", "Please load a repertoire first."),
+            )
             return
 
         if hasattr(self, "global_transpos_thread") and self.global_transpos_thread and self.global_transpos_thread.isRunning():
@@ -2704,7 +2716,7 @@ class TranspositionsTabMixin:
         self.lbl_global_transpos_status.setText(
             tr_ui(
                 "creator.transpositions_scan_progress",
-                f"Scan läuft... [{pct}%] {current}/{total} ({count} gefunden)",
+                "Scanning... [{pct}%] {current}/{total} ({count} found)",
                 pct=pct,
                 current=current,
                 total=total,

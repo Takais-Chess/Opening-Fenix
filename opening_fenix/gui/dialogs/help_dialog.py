@@ -88,6 +88,11 @@ def _palette() -> dict[str, str]:
 
 
 _URL_RE = re.compile(r"https?://[^\s<]+")
+_INLINE_MD_RE = re.compile(
+    r"`(?P<code>[^`\n]+)`"
+    r"|\*\*(?P<bold>(?:(?!\*\*).)+?)\*\*"
+    r"|(?<!\*)\*(?!\*)(?P<italic>(?:(?!\*).)+?)(?<!\*)\*(?!\*)"
+)
 
 
 def _linkify_urls(escaped_html: str, accent: str) -> str:
@@ -121,6 +126,55 @@ def _highlight_html(text: str, terms: Optional[list[str]], hl_bg: str, hl_fg: st
         pos = end
     if pos < len(text):
         out.append(html.escape(text[pos:]))
+    return "".join(out)
+
+
+def _format_inline_markdown_html(
+    text: str,
+    terms: Optional[list[str]],
+    hl_bg: str,
+    hl_fg: str,
+    code_bg: str,
+    accent: Optional[str] = None,
+) -> str:
+    """Renders inline Markdown (`code`, **bold**, *italic*) to HTML with search highlighting."""
+    if not text:
+        return ""
+
+    def _plain(segment: str) -> str:
+        escaped = _highlight_html(segment, terms, hl_bg, hl_fg)
+        if accent:
+            return _linkify_urls(escaped, accent)
+        return escaped
+
+    out: list[str] = []
+    pos = 0
+    for match in _INLINE_MD_RE.finditer(text):
+        start, end = match.span()
+        if start > pos:
+            out.append(_plain(text[pos:start]))
+        code_text = match.group("code")
+        bold_text = match.group("bold")
+        italic_text = match.group("italic")
+        if code_text is not None:
+            inner = _highlight_html(code_text, terms, hl_bg, hl_fg)
+            out.append(
+                f'<code style="background-color:{code_bg}; padding:0 3px; '
+                f'font-family:Consolas, monospace;">{inner}</code>'
+            )
+        elif bold_text is not None:
+            inner = _format_inline_markdown_html(
+                bold_text, terms, hl_bg, hl_fg, code_bg, accent=accent
+            )
+            out.append(f"<b>{inner}</b>")
+        elif italic_text is not None:
+            inner = _format_inline_markdown_html(
+                italic_text, terms, hl_bg, hl_fg, code_bg, accent=accent
+            )
+            out.append(f"<i>{inner}</i>")
+        pos = end
+    if pos < len(text):
+        out.append(_plain(text[pos:]))
     return "".join(out)
 
 
@@ -406,8 +460,15 @@ def _build_article_html(
     hl_bg = pal["hl_bg"]
     hl_fg = pal["hl_fg"]
 
-    def hl(s: str) -> str:
-        return _highlight_html(s, highlight_terms, hl_bg, hl_fg)
+    def hl(s: str, linkify: bool = False) -> str:
+        return _format_inline_markdown_html(
+            s,
+            highlight_terms,
+            hl_bg,
+            hl_fg,
+            code_bg=pill_bg,
+            accent=accent if linkify else None,
+        )
 
     parts: list[str] = [
         f"""
@@ -507,7 +568,7 @@ def _build_article_html(
             if diag_html:
                 parts.append(diag_html)
         for para in section.paragraphs:
-            parts.append(f"<p>{_linkify_urls(hl(para), accent)}</p>")
+            parts.append(f"<p>{hl(para, linkify=True)}</p>")
         if section.bullets:
             parts.append("<ul>")
             for bullet in section.bullets:

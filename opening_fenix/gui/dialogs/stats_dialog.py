@@ -394,7 +394,7 @@ class RepertoireStatisticsDialog(QDialog):
         layout_levels.addLayout(self.tiles_layout)
 
         # Summary footer bar
-        self.lbl_total_summary = QLabel("• <b>Gesamt-Stellungen:</b> --")
+        self.lbl_total_summary = QLabel(tr_ui("stats.lbl_total_positions_placeholder", "• <b>Total Positions:</b> --"))
         self.lbl_total_summary.setStyleSheet(f"""
             QLabel {{
                 font-size: {scale(12)}px;

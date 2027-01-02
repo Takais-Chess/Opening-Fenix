@@ -89,9 +89,28 @@ QA_JOBS: Dict[str, Dict[str, str]] = {
             "Output a concise markdown report listing the highest-value missing unit tests with proposed test names and assertions."
         ),
     },
+    "docs-audit": {
+        "title": "Blind Guidebook & UI Explanations Audit (User-First UX)",
+        "prompt": (
+            "Run a deep, report-only blind evaluation of all user-facing explanations in Opening Fenix. "
+            "1) Extract English guidebook articles (`assets/help/en.json`), diagram descriptions (`opening_fenix/gui/dialogs/help_diagrams.py`), "
+            "and explanatory English UI strings (tooltips, subtitles, dialogs, empty states, helper text in `assets/translations/en.json`), "
+            "and evaluate them via multiple independent blind AI subagents with NO codebase access — only the context "
+            "'desktop chess opening trainer app' (using distinct perspectives such as a casual beginner and an experienced opening-trainer user). "
+            "For each section/feature, ask each blind AI what they think it does, what edge cases they assume, and what feels vague, confusing, or overly technical. "
+            "2) Compare those blind guesses against the actual implementation in `opening_fenix/` and triage findings into: "
+            "(a) misleading/unclear explanations, (b) potential Code/UX bugs, dead options, or surprising quirks where changing the app might beat documenting them "
+            "(list as decision questions for the user), and (c) unused/stale translation keys. "
+            "3) Draft concrete English rewrite proposals following strict user-first UX rules: user-accurate rather than code-accurate; "
+            "omit internal caps, fixed depths, thresholds, or cache details unless they change what the user should do; "
+            "do not repeat what is already implied by the button/tab name; keep tooltips short and scannable; and keep button/pill labels compact for German parity. "
+            "DO NOT edit any source files, DO NOT commit, and DO NOT push. "
+            "Output a concise, prioritized markdown report with rewrite proposals and separate Code/UX decision questions."
+        ),
+    },
 }
 
-DEFAULT_JOB_ORDER = ("perf-qa", "visual-qa", "maintainability", "test-gaps")
+DEFAULT_JOB_ORDER = ("perf-qa", "visual-qa", "maintainability", "test-gaps", "docs-audit")
 
 
 @dataclass

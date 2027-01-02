@@ -156,8 +156,13 @@ class EditorPanelMixin:
                 logger.error(f"CreatorWindow: Failed to load corrupted repertoire '{active_repo}': {e}")
                 QMessageBox.critical(
                     self,
-                    tr_ui("main.dlg_db_defective_title", "Datenbank defekt"),
-                    f"Das Repertoire '{active_repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {e}"
+                    tr_ui("main.dlg_db_defective_title", "Database corrupted"),
+                    tr_ui(
+                        "creator.msg_repo_corrupted_load",
+                        "The repertoire '{name}' is corrupted and cannot be loaded.\n\nError: {error}",
+                        name=active_repo,
+                        error=e,
+                    ),
                 )
                 return
 
@@ -330,10 +335,10 @@ class EditorPanelMixin:
             act_off.triggered.connect(self.disable_dual_comment_mode)
             menu_split.addSeparator()
 
-        act_en_de = menu_split.addAction("🇬🇧 EN (Quelle) ➜ 🇩🇪 DE (Ziel)")
+        act_en_de = menu_split.addAction(tr_ui("creator.dual_lang_en_to_de", "🇬🇧 EN (Source) ➜ 🇩🇪 DE (Target)"))
         act_en_de.triggered.connect(lambda: self.enable_dual_comment_mode("en", "de"))
 
-        act_de_en = menu_split.addAction("🇩🇪 DE (Quelle) ➜ 🇬🇧 EN (Ziel)")
+        act_de_en = menu_split.addAction(tr_ui("creator.dual_lang_de_to_en", "🇩🇪 DE (Source) ➜ 🇬🇧 EN (Target)"))
         act_de_en.triggered.connect(lambda: self.enable_dual_comment_mode("de", "en"))
 
         menu_split.addSeparator()
@@ -853,8 +858,8 @@ class EditorPanelMixin:
             self.btn_lang_comment.setText(f"🌐 {all_btn_text}")
             self.btn_lang_comment.setStyleSheet(f"""
                 QPushButton {{
-                    background-color: {COLORS['white']};
-                    border: 1px solid {COLORS['border']};
+                    background-color: {COLORS['glass_bg']};
+                    border: 1px solid {COLORS['glass_border']};
                     border-radius: {scale(4)}px;
                     font-weight: bold;
                     font-size: {scale(13)}px;
@@ -862,7 +867,7 @@ class EditorPanelMixin:
                     padding: 0px {scale(6)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: {COLORS['dark_beige']};
+                    background-color: rgba(255, 255, 255, 0.7);
                 }}
             """)
             self.btn_lang_comment.setToolTip(tr_ui("creator.lang_all_tooltip", "Kommentar-Sprache: Alle Sprachen ([:de] ... [:en] ...)"))
@@ -906,8 +911,8 @@ class EditorPanelMixin:
             # Normal lowkey style matching SymbolButton
             self.btn_lang_comment.setStyleSheet(f"""
                 QPushButton {{
-                    background-color: {COLORS['white']};
-                    border: 1px solid {COLORS['border']};
+                    background-color: {COLORS['glass_bg']};
+                    border: 1px solid {COLORS['glass_border']};
                     border-radius: {scale(4)}px;
                     font-weight: bold;
                     font-size: {scale(13)}px;
@@ -915,7 +920,7 @@ class EditorPanelMixin:
                     padding: 0px {scale(6)}px;
                 }}
                 QPushButton:hover {{
-                    background-color: {COLORS['dark_beige']};
+                    background-color: rgba(255, 255, 255, 0.7);
                 }}
             """)
             self.btn_lang_comment.setToolTip(tr_ui("creator.lang_select_tooltip", "Kommentar-Sprache wählen (Aktuell: {code_str})", code_str=code_str))
@@ -1092,6 +1097,8 @@ class EditorPanelMixin:
                         self.board_widget.repaint()
                         self.play_sound("capture" if is_cap else "move")
                         self.backend.add_move(fen, move.uci(), san)
+                        if hasattr(self, "remove_resolved_hole_move"):
+                            self.remove_resolved_hole_move(fen, move.uci(), san)
                         self.update_ui_from_fen()
                         self._schedule_board_move_enrichment(self.board_widget.board.fen())
                 except Exception:
@@ -1217,6 +1224,8 @@ class EditorPanelMixin:
                     self.board_widget.repaint()
                     self.play_sound("capture" if is_cap else "move")
                     self.backend.add_move(fen, move.uci(), san)
+                    if hasattr(self, "remove_resolved_hole_move"):
+                        self.remove_resolved_hole_move(fen, move.uci(), san)
                     self.update_ui_from_fen()
                     self._schedule_board_move_enrichment(self.board_widget.board.fen())
             except Exception:
@@ -1448,6 +1457,8 @@ class EditorPanelMixin:
         self.play_sound("capture" if is_cap else "move")
         
         self.backend.add_move(from_fen, move.uci(), s)
+        if hasattr(self, "remove_resolved_hole_move"):
+            self.remove_resolved_hole_move(from_fen, move.uci(), s)
         self.update_ui_from_fen()
         self._schedule_board_move_enrichment(self.board_widget.board.fen())
 
@@ -2472,7 +2483,7 @@ class EditorPanelMixin:
                 msg += f"  Von FEN: <small>{m['parent_fen']}</small><br>"
                 
                 if not m['level']:
-                    btn_fix = QPushButton(f"'{m['san']}' zum Repertoire hinzufügen")
+                    btn_fix = QPushButton(tr_ui("creator.btn_add_move_to_repo", "Add '{move}' to repertoire", move=m['san']))
                     btn_fix.clicked.connect(lambda checked, mid=m['move_id']: self._on_manual_gap_fix(mid, d))
                     layout.addWidget(btn_fix)
         
@@ -2589,6 +2600,24 @@ class EditorPanelMixin:
         except Exception as err:
             logger.debug(f"Failed to clear engine MultiPV cache: {err}")
 
+    def _get_current_engine_id(self):
+        thread = getattr(self, "engine_thread", None)
+        if thread is not None:
+            eid = getattr(thread, "engine_id", None)
+            if isinstance(eid, str) and eid.strip():
+                return eid.strip()
+            epath = getattr(thread, "engine_path", None)
+            if isinstance(epath, str) and epath.strip():
+                from opening_fenix.core.engine import resolve_engine_identifier
+                return resolve_engine_identifier(epath)
+        cfg = getattr(self, "config", None)
+        if isinstance(cfg, dict):
+            epath = cfg.get("engine_path")
+            if isinstance(epath, str) and epath.strip():
+                from opening_fenix.core.engine import resolve_engine_identifier
+                return resolve_engine_identifier(epath)
+        return None
+
     def _request_engine_analysis(self, fen: str, force_local: bool = False, infinite: bool = False):
         if not fen or not hasattr(self, "btn_engine_toggle") or not self.btn_engine_toggle.isChecked():
             return
@@ -2637,23 +2666,38 @@ class EditorPanelMixin:
         if use_cache:
             cached = self._get_engine_cache().get_multipv(fen)
             if cached:
-                from opening_fenix.core.services.cloud_eval_service import format_cached_multipv_for_ui
-                formatted = format_cached_multipv_for_ui(fen, cached, requested_mpv)
-                if formatted:
-                    src = cached.get("source") or "local"
-                    if cached.get("depth", 0) >= target_depth and cached.get("multipv_count", 0) >= needed_pv:
-                        self._engine_showing_cached_source = src
-                        self._render_engine_lines(formatted)
-                        self._set_engine_source_ui(src, show_go_deeper=True)
-                        if hasattr(self.engine_thread, "clear_position"):
-                            self.engine_thread.clear_position()
-                        return
-                    if src != "lichess_cloud":
-                        self._render_engine_lines(formatted)
-                        self._engine_placeholder_depth = int(cached.get("depth", 0))
-                        self._engine_placeholder_pv_count = len(formatted)
-                        self._engine_showing_cached_source = src
-                        self._set_engine_source_ui(src, show_go_deeper=False)
+                from opening_fenix.core.services.cloud_eval_service import (
+                    CLOUD_EVAL_DEPTH_BUFFER,
+                    format_cached_multipv_for_ui,
+                    is_cloud_eval_expired,
+                )
+                src = cached.get("source") or "local"
+                cache_valid = True
+                if src == "lichess_cloud":
+                    if is_cloud_eval_expired(cached.get("updated_at")):
+                        cache_valid = False
+                else:
+                    current_engine_id = self._get_current_engine_id()
+                    if current_engine_id and cached.get("engine") != current_engine_id:
+                        cache_valid = False
+
+                if cache_valid:
+                    formatted = format_cached_multipv_for_ui(fen, cached, requested_mpv)
+                    if formatted:
+                        required_depth = target_depth + CLOUD_EVAL_DEPTH_BUFFER if src == "lichess_cloud" else target_depth
+                        if cached.get("depth", 0) >= required_depth and cached.get("multipv_count", 0) >= needed_pv:
+                            self._engine_showing_cached_source = src
+                            self._render_engine_lines(formatted)
+                            self._set_engine_source_ui(src, show_go_deeper=True)
+                            if hasattr(self.engine_thread, "clear_position"):
+                                self.engine_thread.clear_position()
+                            return
+                        if src != "lichess_cloud":
+                            self._render_engine_lines(formatted)
+                            self._engine_placeholder_depth = int(cached.get("depth", 0))
+                            self._engine_placeholder_pv_count = len(formatted)
+                            self._engine_showing_cached_source = src
+                            self._set_engine_source_ui(src, show_go_deeper=False)
 
         # Tier 2: Lichess Cloud Eval API (async, runs in parallel with local Stockfish)
         if use_cloud:
@@ -2690,9 +2734,18 @@ class EditorPanelMixin:
 
         if result and isinstance(result, dict):
             from opening_fenix.core.services.cloud_eval_service import (
+                CLOUD_EVAL_DEPTH_BUFFER,
                 cached_lines_to_engine_infos,
                 format_cached_multipv_for_ui,
             )
+            required_cloud_depth = target_depth + CLOUD_EVAL_DEPTH_BUFFER
+            is_sufficient = (
+                result.get("depth", 0) >= required_cloud_depth
+                and result.get("multipv_count", 0) >= needed_pv
+            )
+            if not is_sufficient:
+                return
+
             try:
                 self._get_engine_cache().set_multipv(
                     fen,
@@ -2716,17 +2769,16 @@ class EditorPanelMixin:
 
             formatted = format_cached_multipv_for_ui(fen, result, requested_mpv)
             if formatted:
-                if result.get("depth", 0) >= target_depth and result.get("multipv_count", 0) >= needed_pv:
-                    if getattr(self, "_engine_live_depth", 0) >= int(result.get("depth", 0)):
-                        return
-                    if self.engine_thread and hasattr(self.engine_thread, "clear_position"):
-                        self.engine_thread.clear_position()
-                    self._engine_placeholder_depth = 0
-                    self._engine_placeholder_pv_count = 0
-                    self._engine_showing_cached_source = "lichess_cloud"
-                    self._render_engine_lines(formatted)
-                    self._set_engine_source_ui("lichess_cloud", show_go_deeper=True)
+                if getattr(self, "_engine_live_depth", 0) >= int(result.get("depth", 0)):
                     return
+                if self.engine_thread and hasattr(self.engine_thread, "clear_position"):
+                    self.engine_thread.clear_position()
+                self._engine_placeholder_depth = 0
+                self._engine_placeholder_pv_count = 0
+                self._engine_showing_cached_source = "lichess_cloud"
+                self._render_engine_lines(formatted)
+                self._set_engine_source_ui("lichess_cloud", show_go_deeper=True)
+                return
 
     def on_engine_cache_snapshot(self, fen: str, depth: int, lines: list):
         if not fen or not depth or not lines:
@@ -2735,7 +2787,13 @@ class EditorPanelMixin:
             from opening_fenix.core.services.cloud_eval_service import engine_infos_to_cached_lines
             cached_lines = engine_infos_to_cached_lines(lines)
             if cached_lines:
-                self._get_engine_cache().set_multipv(fen, depth, cached_lines, source="local")
+                self._get_engine_cache().set_multipv(
+                    fen,
+                    depth,
+                    cached_lines,
+                    source="local",
+                    engine_id=self._get_current_engine_id(),
+                )
         except Exception as err:
             logger.debug(f"Failed to save engine cache snapshot: {err}")
 
@@ -3008,8 +3066,13 @@ class EditorPanelMixin:
                 logger.error(f"CreatorWindow: Failed to load corrupted repertoire '{active_repo}': {e}")
                 QMessageBox.critical(
                     self,
-                    tr_ui("main.dlg_db_defective_title", "Datenbank defekt"),
-                    f"Das Repertoire '{active_repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {e}"
+                    tr_ui("main.dlg_db_defective_title", "Database corrupted"),
+                    tr_ui(
+                        "creator.msg_repo_corrupted_load",
+                        "The repertoire '{name}' is corrupted and cannot be loaded.\n\nError: {error}",
+                        name=active_repo,
+                        error=e,
+                    ),
                 )
                 return
 

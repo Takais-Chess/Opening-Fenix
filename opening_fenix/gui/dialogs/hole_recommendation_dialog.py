@@ -140,8 +140,8 @@ class HoleRecommendationSettingsDialog(QDialog):
             spin.setSuffix(" %")
             spin.setMinimumWidth(scale(112))
 
-            # Default: L1 = 1.0%, L2 = 0.5%, L3 = 0.1%, L4+ = 0.05%
-            default_val = 1.0 if order == 1 else (0.5 if order == 2 else (0.1 if order == 3 else 0.05))
+            # Default: L1 = 1.0%, L2 = 0.3%, L3 = 0.1%, L4+ = 0.05%
+            default_val = 1.0 if order == 1 else (0.3 if order == 2 else (0.1 if order == 3 else 0.05))
             val = float(saved_threshs.get(str(order), default_val))
             spin.setValue(val)
 
@@ -253,7 +253,7 @@ class HoleRecommendationSettingsDialog(QDialog):
     def restore_defaults(self):
         """Restores default popularity and loss settings."""
         for order, spin in self.level_spins.items():
-            default_val = 1.0 if order == 1 else (0.5 if order == 2 else (0.1 if order == 3 else 0.05))
+            default_val = 1.0 if order == 1 else (0.3 if order == 2 else (0.1 if order == 3 else 0.05))
             spin.setValue(default_val)
         self.chk_loss.setChecked(True)
         self.spin_loss.setValue(2.0)

@@ -3,6 +3,7 @@ Global persistent cache for chess engine evaluations (e.g. Stockfish depth 25).
 Persists best-move findings across application restarts and repertoires.
 """
 
+import datetime
 import json
 import os
 import sqlite3
@@ -15,6 +16,45 @@ from opening_fenix.core.utils import get_user_dir
 _lock = threading.Lock()
 _initialized_db_paths: set = set()
 _MAX_CACHE_ENTRIES = 25000
+CLOUD_EVAL_MAX_AGE_DAYS = 365
+
+
+def is_cloud_eval_expired(
+    updated_at: Optional[str],
+    max_age_days: int = CLOUD_EVAL_MAX_AGE_DAYS,
+    now: Optional[datetime.datetime] = None,
+) -> bool:
+    """
+    Returns True if a cached Lichess Cloud Eval timestamp is missing, unparseable,
+    or at least max_age_days old (UTC).
+    """
+    if not updated_at or not isinstance(updated_at, str):
+        return True
+    raw = updated_at.strip()
+    if not raw:
+        return True
+    try:
+        iso = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        parsed = datetime.datetime.fromisoformat(iso)
+    except ValueError:
+        try:
+            parsed = datetime.datetime.strptime(raw, "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            return True
+
+    if parsed.tzinfo is None:
+        parsed_utc = parsed.replace(tzinfo=datetime.timezone.utc)
+    else:
+        parsed_utc = parsed.astimezone(datetime.timezone.utc)
+
+    if now is None:
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=datetime.timezone.utc)
+    else:
+        now_utc = now.astimezone(datetime.timezone.utc)
+
+    return (now_utc - parsed_utc) >= datetime.timedelta(days=int(max_age_days))
 
 
 def _clean_fen(fen: str) -> str:
@@ -139,6 +179,8 @@ class EngineCacheService:
                             multipv_count INTEGER,
                             multipv_source TEXT,
                             multipv_knodes INTEGER,
+                            multipv_engine TEXT,
+                            multipv_updated_at TIMESTAMP,
                             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                         );
                     """)
@@ -166,6 +208,10 @@ class EngineCacheService:
                         conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_source TEXT;")
                     if "multipv_knodes" not in cols:
                         conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_knodes INTEGER;")
+                    if "multipv_engine" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_engine TEXT;")
+                    if "multipv_updated_at" not in cols:
+                        conn.execute("ALTER TABLE engine_evals ADD COLUMN multipv_updated_at TIMESTAMP;")
                 conn.close()
                 _initialized_db_paths.add(abs_path)
             except Exception:
@@ -438,19 +484,70 @@ class EngineCacheService:
         """
         Stores or updates an engine evaluation with full MultiPV candidate move scores.
         Only overwrites if the new evaluation has equal or higher depth.
+        When updating at the same depth, merges candidate `moves` dicts so single-PV
+        writes never wipe previously cached MultiPV move scores.
         """
         if not fen or not best_uci:
             return
         clean = _clean_fen(fen)
-        eval_json_str = None
-        if eval_data and isinstance(eval_data, dict):
+        merged_eval = dict(eval_data) if isinstance(eval_data, dict) else None
+
+        existing_depth = None
+        existing_eval = None
+        with _lock:
+            cached_entry = self._local_cache.get(clean)
+            if cached_entry is not None:
+                existing_depth = cached_entry[1]
+                existing_eval = cached_entry[2] if len(cached_entry) > 2 else None
+                if existing_depth is not None and existing_depth > depth:
+                    return
+
+        if existing_depth is None:
             try:
-                eval_json_str = json.dumps(eval_data)
+                conn = self._get_connection()
+                row = conn.execute(
+                    "SELECT depth, eval_json FROM engine_evals WHERE fen = ?",
+                    (clean,),
+                ).fetchone()
+                if row is not None:
+                    existing_depth = row[0]
+                    if existing_depth is not None and existing_depth > depth:
+                        return
+                    if row[1]:
+                        try:
+                            parsed = json.loads(row[1])
+                            if isinstance(parsed, dict):
+                                existing_eval = parsed
+                        except Exception:
+                            existing_eval = None
+            except Exception:
+                pass
+
+        if existing_depth == depth and isinstance(existing_eval, dict):
+            if merged_eval is None:
+                merged_eval = dict(existing_eval)
+            else:
+                ex_moves = existing_eval.get("moves")
+                new_moves = merged_eval.get("moves")
+                if isinstance(ex_moves, dict) and isinstance(new_moves, dict):
+                    merged_eval["moves"] = {**ex_moves, **new_moves}
+                elif isinstance(ex_moves, dict) and not new_moves:
+                    merged_eval["moves"] = dict(ex_moves)
+                if merged_eval.get("best_score") is None and existing_eval.get("best_score") is not None:
+                    merged_eval["best_score"] = existing_eval["best_score"]
+
+        eval_json_str = None
+        if merged_eval and isinstance(merged_eval, dict):
+            try:
+                eval_json_str = json.dumps(merged_eval)
             except Exception:
                 eval_json_str = None
 
         with _lock:
-            _lru_set(self._local_cache, clean, (best_uci, depth, eval_data))
+            cached_entry = self._local_cache.get(clean)
+            if cached_entry is not None and cached_entry[1] is not None and cached_entry[1] > depth:
+                return
+            _lru_set(self._local_cache, clean, (best_uci, depth, merged_eval))
 
         try:
             conn = self._get_connection()
@@ -642,20 +739,25 @@ class EngineCacheService:
                     "multipv_count": entry["multipv_count"],
                     "source": entry["source"],
                     "knodes": entry.get("knodes"),
+                    "engine": entry.get("engine"),
+                    "updated_at": entry.get("updated_at"),
                 }
 
         try:
             conn = self._get_connection()
             cur = conn.cursor()
             cur.execute(
-                "SELECT multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes "
+                "SELECT multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes, "
+                "multipv_engine, COALESCE(multipv_updated_at, updated_at) "
                 "FROM engine_evals WHERE fen = ? AND multipv_lines_json IS NOT NULL",
                 (clean,),
             )
             row = cur.fetchone()
             cur.close()
             if row and row[0]:
-                lines_json, depth, count, source, knodes = row[0], row[1] or 0, row[2] or 0, row[3] or "local", row[4]
+                lines_json, depth, count, source, knodes, engine_name, updated_at = (
+                    row[0], row[1] or 0, row[2] or 0, row[3] or "local", row[4], row[5], row[6]
+                )
                 lines = json.loads(lines_json)
                 if isinstance(lines, list) and lines and depth > 0:
                     entry = {
@@ -664,6 +766,8 @@ class EngineCacheService:
                         "multipv_count": int(count) if count else len(lines),
                         "source": str(source),
                         "knodes": int(knodes) if knodes is not None else None,
+                        "engine": str(engine_name) if engine_name else None,
+                        "updated_at": str(updated_at) if updated_at else None,
                     }
                     with _lock:
                         _lru_set(self._multipv_cache, clean, entry)
@@ -673,6 +777,8 @@ class EngineCacheService:
                         "multipv_count": entry["multipv_count"],
                         "source": entry["source"],
                         "knodes": entry.get("knodes"),
+                        "engine": entry.get("engine"),
+                        "updated_at": entry.get("updated_at"),
                     }
         except Exception:
             pass
@@ -685,9 +791,12 @@ class EngineCacheService:
         lines: list,
         source: str = "local",
         knodes: Optional[int] = None,
+        engine_id: Optional[str] = None,
     ) -> bool:
         """
         Stores or updates full MultiPV lines for a FEN without downgrading PV coverage.
+        Allows overwriting expired Lichess Cloud Eval entries or stale local entries
+        from a different engine identifier even at a lower/equal depth.
         Returns True if stored/updated, False if skipped.
         """
         if not fen or not depth or int(depth) <= 0 or not isinstance(lines, list) or not lines:
@@ -716,6 +825,8 @@ class EngineCacheService:
         best_uci = valid_lines[0]["uci_moves"][0]
         src = str(source or "local")
         knodes_val = int(knodes) if knodes is not None else None
+        engine_val = engine_id.strip() if isinstance(engine_id, str) and engine_id.strip() else None
+        now_ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         lines_json = json.dumps(valid_lines)
 
         try:
@@ -723,21 +834,37 @@ class EngineCacheService:
             with conn:
                 cur = conn.cursor()
                 cur.execute(
-                    "SELECT multipv_depth, multipv_count, multipv_source, depth, best_uci, multipv_lines_json "
+                    "SELECT multipv_depth, multipv_count, multipv_source, depth, best_uci, multipv_lines_json, "
+                    "multipv_engine, COALESCE(multipv_updated_at, updated_at) "
                     "FROM engine_evals WHERE fen = ?",
                     (clean,),
                 )
                 row = cur.fetchone()
                 should_write_mpv = False
                 updated_single_pv = False
+                prev_is_stale = False
                 if row:
                     prev_mpv_depth = int(row[0] or 0)
                     prev_mpv_count = int(row[1] or 0)
+                    prev_mpv_source = str(row[2] or "local")
                     prev_depth = int(row[3] or 0)
                     prev_best = row[4] or ""
                     has_prev_mpv = bool(row[5]) and prev_mpv_depth > 0
+                    prev_mpv_engine = str(row[6]).strip() if row[6] else None
+                    prev_mpv_updated_at = str(row[7]) if row[7] else None
 
-                    if not has_prev_mpv:
+                    if has_prev_mpv:
+                        if prev_mpv_source == "lichess_cloud" and is_cloud_eval_expired(prev_mpv_updated_at):
+                            prev_is_stale = True
+                        elif (
+                            src == "local"
+                            and prev_mpv_source == "local"
+                            and engine_val is not None
+                            and prev_mpv_engine != engine_val
+                        ):
+                            prev_is_stale = True
+
+                    if not has_prev_mpv or prev_is_stale:
                         should_write_mpv = True
                     elif new_count >= prev_mpv_count and depth > prev_mpv_depth:
                         should_write_mpv = True
@@ -747,8 +874,8 @@ class EngineCacheService:
                         should_write_mpv = True
 
                     if should_write_mpv:
-                        eff_depth = max(prev_depth, depth)
-                        eff_best = best_uci if depth >= prev_depth or not prev_best else prev_best
+                        eff_depth = depth if prev_is_stale else max(prev_depth, depth)
+                        eff_best = best_uci if (prev_is_stale or depth >= prev_depth or not prev_best) else prev_best
                         cur.execute(
                             """
                             UPDATE engine_evals SET
@@ -759,10 +886,24 @@ class EngineCacheService:
                                 multipv_count = ?,
                                 multipv_source = ?,
                                 multipv_knodes = ?,
-                                updated_at = CURRENT_TIMESTAMP
+                                multipv_engine = ?,
+                                multipv_updated_at = ?,
+                                updated_at = ?
                             WHERE fen = ?
                             """,
-                            (eff_depth, eff_best, lines_json, depth, new_count, src, knodes_val, clean),
+                            (
+                                eff_depth,
+                                eff_best,
+                                lines_json,
+                                depth,
+                                new_count,
+                                src,
+                                knodes_val,
+                                engine_val,
+                                now_ts,
+                                now_ts,
+                                clean,
+                            ),
                         )
                         updated_single_pv = eff_depth != prev_depth or eff_best != prev_best
                     elif depth > prev_depth or (depth == prev_depth and not prev_best):
@@ -771,10 +912,10 @@ class EngineCacheService:
                             UPDATE engine_evals SET
                                 depth = ?,
                                 best_uci = ?,
-                                updated_at = CURRENT_TIMESTAMP
+                                updated_at = ?
                             WHERE fen = ?
                             """,
-                            (max(prev_depth, depth), best_uci, clean),
+                            (max(prev_depth, depth), best_uci, now_ts, clean),
                         )
                         updated_single_pv = True
                 else:
@@ -785,11 +926,24 @@ class EngineCacheService:
                         INSERT INTO engine_evals (
                             fen, depth, best_uci,
                             multipv_lines_json, multipv_depth, multipv_count, multipv_source, multipv_knodes,
+                            multipv_engine, multipv_updated_at,
                             updated_at
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (clean, depth, best_uci, lines_json, depth, new_count, src, knodes_val),
+                        (
+                            clean,
+                            depth,
+                            best_uci,
+                            lines_json,
+                            depth,
+                            new_count,
+                            src,
+                            knodes_val,
+                            engine_val,
+                            now_ts,
+                            now_ts,
+                        ),
                     )
                 cur.close()
 
@@ -804,6 +958,8 @@ class EngineCacheService:
                             "multipv_count": new_count,
                             "source": src,
                             "knodes": knodes_val,
+                            "engine": engine_val,
+                            "updated_at": now_ts,
                         }
                         _lru_set(self._multipv_cache, clean, entry)
             return should_write_mpv
@@ -826,7 +982,9 @@ class EngineCacheService:
                         multipv_depth = NULL,
                         multipv_count = NULL,
                         multipv_source = NULL,
-                        multipv_knodes = NULL
+                        multipv_knodes = NULL,
+                        multipv_engine = NULL,
+                        multipv_updated_at = NULL
                 """)
         except Exception:
             pass

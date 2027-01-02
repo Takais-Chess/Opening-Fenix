@@ -247,3 +247,40 @@ def test_help_diagrams_parity_and_render(qtbot):
                     assert '<img src="data:image/png;base64,' in out, f"Failed rendering {diag_id} ({lang}, dark={dark})"
     finally:
         set_dark_mode(False)
+
+
+def test_help_handbook_renders_inline_markdown_without_raw_markers(qtbot):
+    from opening_fenix.gui.dialogs.help_dialog import _build_article_html
+
+    prev_lang = translator.current_lang
+    try:
+        for lang in ("en", "de"):
+            translator.load_language(lang)
+            categories, articles = load_help_content(lang_code=lang, include_public_only=True)
+            cats_by_id = {c.id: c for c in categories}
+            dlg = HelpHandbookDialog(initial_topic_id="levels")
+            qtbot.addWidget(dlg)
+
+            for art in articles:
+                dlg.select_article(art.id)
+                plain = dlg.article_browser.toPlainText()
+                assert "**" not in plain, f"Raw '**' leaked in {lang}/{art.id}"
+                assert "`" not in plain, f"Raw '`' leaked in {lang}/{art.id}"
+                assert "*" not in plain, f"Raw '*' leaked in {lang}/{art.id}"
+
+            # Verify nested bold+code and italic tags render in hole_finder
+            hole_finder = get_article_by_id(articles, "hole_finder")
+            assert hole_finder is not None
+            raw_html = _build_article_html(
+                hole_finder,
+                cats_by_id.get(hole_finder.category),
+                articles,
+                highlight_terms=["HOLES", "LÜCKEN"],
+            )
+            assert "<b>" in raw_html
+            assert "<code " in raw_html
+            assert "<i>" in raw_html
+            assert "#fde68a" in raw_html.lower() or "#78350f" in raw_html.lower()
+    finally:
+        set_dark_mode(False)
+        translator.load_language(prev_lang)

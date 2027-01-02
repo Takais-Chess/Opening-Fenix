@@ -797,7 +797,7 @@ def _build_creator_workspace_layout_svg(de: bool, pal: dict[str, str]) -> tuple[
 
     z4_t = "4 · Tabs unten rechts" if de else "4 · Bottom-Right Tabs"
     z4_s = "Details | Analyse | Überleitungen" if de else "Details | Analysis | Transpositions"
-    z4_n = "[+] Suchmodus & Rep.-Kontrolle einblenden" if de else "[+] Show Search Mode & Rep. Control"
+    z4_n = "[+] Check & Kontrollgang einblenden" if de else "[+] Show Checks & Audit"
 
     svg = f"""
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}">

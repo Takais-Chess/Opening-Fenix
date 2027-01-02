@@ -198,10 +198,249 @@ def _resolve_variation_allowed_pids(session: Session, variation_filter) -> Optio
     return allowed
 
 
+def _extract_info_item(info_res):
+    if isinstance(info_res, list):
+        return info_res[0] if info_res else {}
+    return info_res if isinstance(info_res, dict) else {}
+
+
+def _extract_pv_and_score(info_res):
+    item = _extract_info_item(info_res)
+    pv = item.get("pv", [])
+    uci = pv[0].uci().lower() if pv else None
+    s_obj = item.get("score")
+    score_val = s_obj.relative.score(mate_score=10000) if s_obj else None
+    return uci, score_val
+
+
+def _hole_uci_matches(a: Optional[str], b: Optional[str]) -> bool:
+    if not a or not b:
+        return False
+    al, bl = a.strip().lower(), b.strip().lower()
+    return al == bl or CASTLING_ALT.get(al) == bl or CASTLING_ALT.get(bl) == al
+
+
+def _hole_resolve_legal_move(board_obj: chess.Board, uci_str: str) -> Optional[chess.Move]:
+    for cand in (uci_str, CASTLING_ALT.get(uci_str, "")):
+        if not cand:
+            continue
+        try:
+            m_obj = chess.Move.from_uci(cand)
+            if m_obj in board_obj.legal_moves:
+                return m_obj
+        except Exception:
+            continue
+    return None
+
+
+def evaluate_single_hole_move(
+    clean_fen: str,
+    move_uci: str,
+    depth: int = 22,
+    engine_path: Optional[str] = None,
+    threads_count: int = 1,
+    hash_size: Optional[int] = None,
+    engine: Optional[Any] = None,
+    cache_service: Optional[EngineCacheService] = None,
+    parent_eval_memo: Optional[Dict[str, Dict[str, Any]]] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
+) -> Dict[str, Any]:
+    """Evaluates a single missing opponent move (cache-first, parent depth vs child depth-1)."""
+    result: Dict[str, Any] = {
+        "eval_loss": None,
+        "eval_loss_cp": None,
+        "best_move_uci": None,
+        "eval_depth": depth,
+        "eval_skipped": False,
+        "eval_pending": False,
+    }
+    m_u = (move_uci or "").strip().lower()
+    cf = " ".join(str(clean_fen or "").split(" ")[:4])
+    if not m_u or not cf:
+        return result
+
+    own_cache = cache_service is None
+    if own_cache:
+        cache_service = EngineCacheService()
+    memo = parent_eval_memo if parent_eval_memo is not None else {}
+    active_engine = engine
+    own_engine = False
+    child_depth = max(1, depth - 1)
+    creationflags = (0x08000000 | 0x00004000) if sys.platform == "win32" else 0
+
+    def _ensure_engine():
+        nonlocal active_engine, own_engine
+        if active_engine is not None:
+            return active_engine
+        if not (engine_path and os.path.exists(engine_path)):
+            return None
+        try:
+            active_engine = chess.engine.SimpleEngine.popen_uci(engine_path, creationflags=creationflags)
+            own_engine = True
+            disable_engine_power_throttling(active_engine)
+            eng_cfg = {}
+            if "Threads" in active_engine.options:
+                eng_cfg["Threads"] = threads_count
+            if "Hash" in active_engine.options:
+                eng_cfg["Hash"] = clamp_engine_hash_to_available_ram(
+                    hash_size if hash_size is not None else get_configured_engine_hash()
+                )
+            if eng_cfg:
+                active_engine.configure(eng_cfg)
+            return active_engine
+        except Exception as e:
+            logger.warning(f"Could not start engine for single hole eval: {e}")
+            return None
+
+    try:
+        parent_entry = memo.get(cf)
+        if parent_entry is None and cache_service is not None:
+            try:
+                cached_eval = cache_service.get_eval_data(cf, min_depth=depth)
+                if cached_eval and cached_eval.get("best_score") is not None and cached_eval.get("best_uci"):
+                    parent_entry = {
+                        "best_uci": str(cached_eval["best_uci"]).strip().lower(),
+                        "best_score": cached_eval["best_score"],
+                        "moves": dict(cached_eval.get("moves") or {}),
+                    }
+                    memo[cf] = parent_entry
+            except Exception:
+                pass
+
+        board = chess.Board(cf)
+        if parent_entry is None:
+            if cancel_check and cancel_check():
+                return result
+            eng = _ensure_engine()
+            if eng is not None and board.legal_moves.count() > 0:
+                try:
+                    parent_res = eng.analyse(board, chess.engine.Limit(depth=depth))
+                    best_uci, best_score = _extract_pv_and_score(parent_res)
+                    if best_uci and best_score is not None:
+                        parent_entry = {
+                            "best_uci": best_uci,
+                            "best_score": best_score,
+                            "moves": {best_uci: best_score},
+                        }
+                        memo[cf] = parent_entry
+                        if cache_service is not None:
+                            try:
+                                cache_service.set_eval_data(cf, depth, best_uci, dict(parent_entry))
+                            except Exception:
+                                pass
+                except Exception as e:
+                    logger.debug(f"Engine parent analysis error on FEN {cf}: {e}")
+
+        if parent_entry is None:
+            return result
+
+        best_uci = parent_entry["best_uci"]
+        best_score = parent_entry["best_score"]
+        result["best_move_uci"] = best_uci
+
+        if _hole_uci_matches(m_u, best_uci):
+            result["eval_loss"] = 0.0
+            result["eval_loss_cp"] = 0
+            return result
+
+        score_m = parent_entry["moves"].get(m_u)
+        if score_m is None:
+            alt_u = CASTLING_ALT.get(m_u)
+            if alt_u:
+                score_m = parent_entry["moves"].get(alt_u)
+
+        if score_m is None:
+            m_obj = _hole_resolve_legal_move(board, m_u)
+            if m_obj is not None:
+                child_board = board.copy()
+                child_board.push(m_obj)
+                if child_board.is_checkmate():
+                    score_m = 10000
+                elif (
+                    child_board.is_stalemate()
+                    or child_board.is_insufficient_material()
+                    or child_board.can_claim_threefold_repetition()
+                    or child_board.is_fifty_moves()
+                ):
+                    score_m = 0
+                else:
+                    child_cf = " ".join(child_board.fen().split(" ")[:4])
+                    child_best_score = None
+                    if cache_service is not None:
+                        try:
+                            cached_child = cache_service.get_eval_data(child_cf, min_depth=child_depth)
+                            if cached_child and cached_child.get("best_score") is not None:
+                                child_best_score = cached_child["best_score"]
+                        except Exception:
+                            child_best_score = None
+                    if child_best_score is None and not (cancel_check and cancel_check()):
+                        eng = _ensure_engine()
+                        if eng is not None:
+                            try:
+                                child_res = eng.analyse(child_board, chess.engine.Limit(depth=child_depth))
+                                child_best_uci, child_best_score = _extract_pv_and_score(child_res)
+                                if child_best_uci and child_best_score is not None and cache_service is not None:
+                                    try:
+                                        cache_service.set_eval_data(
+                                            child_cf,
+                                            child_depth,
+                                            child_best_uci,
+                                            {
+                                                "best_uci": child_best_uci,
+                                                "best_score": child_best_score,
+                                                "moves": {child_best_uci: child_best_score},
+                                            },
+                                        )
+                                    except Exception:
+                                        pass
+                            except Exception as e:
+                                logger.debug(f"Engine child analysis error on FEN {child_cf}: {e}")
+                    if child_best_score is not None:
+                        score_m = -child_best_score
+
+                if score_m is not None:
+                    parent_entry["moves"][m_u] = score_m
+                    if cache_service is not None:
+                        try:
+                            cache_service.set_eval_data(
+                                cf,
+                                depth,
+                                best_uci,
+                                {
+                                    "best_uci": best_uci,
+                                    "best_score": best_score,
+                                    "moves": {m_u: score_m},
+                                },
+                            )
+                        except Exception:
+                            pass
+
+        if score_m is not None and best_score is not None:
+            loss_cp = max(0, best_score - score_m)
+            result["eval_loss"] = round(loss_cp / 100.0, 2)
+            result["eval_loss_cp"] = loss_cp
+    except Exception as e:
+        logger.debug(f"evaluate_single_hole_move error on {cf} {m_u}: {e}")
+    finally:
+        if own_engine and active_engine is not None:
+            try:
+                active_engine.quit()
+            except Exception:
+                pass
+        if own_cache and cache_service is not None:
+            try:
+                cache_service.close()
+            except Exception:
+                pass
+
+    return result
+
+
 def run_hole_finder_task(repo_name, is_test, threshold, elo_range, mode="holes", level=None, find_rare=False,
                         engine_path=None, threads_count=1, item_callback=None, cancel_check=None, engine=None,
-                        depth=18, progress_callback=None, recheck_unadded: bool = False, hash_size: Optional[int] = None,
-                        variation_filter=None, max_ply: Optional[int] = None, max_results: Optional[int] = None):
+                        depth=22, progress_callback=None, recheck_unadded: bool = False, hash_size: Optional[int] = None,
+                        variation_filter=None, max_ply: Optional[int] = None, max_results: Optional[int] = None,
+                        max_eval_count: Optional[int] = 5, initial_list_callback=None):
     """
     Stand-alone task to find repertoire holes or priority mismatches.
     Creates its own DB session for thread safety.
@@ -224,6 +463,8 @@ def run_hole_finder_task(repo_name, is_test, threshold, elo_range, mode="holes",
                 variation_filter=variation_filter,
                 max_ply=max_ply,
                 max_results=max_results,
+                max_eval_count=max_eval_count,
+                initial_list_callback=initial_list_callback,
             )
         elif mode == "unanswered":
             return find_unanswered_moves(
@@ -274,7 +515,7 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                           include_user_gaps: bool = True,
                           engine_path: Optional[str] = None,
                           threads_count: int = 1,
-                          depth: int = 18,
+                          depth: int = 22,
                           item_callback: Optional[Callable[[Dict[str, Any]], None]] = None,
                           cancel_check: Optional[Callable[[], bool]] = None,
                           engine: Optional[Any] = None,
@@ -282,7 +523,9 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                           hash_size: Optional[int] = None,
                           variation_filter=None,
                           max_ply: Optional[int] = None,
-                          max_results: Optional[int] = None):
+                          max_results: Optional[int] = None,
+                          max_eval_count: Optional[int] = 5,
+                          initial_list_callback: Optional[Callable[[List[Dict[str, Any]]], None]] = None):
     """Ported logic from CreatorBackend.find_repertoire_holes"""
     threshold_val = threshold / 100.0
     allowed_pids = _resolve_variation_allowed_pids(session, variation_filter)
@@ -479,18 +722,58 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                                 "move_uci": norm_uci,
                                 "type": "opponent",
                                 "popularity": p_total * 100,
+                                "pos_prio": p_move * 100.0,
                                 "ply_depth": d,
                                 "eval_loss": None,
                                 "eval_loss_cp": None,
                                 "best_move_uci": None,
+                                "eval_depth": depth,
+                                "eval_skipped": False,
                             })
 
     holes.sort(key=lambda x: x['popularity'], reverse=True)
     if max_results is not None and max_results > 0 and len(holes) > max_results:
         holes = holes[:max_results]
 
-    # Engine loss evaluation & live streaming
-    if (engine or (engine_path and os.path.exists(engine_path))) and holes:
+    # Engine loss evaluation & live streaming (Parent at `depth` vs. Child at `depth - 1`)
+    def _extract_info_item(info_res):
+        if isinstance(info_res, list):
+            return info_res[0] if info_res else {}
+        return info_res if isinstance(info_res, dict) else {}
+
+    def _extract_pv_and_score(info_res):
+        item = _extract_info_item(info_res)
+        pv = item.get("pv", [])
+        uci = pv[0].uci().lower() if pv else None
+        s_obj = item.get("score")
+        score_val = s_obj.relative.score(mate_score=10000) if s_obj else None
+        return uci, score_val
+
+    def _uci_matches(a: Optional[str], b: Optional[str]) -> bool:
+        if not a or not b:
+            return False
+        al, bl = a.strip().lower(), b.strip().lower()
+        return al == bl or CASTLING_ALT.get(al) == bl or CASTLING_ALT.get(bl) == al
+
+    def _resolve_legal_move(board_obj: chess.Board, uci_str: str) -> Optional[chess.Move]:
+        for cand in (uci_str, CASTLING_ALT.get(uci_str, "")):
+            if not cand:
+                continue
+            try:
+                m_obj = chess.Move.from_uci(cand)
+                if m_obj in board_obj.legal_moves:
+                    return m_obj
+            except Exception:
+                continue
+        return None
+
+    has_engine = bool(engine or (engine_path and os.path.exists(engine_path)))
+    if holes:
+        eval_limit = (
+            max_eval_count
+            if (max_eval_count is not None and max_eval_count > 0)
+            else len(holes)
+        )
         own_cache = cache_service is None
         if own_cache:
             cache_service = EngineCacheService()
@@ -499,49 +782,144 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
         if sys.platform == "win32":
             creationflags = 0x08000000 | 0x00004000  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
 
-        fen_to_holes = collections.defaultdict(list)
-        for h in holes:
-            if h.get("move_uci"):
-                fen_to_holes[h["fen"]].append(h)
-
+        unique_fens = list(dict.fromkeys(h["fen"] for h in holes if h.get("move_uci")))
         eval_cache_map = {}
-        if cache_service is not None and fen_to_holes and hasattr(cache_service, "get_eval_data_batch"):
+        if cache_service is not None and unique_fens and hasattr(cache_service, "get_eval_data_batch"):
             try:
-                eval_cache_map = cache_service.get_eval_data_batch(fen_to_holes.keys(), min_depth=depth)
+                eval_cache_map = cache_service.get_eval_data_batch(unique_fens, min_depth=depth)
             except Exception:
                 eval_cache_map = {}
 
-        try:
-            for fen, f_holes in fen_to_holes.items():
-                if cancel_check and cancel_check():
-                    break
-                clean_fen = " ".join(fen.split(" ")[:4])
+        parent_eval_memo: Dict[str, Dict[str, Any]] = {}
+        child_depth = max(1, depth - 1)
+        engine_failed = False
 
-                # Check Engine Cache first (batch pre-loaded above)
-                cached_eval = eval_cache_map.get(clean_fen)
-                if cached_eval is None and cache_service is not None and not eval_cache_map:
-                    cached_eval = cache_service.get_eval_data(clean_fen, min_depth=depth)
-                all_cached = False
-                if cached_eval and "moves" in cached_eval and cached_eval.get("best_score") is not None:
-                    all_cached = all(h.get("move_uci") in cached_eval["moves"] for h in f_holes)
-
-                if all_cached:
-                    best_score = cached_eval["best_score"]
-                    best_uci = cached_eval.get("best_uci")
-                    for h in f_holes:
-                        m_u = h.get("move_uci")
-                        score_m = cached_eval["moves"].get(m_u)
-                        if score_m is not None and best_score is not None:
-                            loss_cp = max(0, best_score - score_m)
-                            h["eval_loss"] = round(loss_cp / 100.0, 2)
-                            h["eval_loss_cp"] = loss_cp
-                        h["best_move_uci"] = best_uci
-                        if item_callback:
-                            item_callback(h)
+        # Pre-populate cached evals and emit initial list immediately before starting Stockfish
+        if initial_list_callback is not None:
+            for idx, h in enumerate(holes):
+                m_u = (h.get("move_uci") or "").strip().lower()
+                clean_fen = " ".join(h["fen"].split(" ")[:4])
+                h["eval_depth"] = depth
+                h["eval_pending"] = False
+                h["eval_skipped"] = False
+                if not m_u:
                     continue
 
-                # Launch engine on demand
-                if active_engine is None:
+                parent_entry = parent_eval_memo.get(clean_fen)
+                if parent_entry is None:
+                    cached_eval = eval_cache_map.get(clean_fen)
+                    if cached_eval is None and cache_service is not None and not eval_cache_map:
+                        cached_eval = cache_service.get_eval_data(clean_fen, min_depth=depth)
+                    if cached_eval and cached_eval.get("best_score") is not None and cached_eval.get("best_uci"):
+                        parent_entry = {
+                            "best_uci": str(cached_eval["best_uci"]).strip().lower(),
+                            "best_score": cached_eval["best_score"],
+                            "moves": dict(cached_eval.get("moves") or {}),
+                        }
+                        parent_eval_memo[clean_fen] = parent_entry
+
+                if parent_entry is not None:
+                    best_uci = parent_entry["best_uci"]
+                    best_score = parent_entry["best_score"]
+                    h["best_move_uci"] = best_uci
+                    if _uci_matches(m_u, best_uci):
+                        h["eval_loss"] = 0.0
+                        h["eval_loss_cp"] = 0
+                        continue
+                    score_m = parent_entry["moves"].get(m_u)
+                    if score_m is None:
+                        alt_u = CASTLING_ALT.get(m_u)
+                        if alt_u:
+                            score_m = parent_entry["moves"].get(alt_u)
+                    if score_m is not None and best_score is not None:
+                        loss_cp = max(0, best_score - score_m)
+                        h["eval_loss"] = round(loss_cp / 100.0, 2)
+                        h["eval_loss_cp"] = loss_cp
+                        continue
+
+                if idx < eval_limit and has_engine:
+                    h["eval_pending"] = True
+                    h["eval_skipped"] = False
+                elif idx >= eval_limit:
+                    h["eval_pending"] = False
+                    h["eval_skipped"] = True
+
+            if not (cancel_check and cancel_check()):
+                initial_list_callback([dict(h) for h in holes])
+
+        try:
+            for idx, h in enumerate(holes):
+                if cancel_check and cancel_check():
+                    break
+                if initial_list_callback is not None:
+                    if not h.get("eval_pending"):
+                        continue
+                    h["eval_pending"] = False
+                m_u = (h.get("move_uci") or "").strip().lower()
+                clean_fen = " ".join(h["fen"].split(" ")[:4])
+                within_eval_cap = idx < eval_limit
+                h["eval_depth"] = depth
+
+                if not m_u:
+                    if item_callback:
+                        item_callback(h)
+                    continue
+
+                # Check memo / batch cache first (also benefits rows beyond eval_limit for free)
+                parent_entry = parent_eval_memo.get(clean_fen)
+                if parent_entry is None:
+                    cached_eval = eval_cache_map.get(clean_fen)
+                    if cached_eval is None and cache_service is not None and not eval_cache_map:
+                        cached_eval = cache_service.get_eval_data(clean_fen, min_depth=depth)
+                    if cached_eval and cached_eval.get("best_score") is not None and cached_eval.get("best_uci"):
+                        parent_entry = {
+                            "best_uci": str(cached_eval["best_uci"]).strip().lower(),
+                            "best_score": cached_eval["best_score"],
+                            "moves": dict(cached_eval.get("moves") or {}),
+                        }
+                        parent_eval_memo[clean_fen] = parent_entry
+
+                # For rows beyond Top-N cap, reuse cache if already available, otherwise skip engine
+                if not within_eval_cap:
+                    if parent_entry is not None:
+                        best_uci = parent_entry["best_uci"]
+                        best_score = parent_entry["best_score"]
+                        h["best_move_uci"] = best_uci
+                        if _uci_matches(m_u, best_uci):
+                            h["eval_loss"] = 0.0
+                            h["eval_loss_cp"] = 0
+                            h["eval_skipped"] = False
+                        else:
+                            score_m = parent_entry["moves"].get(m_u)
+                            if score_m is None:
+                                alt_u = CASTLING_ALT.get(m_u)
+                                if alt_u:
+                                    score_m = parent_entry["moves"].get(alt_u)
+                            if score_m is not None and best_score is not None:
+                                loss_cp = max(0, best_score - score_m)
+                                h["eval_loss"] = round(loss_cp / 100.0, 2)
+                                h["eval_loss_cp"] = loss_cp
+                                h["eval_skipped"] = False
+                            else:
+                                h["eval_skipped"] = True
+                    else:
+                        h["eval_skipped"] = True
+                    if item_callback:
+                        item_callback(h)
+                    continue
+
+                if not has_engine and parent_entry is None:
+                    h["eval_skipped"] = False
+                    if item_callback:
+                        item_callback(h)
+                    continue
+
+                def _ensure_engine():
+                    nonlocal active_engine, engine_failed
+                    if active_engine is not None:
+                        return active_engine
+                    if engine_failed or not (engine_path and os.path.exists(engine_path)):
+                        return None
                     try:
                         active_engine = chess.engine.SimpleEngine.popen_uci(engine_path, creationflags=creationflags)
                         disable_engine_power_throttling(active_engine)
@@ -554,91 +932,140 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                             )
                         if eng_cfg:
                             active_engine.configure(eng_cfg)
+                        return active_engine
                     except Exception as e:
                         logger.warning(f"Could not start engine for hole eval: {e}")
-                        break
+                        engine_failed = True
+                        return None
 
                 try:
                     board = chess.Board(clean_fen)
                 except Exception:
-                    continue
-
-                legal_count = board.legal_moves.count()
-                if legal_count == 0:
-                    continue
-
-                mpv_count = min(5, legal_count)
-                try:
-                    mpv_infos = active_engine.analyse(
-                        board,
-                        chess.engine.Limit(depth=depth),
-                        multipv=mpv_count
-                    )
-                except Exception as e:
-                    logger.debug(f"Engine analysis error on FEN {clean_fen}: {e}")
-                    continue
-
-                if not isinstance(mpv_infos, list):
-                    mpv_infos = [mpv_infos]
-
-                best_uci = None
-                best_score = None
-                move_scores = {}
-                for info_item in mpv_infos:
-                    pv = info_item.get("pv", [])
-                    if pv:
-                        m_u = pv[0].uci().lower()
-                        s_obj = info_item.get("score")
-                        s = s_obj.relative.score(mate_score=10000) if s_obj else None
-                        move_scores[m_u] = s
-                        if best_uci is None:
-                            best_uci = m_u
-                            best_score = s
-                        elif s is not None and (best_score is None or s > best_score):
-                            best_score = s
-                            best_uci = m_u
-
-                # Targeted root_moves analysis for candidate moves not in MultiPV
-                for h in f_holes:
-                    if cancel_check and cancel_check():
-                        break
-                    m_u = h.get("move_uci", "").lower()
-                    if m_u and m_u not in move_scores:
-                        try:
-                            m_obj = chess.Move.from_uci(m_u)
-                            if m_obj in board.legal_moves:
-                                res = active_engine.analyse(
-                                    board,
-                                    chess.engine.Limit(depth=depth),
-                                    root_moves=[m_obj]
-                                )
-                                if res and isinstance(res, list) and res[0].get("score"):
-                                    s_val = res[0]["score"].relative.score(mate_score=10000)
-                                    move_scores[m_u] = s_val
-                        except Exception:
-                            pass
-
-                if best_uci:
-                    eval_payload = {
-                        "best_uci": best_uci,
-                        "best_score": best_score,
-                        "moves": move_scores,
-                    }
-                    try:
-                        cache_service.set_eval_data(clean_fen, depth, best_uci, eval_payload)
-                    except Exception:
-                        pass
-
-                for h in f_holes:
-                    m_u = h.get("move_uci", "").lower()
-                    score_m = move_scores.get(m_u)
-                    if score_m is not None and best_score is not None:
-                        loss_cp = max(0, best_score - score_m)
-                        h["eval_loss"] = round(loss_cp / 100.0, 2)
-                        h["eval_loss_cp"] = loss_cp
-                    h["best_move_uci"] = best_uci
                     if item_callback:
                         item_callback(h)
+                    continue
+
+                # Step A: Parent position at `depth` (single-PV)
+                if parent_entry is None:
+                    eng = _ensure_engine()
+                    if eng is not None and board.legal_moves.count() > 0:
+                        try:
+                            parent_res = eng.analyse(board, chess.engine.Limit(depth=depth))
+                            best_uci, best_score = _extract_pv_and_score(parent_res)
+                            if best_uci and best_score is not None:
+                                parent_entry = {
+                                    "best_uci": best_uci,
+                                    "best_score": best_score,
+                                    "moves": {best_uci: best_score},
+                                }
+                                parent_eval_memo[clean_fen] = parent_entry
+                                if cache_service is not None:
+                                    try:
+                                        cache_service.set_eval_data(clean_fen, depth, best_uci, dict(parent_entry))
+                                    except Exception:
+                                        pass
+                        except Exception as e:
+                            logger.debug(f"Engine parent analysis error on FEN {clean_fen}: {e}")
+
+                if parent_entry is None:
+                    if item_callback:
+                        item_callback(h)
+                    continue
+
+                best_uci = parent_entry["best_uci"]
+                best_score = parent_entry["best_score"]
+                h["best_move_uci"] = best_uci
+
+                # Step B: Fast-path skip if candidate move is already the best move
+                if _uci_matches(m_u, best_uci):
+                    h["eval_loss"] = 0.0
+                    h["eval_loss_cp"] = 0
+                    h["eval_skipped"] = False
+                    if item_callback:
+                        item_callback(h)
+                    continue
+
+                # Step C: Reuse parent cache for move_uci, else evaluate child at `max(1, depth - 1)`
+                score_m = parent_entry["moves"].get(m_u)
+                if score_m is None:
+                    alt_u = CASTLING_ALT.get(m_u)
+                    if alt_u:
+                        score_m = parent_entry["moves"].get(alt_u)
+
+                if score_m is None:
+                    m_obj = _resolve_legal_move(board, m_u)
+                    if m_obj is not None:
+                        child_board = board.copy()
+                        child_board.push(m_obj)
+                        if child_board.is_checkmate():
+                            score_m = 10000
+                        elif (
+                            child_board.is_stalemate()
+                            or child_board.is_insufficient_material()
+                            or child_board.can_claim_threefold_repetition()
+                            or child_board.is_fifty_moves()
+                        ):
+                            score_m = 0
+                        else:
+                            child_clean_fen = " ".join(child_board.fen().split(" ")[:4])
+                            child_best_score = None
+                            if cache_service is not None:
+                                try:
+                                    cached_child = cache_service.get_eval_data(child_clean_fen, min_depth=child_depth)
+                                    if cached_child and cached_child.get("best_score") is not None:
+                                        child_best_score = cached_child["best_score"]
+                                except Exception:
+                                    child_best_score = None
+                            if child_best_score is None:
+                                eng = _ensure_engine()
+                                if eng is not None and not (cancel_check and cancel_check()):
+                                    try:
+                                        child_res = eng.analyse(child_board, chess.engine.Limit(depth=child_depth))
+                                        child_best_uci, child_best_score = _extract_pv_and_score(child_res)
+                                        if child_best_uci and child_best_score is not None and cache_service is not None:
+                                            try:
+                                                cache_service.set_eval_data(
+                                                    child_clean_fen,
+                                                    child_depth,
+                                                    child_best_uci,
+                                                    {
+                                                        "best_uci": child_best_uci,
+                                                        "best_score": child_best_score,
+                                                        "moves": {child_best_uci: child_best_score},
+                                                    },
+                                                )
+                                            except Exception:
+                                                pass
+                                    except Exception as e:
+                                        logger.debug(f"Engine child analysis error on FEN {child_clean_fen}: {e}")
+                            if child_best_score is not None:
+                                score_m = -child_best_score
+
+                        if score_m is not None:
+                            parent_entry["moves"][m_u] = score_m
+                            if cache_service is not None:
+                                try:
+                                    cache_service.set_eval_data(
+                                        clean_fen,
+                                        depth,
+                                        best_uci,
+                                        {
+                                            "best_uci": best_uci,
+                                            "best_score": best_score,
+                                            "moves": {m_u: score_m},
+                                        },
+                                    )
+                                except Exception:
+                                    pass
+
+                if score_m is not None and best_score is not None:
+                    loss_cp = max(0, best_score - score_m)
+                    h["eval_loss"] = round(loss_cp / 100.0, 2)
+                    h["eval_loss_cp"] = loss_cp
+                    h["eval_skipped"] = False
+
+                if item_callback:
+                    item_callback(h)
         finally:
             if active_engine and active_engine is not engine:
                 try:
@@ -650,11 +1077,6 @@ def find_repertoire_holes(session: Session, threshold: float, elo_range: str = "
                     cache_service.close()
                 except Exception:
                     pass
-    elif item_callback:
-        for h in holes:
-            if cancel_check and cancel_check():
-                break
-            item_callback(h)
 
     return holes
 

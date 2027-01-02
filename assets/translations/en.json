@@ -46,7 +46,9 @@
         "empty_repo_exists_title": "Repertoire Already Exists",
         "empty_repo_exists_msg": "A repertoire named '{name}' already exists. Please choose a different name.",
         "empty_repo_invalid_name_msg": "Invalid or reserved name. Avoid empty names, '.', '..', 'test', and these characters: / \\ : * ? \" < > |.",
-        "select_at_least_one_hint": "Please select at least 1 repertoire."
+        "select_at_least_one_hint": "Please select at least 1 repertoire.",
+        "profile_name_placeholder": "e.g. Alex",
+        "msg_profile_create_error": "Profile could not be created:\n{error}"
     },
     "settings": {
         "lang_change_title": "Language Change",
@@ -491,7 +493,8 @@
         "collapse_example_full": "The Caro-Kann belongs to the most solid defenses against 1. e4. Black prepares the d5 push and, unlike the French Defense, keeps the c8-bishop open. Black's only drawback is a lack of space — which is exactly what we exploit in this chapter.",
         "collapse_example_hint": "Tip: Comments marked with '⋯' in the Creator always show in full the first time and auto-collapse afterwards. The rules below apply additionally to all other comments.",
         "chk_collapse_enable": "Enable",
-        "comment_collapse_intro": "Long position comments (such as introductory notes at the start of an opening) often repeat across every single variation in the Trainer. Here you can choose when position comments automatically shorten to one line with '...' — clicking it always expands the full text."
+        "comment_collapse_intro": "Long position comments (such as introductory notes at the start of an opening) often repeat across every single variation in the Trainer. Here you can choose when position comments automatically shorten to one line with '...' — clicking it always expands the full text.",
+        "msg_training_progress_reset": "Training progress reset successfully."
     },
     "themes": {
         "Dunkel (Modern)": "Dark (Modern)",
@@ -670,8 +673,8 @@
         "tab_details": "📋 Details (Position Info)",
         "tab_analysis": "🧠 Analysis (Engine & Lichess)",
         "tab_transpositions": "🔄 Transpositions (Overlap)",
-        "tab_search_mode": "🕳️ Search Mode (Repertoire Gaps)",
-        "tab_control": "✅ Control (Variation Filtering)",
+        "tab_search_mode": "🕳️ Checks (Repertoire Gaps & Levels)",
+        "tab_control": "✅ Audit (Repertoire Review)",
         "import_title": "📥 Import Methods",
         "btn_paste_pgn": "📋 Paste PGN Text",
         "btn_select_pgn_file": "📄 Choose PGN File",
@@ -1298,6 +1301,22 @@
         "hole_header_move": "Move",
         "hole_header_prio": "Prio",
         "hole_header_eval_loss": "Eval Loss",
+        "hole_header_eval_loss_depth": "Eval Loss (d{depth})",
+        "hole_header_pos_prio": "Pos Prio",
+        "hole_header_pos_prio_tooltip": "Likelihood this move is played in this specific position",
+        "hole_header_pop_tooltip": "Global likelihood of reaching and facing this move from the starting position",
+        "hole_header_inspect": "Inspect",
+        "hole_header_ignore": "Ignore",
+        "hole_header_ignore_tooltip": "Ignore position in future scans",
+        "hole_btn_inspect": "Inspect",
+        "hole_btn_inspect_tooltip": "Open position in Analysis tab",
+        "hole_eval_top_n_label": "Eval Top Moves:",
+        "hole_eval_top_n_tooltip": "Maximum number of top-priority moves to evaluate with Stockfish (sorted by Pop %).",
+        "hole_eval_top_all": "All",
+        "hole_eval_best_tooltip": "Top engine move (depth {depth})",
+        "hole_eval_loss_tooltip": "Engine best move: {best} (depth {depth})",
+        "hole_eval_skipped_tooltip": "Not calculated (beyond Top {count} setting)",
+        "hole_eval_unavailable_tooltip": "Engine evaluation unavailable",
         "hole_header_last_move": "Last Move",
         "hole_header_status": "Status",
         "hole_header_action": "Action",
@@ -1418,8 +1437,8 @@
         "engine_hash_label": "Memory:",
         "tab_details": "Details",
         "tab_analysis": "Analysis",
-        "tab_holes": "Search Mode",
-        "tab_kontrolle": "Rep. Control",
+        "tab_holes": "Checks",
+        "tab_kontrolle": "Audit",
         "tab_transpositions": "Transpositions",
         "hole_search_mode_label": "<b>Search Mode:</b>",
         "hole_mode_unanalyzed": "Missing Opponent Moves",
@@ -1526,7 +1545,7 @@
         "lang_empty": "Empty",
         "lang_other_exists": "Comment exists in another language ({langs})!",
         "lang_select_tooltip": "Select comment language (Current: {code_str})",
-        "toolbar_stats": "📊 Statistics",
+        "toolbar_stats": "Statistics",
         "toolbar_stats_tooltip": "Open Repertoire Statistics & Insights",
         "menu_translation_split": "🪟 Translation Split-View",
         "split_disable": "✓ Close Split-View (Single language)",
@@ -1628,7 +1647,39 @@
         "tab_add_tooltip": "Show or hide tabs, or open Workspace Settings.",
         "menu_tab_settings": "⚙️ Open Workspace Settings…",
         "btn_explanatory_comment_tooltip": "Shows the full comment on your first view in Trainer, then collapses it to one line (click '...' to expand). Overrides your global collapse setting; Free Training only remembers views for the current session.",
-        "overhaul_dlg_level_checked": "Congratulations! All positions in the current filter ({level}) have been reviewed. Your overhaul session will now end."
+        "overhaul_dlg_level_checked": "Congratulations! All positions in the current filter ({level}) have been reviewed. Your overhaul session will now end.",
+        "new_repo_invalid_name_title": "Invalid Name",
+        "new_repo_invalid_name_empty": "The repertoire name cannot be empty.",
+        "new_repo_invalid_name_chars": "The repertoire name contains characters that are not allowed in file names:\n\n{chars}\n\nPlease remove them and try again.",
+        "engine_col_score_short": "Eval",
+        "engine_col_depth_short": "D",
+        "engine_col_move_short": "Move",
+        "btn_cancel": "Cancel",
+        "dlg_info": "Info",
+        "tree_col_info": "Info",
+        "tree_col_analysis": "Analysis",
+        "tree_col_our_move": "Our Move",
+        "transpos_btn_scan_tooltip": "Scans the entire repertoire for possible transpositions and move-order switches.",
+        "hole_popover_btn_reset": "Reset",
+        "transpositions_scan_progress": "Scanning... [{pct}%] {current}/{total} ({count} found)",
+        "msg_load_repo_first": "Please load a repertoire first.",
+        "transpositions_scan_running_wait": "Please wait until the current scan finishes or stop it first.",
+        "no_repo_loaded": "No Repertoire",
+        "msg_select_level_first": "Please select a level first.",
+        "msg_repo_corrupted_load": "The repertoire '{name}' is corrupted and cannot be loaded.\n\nError: {error}",
+        "msg_repo_delete_failed": "The repertoire could not be completely deleted.\nWindows denied access (a file may still be in use).\n\nError: {error}",
+        "btn_add_move_to_repo": "Add '{move}' to repertoire",
+        "dual_lang_en_to_de": "🇬🇧 EN (Source) ➜ 🇩🇪 DE (Target)",
+        "dual_lang_de_to_en": "🇩🇪 DE (Source) ➜ 🇬🇧 EN (Target)",
+        "msg_reset_analysis_error": "Error resetting analyses: {error}",
+        "lbl_no_image": "No Image",
+        "dlg_book_exported_title": "Textbook exported",
+        "dlg_book_exported_text": "The repertoire textbook was successfully saved as {fmt}:\n\n{path}\n\nWould you like to open the file now?",
+        "dlg_rename_title": "Rename",
+        "dlg_rename_prompt": "New name for the repertoire:",
+        "hole_btn_eval_move_tooltip": "Calculate engine evaluation for this move",
+        "hole_eval_analyzing_tooltip": "Engine analysis in progress…",
+        "hole_level_menu_tooltip": "Choose a level to add this move"
     },
     "main_window": {
         "window_title": "Opening Fenix - {profile}",
@@ -1739,7 +1790,9 @@
         "confirm_huge_book_title": "Export complete repertoire as PDF?",
         "confirm_huge_book_text": "You are about to export the entire repertoire without a level limit as PDF.\n\nFor very large courses (several thousand positions), PDF rendering can exceed system memory.\n\nRecommendation: Limit the export to Level 1 or 2, or choose HTML as output format.\n\nDo you want to proceed anyway?",
         "format_book": "Repertoire Textbook (.html / .pdf Print Format)",
-        "format_zip": "Whole Course as ZIP (.zip archive for sharing & backup)"
+        "format_zip": "Whole Course as ZIP (.zip archive for sharing & backup)",
+        "lang_multilingual": "Multilingual (PGN tags)",
+        "lang_all": "All languages (Multilingual)"
     },
     "faq": {
         "window_title": "Frequently Asked Questions (FAQ)",
@@ -1777,7 +1830,8 @@
         "dlg_error_title": "Error",
         "dlg_db_defective_msg": "The repertoire '{repo}' is corrupted and cannot be loaded.\n\nError: {error}",
         "dlg_inconsistency_title": "Inconsistency Found",
-        "dlg_inconsistency_msg": "Found {count} unreachable (damaged) moves in this repertoire.\n\nDo you want to remove them permanently and reload? No automatic backup is created first."
+        "dlg_inconsistency_msg": "Found {count} unreachable (damaged) moves in this repertoire.\n\nDo you want to remove them permanently and reload? No automatic backup is created first.",
+        "dlg_folder_not_found_text": "The repertoire folder could not be found:\n{path}"
     },
     "training": {
         "lbl_notation": "NOTATION",
@@ -1946,7 +2000,9 @@
         "zip_no_pgns": "No PGN files found inside '{names}'.",
         "badge_model": "Model",
         "badge_intro": "Intro",
-        "success_embedded_intro": "including {count} extracted from chapters"
+        "success_embedded_intro": "including {count} extracted from chapters",
+        "line_badge": "Line",
+        "msg_pgn_parse_error": "Error parsing the PGN file:\n{error}"
     },
     "stats": {
         "window_title": "Repertoire Statistics & Insights",
@@ -2013,7 +2069,8 @@
         "unit_minutes": "min",
         "unit_hours": "hrs",
         "unit_days": "days",
-        "unit_months": "months"
+        "unit_months": "months",
+        "lbl_total_positions_placeholder": "• <b>Total Positions:</b> --"
     },
     "update": {
         "window_title": "Opening Fenix - Update Available",
@@ -2139,7 +2196,11 @@
         "job_title_combined": "Complete Sync: {repo}",
         "job_title_batch": "Batch Maintenance ({count} Repertoires)",
         "job_positions_fmt": "{cur}/{tot} positions",
-        "batch_selected_count": "Selected: {sel} of {tot} repertoires"
+        "batch_selected_count": "Selected: {sel} of {tot} repertoires",
+        "btn_stopping": "⏳ Stopping...",
+        "job_canceling": "Canceling...",
+        "msg_starting_maintenance": "Starting maintenance for {count} repertoire(s)...",
+        "lbl_batch_overall_progress": "Overall progress ({completed}/{total} repertoires done) — Last: {name} ✓"
     },
     "common": {
         "close": "Close",
@@ -2156,7 +2217,9 @@
         "unit_minutes": "Minutes",
         "unit_hours": "Hours",
         "unit_days": "Days",
-        "unit_months": "Months"
+        "unit_months": "Months",
+        "ok": "OK",
+        "done": "Done"
     },
     "update_rate_limited": "GitHub API rate limit temporarily exceeded. Please try again in a few minutes.",
     "spellcheck.no_suggestions": "No suggestions",
@@ -2602,5 +2665,20 @@
         "msg_apply_error": "Error saving variation names: {error}",
         "section_already_translated": "✓ Already translated ({count})",
         "status_summary_v2": "{pending} new to translate · {done} already translated"
+    },
+    "maintenance": {
+        "msg_select_at_least_one_task": "Please select at least one task.",
+        "lbl_selected_count": "Selected: {selected} of {total} repertoires",
+        "msg_starting_parallel": "Starting parallel maintenance for {count} repertoire(s)...",
+        "tip_queued_both": "Queued (Analysis: Depth {analysis_depth}, Transpositions: Depth {transpos_depth})",
+        "tip_queued_transpos": "Queued for Transpositions (Target depth: {transpos_depth})",
+        "tip_queued_lichess": "Queued for Lichess import",
+        "tip_not_selected": "Not selected for maintenance",
+        "tip_tasks_done_zero": "0 of {total} tasks done",
+        "lbl_overall_progress": "Overall progress ({current}/{total}): {name} done ✓"
+    },
+    "lichess": {
+        "msg_config_read_error": "Could not read config.json: {error}",
+        "msg_config_write_error": "Could not write config.json: {error}"
     }
 }

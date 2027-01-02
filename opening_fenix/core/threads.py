@@ -310,13 +310,14 @@ class RepertoireStatsWorker(QThread):
 
 class HoleFinderThread(QThread):
     finished_signal = pyqtSignal(list, str)
+    initial_list_signal = pyqtSignal(list, str)
     item_found_signal = pyqtSignal(dict, str)
     progress_signal = pyqtSignal(int, int, str)
     
     def __init__(self, repo_name, is_test, threshold, elo_range, mode="holes", level=None, find_rare=False,
-                 engine_path=None, threads_count=1, engine=None, depth=18, recheck_unadded: bool = False,
+                 engine_path=None, threads_count=1, engine=None, depth=22, recheck_unadded: bool = False,
                  hash_size: Optional[int] = None, variation_filter=None, max_ply: Optional[int] = None,
-                 max_results: Optional[int] = None):
+                 max_results: Optional[int] = None, max_eval_count: Optional[int] = 5):
         super().__init__()
         self.repo_name = repo_name
         self.is_test = is_test
@@ -334,6 +335,7 @@ class HoleFinderThread(QThread):
         self.variation_filter = variation_filter
         self.max_ply = max_ply
         self.max_results = max_results
+        self.max_eval_count = max_eval_count
         self._stop_requested = False
 
     def stop(self):
@@ -345,6 +347,10 @@ class HoleFinderThread(QThread):
             def on_item_found(item):
                 if not self.isInterruptionRequested() and not self._stop_requested:
                     self.item_found_signal.emit(item, self.mode)
+
+            def on_initial_list(items):
+                if not self.isInterruptionRequested() and not self._stop_requested:
+                    self.initial_list_signal.emit(items, self.mode)
 
             def on_progress(current, total, msg):
                 if not self.isInterruptionRequested() and not self._stop_requested:
@@ -373,6 +379,8 @@ class HoleFinderThread(QThread):
                 variation_filter=self.variation_filter,
                 max_ply=self.max_ply,
                 max_results=self.max_results,
+                max_eval_count=self.max_eval_count,
+                initial_list_callback=on_initial_list,
             )
             if not self.isInterruptionRequested() and not self._stop_requested:
                 self.finished_signal.emit(results, self.mode)
@@ -380,6 +388,138 @@ class HoleFinderThread(QThread):
             print(f"DEBUG: HoleFinderThread Error: {e}")
             if not self.isInterruptionRequested() and not self._stop_requested:
                 self.finished_signal.emit([], self.mode)
+
+
+class HoleEvalQueueThread(QThread):
+    """
+    Lightweight on-demand / top-N refill evaluator for Hole Finder moves.
+    Starts at most ONE Stockfish process lazily (only on cache misses) and exits
+    immediately once the queue drains — zero idle CPU or RAM.
+    """
+    eval_done_signal = pyqtSignal(str, str, dict)  # (clean_fen, move_uci, result)
+
+    def __init__(
+        self,
+        engine_path: str,
+        depth: int = 22,
+        threads_count: int = 1,
+        hash_size: Optional[int] = None,
+        parent=None,
+    ):
+        super().__init__(parent)
+        import collections
+        import threading
+
+        self.engine_path = engine_path
+        self.depth = depth
+        self.threads_count = threads_count
+        self.hash_size = hash_size
+        self._lock = threading.Lock()
+        self._queue = collections.deque()
+        self._queued_keys = set()
+        self._stop_requested = False
+
+    def enqueue(self, fen: str, move_uci: str) -> bool:
+        cf = " ".join(str(fen or "").strip().split(" ")[:4])
+        mu = str(move_uci or "").strip().lower()
+        if not cf or not mu:
+            return False
+        key = (cf, mu)
+        with self._lock:
+            if key in self._queued_keys:
+                return False
+            self._queued_keys.add(key)
+            self._queue.append(key)
+        return True
+
+    def stop(self):
+        self._stop_requested = True
+        self.requestInterruption()
+        with self._lock:
+            self._queue.clear()
+            self._queued_keys.clear()
+
+    def run(self):
+        import os
+        import sys
+        import chess.engine
+        from opening_fenix.core.services.engine_cache_service import EngineCacheService
+        from opening_fenix.core.services.hole_finder_service import evaluate_single_hole_move
+        from opening_fenix.core.engine import disable_engine_power_throttling
+        from opening_fenix.core.utils import clamp_engine_hash_to_available_ram, get_configured_engine_hash
+
+        cache_service = EngineCacheService()
+        parent_memo = {}
+        engine = None
+        creationflags = (0x08000000 | 0x00004000) if sys.platform == "win32" else 0
+
+        try:
+            while not self.isInterruptionRequested() and not self._stop_requested:
+                with self._lock:
+                    if not self._queue:
+                        break
+                    cf, mu = self._queue.popleft()
+                    self._queued_keys.discard((cf, mu))
+
+                # Check cache first without launching Stockfish
+                res = evaluate_single_hole_move(
+                    cf,
+                    mu,
+                    depth=self.depth,
+                    engine_path=None,
+                    threads_count=self.threads_count,
+                    hash_size=self.hash_size,
+                    engine=engine,
+                    cache_service=cache_service,
+                    parent_eval_memo=parent_memo,
+                    cancel_check=lambda: self.isInterruptionRequested() or self._stop_requested,
+                )
+
+                if res.get("eval_loss") is None and engine is None and not self._stop_requested:
+                    if self.engine_path and os.path.exists(self.engine_path):
+                        try:
+                            engine = chess.engine.SimpleEngine.popen_uci(
+                                self.engine_path, creationflags=creationflags
+                            )
+                            disable_engine_power_throttling(engine)
+                            eng_cfg = {}
+                            if "Threads" in engine.options:
+                                eng_cfg["Threads"] = self.threads_count
+                            if "Hash" in engine.options:
+                                eng_cfg["Hash"] = clamp_engine_hash_to_available_ram(
+                                    self.hash_size if self.hash_size is not None else get_configured_engine_hash()
+                                )
+                            if eng_cfg:
+                                engine.configure(eng_cfg)
+                        except Exception:
+                            engine = None
+
+                if res.get("eval_loss") is None and engine is not None and not self._stop_requested:
+                    res = evaluate_single_hole_move(
+                        cf,
+                        mu,
+                        depth=self.depth,
+                        engine_path=self.engine_path,
+                        threads_count=self.threads_count,
+                        hash_size=self.hash_size,
+                        engine=engine,
+                        cache_service=cache_service,
+                        parent_eval_memo=parent_memo,
+                        cancel_check=lambda: self.isInterruptionRequested() or self._stop_requested,
+                    )
+
+                if not self.isInterruptionRequested() and not self._stop_requested:
+                    self.eval_done_signal.emit(cf, mu, res)
+        finally:
+            if engine is not None:
+                try:
+                    engine.quit()
+                except Exception:
+                    pass
+            try:
+                cache_service.close()
+            except Exception:
+                pass
 
 
 class FenIndexBuilderThread(QThread):

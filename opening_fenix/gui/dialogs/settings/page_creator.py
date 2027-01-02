@@ -503,14 +503,20 @@ class CreatorPagesMixin:
             self.btn_rem_cov.setEnabled(True)
         else:
             self.lbl_cr_cover_preview.clear()
-            self.lbl_cr_cover_preview.setText("Kein Bild")
+            self.lbl_cr_cover_preview.setText(tr_ui("creator.lbl_no_image", "No Image"))
             self.btn_rem_cov.setEnabled(False)
 
     def rename_active_repertoire(self):
         backend = self.ensure_backend_for_active_repo()
         if not backend: return
         old_name = backend.active_repo_name
-        new_name, ok = QInputDialog.getText(self, "Umbenennen", "Neuer Name für das Repertoire:", QLineEdit.EchoMode.Normal, old_name)
+        new_name, ok = QInputDialog.getText(
+            self,
+            tr_ui("creator.dlg_rename_title", "Rename"),
+            tr_ui("creator.dlg_rename_prompt", "New name for the repertoire:"),
+            QLineEdit.EchoMode.Normal,
+            old_name,
+        )
         if ok and new_name and new_name != old_name:
             if hasattr(backend, "rename_repertoire"):
                 succ, msg = backend.rename_repertoire(old_name, new_name)
@@ -538,7 +544,7 @@ class CreatorPagesMixin:
                     if idx >= 0: self.combo_active_repo.setCurrentIndex(idx)
                     self.refresh_creator_info()
                     QMessageBox.information(self, tr_ui("common.success", "Erfolg"), msg)
-                else: QMessageBox.warning(self, "Fehler", msg)
+                else: QMessageBox.warning(self, tr_ui("common.error", "Error"), msg)
 
     def save_creator_elo(self, val):
         backend = self.ensure_backend_for_active_repo()
@@ -892,8 +898,15 @@ class CreatorPagesMixin:
                 from opening_fenix.core.data_tools import delete_repertoire_db
                 succ, msg = delete_repertoire_db(name)
                 if not succ:
-                    QMessageBox.critical(self, tr_ui("creator.dlg_delete_error_title", "Fehler beim Löschen"),
-                        f"Das Repertoire konnte nicht vollständig gelöscht werden.\nWindows verweigert den Zugriff (Datei evtl. noch gesperrt).\n\nDetails: {msg}")
+                    QMessageBox.critical(
+                        self,
+                        tr_ui("creator.dlg_delete_error_title", "Error deleting"),
+                        tr_ui(
+                            "creator.msg_repo_delete_failed",
+                            "The repertoire could not be completely deleted.\nWindows denied access (a file may still be in use).\n\nError: {error}",
+                            error=msg,
+                        ),
+                    )
                     return
 
             # Ensure backend is cleared if it was pointing to this repo
@@ -1338,7 +1351,11 @@ class CreatorPagesMixin:
             self.pb_scan.setValue(0)
             self.refresh_creator_info()
         except Exception as e:
-            QMessageBox.critical(self, tr_ui("common.error", "Fehler"), f"Fehler beim Zurücksetzen der Analysen: {e}")
+            QMessageBox.critical(
+                self,
+                tr_ui("common.error", "Error"),
+                tr_ui("creator.msg_reset_analysis_error", "Error resetting analyses: {error}", error=e),
+            )
 
     def toggle_lichess_fetch(self):
         self.open_task_center(initial_tab=0)
@@ -1750,8 +1767,13 @@ class CreatorPagesMixin:
                 cleanup_progress()
                 res = QMessageBox.information(
                     self,
-                    "Lehrbuch exportiert",
-                    f"Das Repertoire-Lehrbuch wurde erfolgreich als {book_fmt.upper()} gespeichert:\n\n{final_file}\n\nMöchten Sie die Datei jetzt öffnen?",
+                    tr_ui("creator.dlg_book_exported_title", "Textbook exported"),
+                    tr_ui(
+                        "creator.dlg_book_exported_text",
+                        "The repertoire textbook was successfully saved as {fmt}:\n\n{path}\n\nWould you like to open the file now?",
+                        fmt=book_fmt.upper(),
+                        path=final_file,
+                    ),
                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                     QMessageBox.StandardButton.Yes
                 )

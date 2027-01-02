@@ -46,7 +46,9 @@
         "empty_repo_exists_title": "Repertoire existiert bereits",
         "empty_repo_exists_msg": "Ein Repertoire mit dem Namen '{name}' existiert bereits. Bitte wähle einen anderen Namen.",
         "empty_repo_invalid_name_msg": "Ungültiger oder reservierter Name. Vermeide leere Namen, '.', '..', 'test' sowie folgende Zeichen: / \\ : * ? \" < > |.",
-        "select_at_least_one_hint": "Bitte mindestens 1 Repertoire auswählen."
+        "select_at_least_one_hint": "Bitte mindestens 1 Repertoire auswählen.",
+        "profile_name_placeholder": "z.B. Felix",
+        "msg_profile_create_error": "Profil konnte nicht erstellt werden:\n{error}"
     },
     "settings": {
         "lang_change_title": "Sprachwechsel",
@@ -491,7 +493,8 @@
         "collapse_example_full": "Die Caro-Kann-Verteidigung gehört zu den solidesten Antworten auf 1. e4. Schwarz bereitet den Vorstoß d5 vor und hält im Gegensatz zur Französischen Verteidigung den Läufer auf c8 offen. Das einzige Problem ist der etwas geringere Raum – genau das nutzen wir in diesem Kapitel aus.",
         "collapse_example_hint": "Tipp: Kommentare, die im Creator mit „⋯“ markiert sind, erscheinen beim ersten Mal immer komplett und klappen danach automatisch ein. Die Regeln unten gelten zusätzlich für alle übrigen Kommentare.",
         "chk_collapse_enable": "Aktivieren",
-        "comment_collapse_intro": "Lange Stellungskommentare (z. B. Einführungstexte am Anfang einer Eröffnung) erscheinen im Trainer oft bei jeder einzelnen Variante wieder. Hier kannst du festlegen, wann Stellungskommentare automatisch auf eine Zeile mit „...“ verkürzt werden – ein Klick darauf zeigt jederzeit wieder den ganzen Text."
+        "comment_collapse_intro": "Lange Stellungskommentare (z. B. Einführungstexte am Anfang einer Eröffnung) erscheinen im Trainer oft bei jeder einzelnen Variante wieder. Hier kannst du festlegen, wann Stellungskommentare automatisch auf eine Zeile mit „...“ verkürzt werden – ein Klick darauf zeigt jederzeit wieder den ganzen Text.",
+        "msg_training_progress_reset": "Trainingsfortschritt erfolgreich zurückgesetzt."
     },
     "themes": {
         "Dunkel (Modern)": "Dunkel (Modern)",
@@ -670,8 +673,8 @@
         "tab_details": "📋 Details (Position-Infos)",
         "tab_analysis": "🧠 Analyse (Engine & Lichess)",
         "tab_transpositions": "🔄 Transpositionen (Varianten-Überschneidungen)",
-        "tab_search_mode": "🕳️ Suchmodus (Repertoire-Lücken)",
-        "tab_control": "✅ Kontrolle (Varianten-Filter)",
+        "tab_search_mode": "🕳️ Check (Repertoire-Lücken & Level)",
+        "tab_control": "✅ Kontrollgang (Repertoire-Prüfung)",
         "import_title": "📥 Import-Möglichkeiten",
         "btn_paste_pgn": "📋 PGN Text einfügen",
         "btn_select_pgn_file": "📄 PGN Datei auswählen",
@@ -1298,6 +1301,22 @@
         "hole_header_move": "Zug",
         "hole_header_prio": "Prio",
         "hole_header_eval_loss": "Verlust",
+        "hole_header_eval_loss_depth": "Verlust (T{depth})",
+        "hole_header_pos_prio": "Pos. Prio",
+        "hole_header_pos_prio_tooltip": "Wahrscheinlichkeit, dass dieser Zug in genau dieser Stellung gespielt wird",
+        "hole_header_pop_tooltip": "Globale Wahrscheinlichkeit, diese Stellung zu erreichen und diesen Zug zu sehen",
+        "hole_header_inspect": "Ansehen",
+        "hole_header_ignore": "Ignor.",
+        "hole_header_ignore_tooltip": "Stellung in zukünftigen Suchen ignorieren",
+        "hole_btn_inspect": "Ansehen",
+        "hole_btn_inspect_tooltip": "Stellung im Analyse-Tab öffnen",
+        "hole_eval_top_n_label": "Eval für Top-Züge:",
+        "hole_eval_top_n_tooltip": "Maximale Anzahl der wichtigsten Züge, die mit Stockfish bewertet werden (sortiert nach Pop %).",
+        "hole_eval_top_all": "Alle",
+        "hole_eval_best_tooltip": "Bester Engine-Zug (Tiefe {depth})",
+        "hole_eval_loss_tooltip": "Bester Engine-Zug: {best} (Tiefe {depth})",
+        "hole_eval_skipped_tooltip": "Nicht berechnet (außerhalb der Top-{count}-Einstellung)",
+        "hole_eval_unavailable_tooltip": "Engine-Bewertung nicht verfügbar",
         "hole_header_last_move": "Letzter Zug",
         "hole_header_status": "Status",
         "hole_header_action": "Aktion",
@@ -1418,8 +1437,8 @@
         "engine_hash_label": "Arbeitsspeicher:",
         "tab_details": "Details",
         "tab_analysis": "Analyse",
-        "tab_holes": "Suchmodus",
-        "tab_kontrolle": "Rep. Kontrolle",
+        "tab_holes": "Check",
+        "tab_kontrolle": "Kontrollgang",
         "tab_transpositions": "Transpositionen",
         "hole_search_mode_label": "<b>Such-Modus:</b>",
         "hole_mode_unanalyzed": "Fehlende Gegnerzüge",
@@ -1526,7 +1545,7 @@
         "lang_empty": "Leer",
         "lang_other_exists": "Kommentar in anderer Sprache ({langs}) vorhanden!",
         "lang_select_tooltip": "Kommentar-Sprache wählen (Aktuell: {code_str})",
-        "toolbar_stats": "📊 Statistiken",
+        "toolbar_stats": "Statistiken",
         "toolbar_stats_tooltip": "Öffne Repertoire-Statistiken & Insights",
         "menu_translation_split": "🪟 Übersetzungs-Ansicht (Split-View)",
         "split_disable": "✓ Split-View schließen (Einzelsprache)",
@@ -1628,7 +1647,39 @@
         "tab_add_tooltip": "Tabs ein- oder ausblenden oder Workspace-Einstellungen öffnen.",
         "menu_tab_settings": "⚙️ Arbeitsbereich-Einstellungen öffnen…",
         "btn_explanatory_comment_tooltip": "Zeigt den Kommentar im Trainer bei der 1. Ansicht vollständig an und klappt ihn danach auf eine Zeile ein (Klick auf „...“ zum Ausklappen). Überschreibt deine globale Einklapp-Einstellung; das Freie Training merkt sich Ansichten nur für die aktuelle Session.",
-        "overhaul_dlg_level_checked": "Glückwunsch! Alle Stellungen im aktuellen Filter ({level}) wurden geprüft. Deine Kontroll-Session wird nun beendet."
+        "overhaul_dlg_level_checked": "Glückwunsch! Alle Stellungen im aktuellen Filter ({level}) wurden geprüft. Deine Kontroll-Session wird nun beendet.",
+        "new_repo_invalid_name_title": "Ungültiger Name",
+        "new_repo_invalid_name_empty": "Der Repertoire-Name darf nicht leer sein.",
+        "new_repo_invalid_name_chars": "Der Repertoire-Name enthält Zeichen, die in Dateinamen nicht erlaubt sind:\n\n{chars}\n\nBitte entferne sie und versuche es erneut.",
+        "engine_col_score_short": "Eval",
+        "engine_col_depth_short": "T",
+        "engine_col_move_short": "Zug",
+        "btn_cancel": "Abbrechen",
+        "dlg_info": "Info",
+        "tree_col_info": "Info",
+        "tree_col_analysis": "Analyse",
+        "tree_col_our_move": "Unser Zug",
+        "transpos_btn_scan_tooltip": "Scannt das gesamte Repertoire nach möglichen Überleitungen und Zugumstellungen.",
+        "hole_popover_btn_reset": "Zurücksetzen",
+        "transpositions_scan_progress": "Scan läuft... [{pct}%] {current}/{total} ({count} gefunden)",
+        "msg_load_repo_first": "Bitte lade zuerst ein Repertoire.",
+        "transpositions_scan_running_wait": "Bitte warte, bis der aktuelle Scan abgeschlossen ist, oder stoppe ihn zuerst.",
+        "no_repo_loaded": "Kein Repertoire",
+        "msg_select_level_first": "Bitte wähle zuerst ein Level aus.",
+        "msg_repo_corrupted_load": "Das Repertoire '{name}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {error}",
+        "msg_repo_delete_failed": "Das Repertoire konnte nicht vollständig gelöscht werden.\nWindows verweigert den Zugriff (Datei evtl. noch geöffnet).\n\nFehler: {error}",
+        "btn_add_move_to_repo": "'{move}' zum Repertoire hinzufügen",
+        "dual_lang_en_to_de": "🇬🇧 EN (Quelle) ➜ 🇩🇪 DE (Ziel)",
+        "dual_lang_de_to_en": "🇩🇪 DE (Quelle) ➜ 🇬🇧 EN (Ziel)",
+        "msg_reset_analysis_error": "Fehler beim Zurücksetzen der Analysen: {error}",
+        "lbl_no_image": "Kein Bild",
+        "dlg_book_exported_title": "Lehrbuch exportiert",
+        "dlg_book_exported_text": "Das Repertoire-Lehrbuch wurde erfolgreich als {fmt} gespeichert:\n\n{path}\n\nMöchten Sie die Datei jetzt öffnen?",
+        "dlg_rename_title": "Umbenennen",
+        "dlg_rename_prompt": "Neuer Name für das Repertoire:",
+        "hole_btn_eval_move_tooltip": "Engine-Bewertung für diesen Zug berechnen",
+        "hole_eval_analyzing_tooltip": "Engine-Analyse läuft…",
+        "hole_level_menu_tooltip": "Level wählen, um diesen Zug hinzuzufügen"
     },
     "main_window": {
         "window_title": "Opening Fenix - {profile}",
@@ -1739,7 +1790,9 @@
         "confirm_huge_book_title": "Vollständiges Repertoire als PDF exportieren?",
         "confirm_huge_book_text": "Sie möchten das gesamte Repertoire ohne Level-Begrenzung als PDF exportieren.\n\nBei sehr großen Kursen (mehrere tausend Stellungen) kann die PDF-Erstellung den Speicher des Systems überlasten.\n\nEmpfehlung: Begrenzen Sie den Export auf Level 1 oder 2, oder wählen Sie HTML als Ausgabeformat.\n\nMöchten Sie trotzdem fortfahren?",
         "format_book": "Repertoire-Lehrbuch (.html / .pdf Druckformat)",
-        "format_zip": "Gesamter Kurs als ZIP (.zip-Archiv zum Teilen & Backup)"
+        "format_zip": "Gesamter Kurs als ZIP (.zip-Archiv zum Teilen & Backup)",
+        "lang_multilingual": "Mehrsprachig (PGN-Tags)",
+        "lang_all": "Alle Sprachen (Mehrsprachig)"
     },
     "faq": {
         "window_title": "Häufig gestellte Fragen (FAQ)",
@@ -1777,7 +1830,8 @@
         "dlg_error_title": "Fehler",
         "dlg_db_defective_msg": "Das Repertoire '{repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {error}",
         "dlg_inconsistency_title": "Inkonsistenz gefunden",
-        "dlg_inconsistency_msg": "In diesem Repertoire wurden {count} nicht erreichbare (beschädigte) Züge gefunden.\n\nMöchtest du sie dauerhaft entfernen und neu laden? Es wird vorher kein automatisches Backup erstellt."
+        "dlg_inconsistency_msg": "In diesem Repertoire wurden {count} nicht erreichbare (beschädigte) Züge gefunden.\n\nMöchtest du sie dauerhaft entfernen und neu laden? Es wird vorher kein automatisches Backup erstellt.",
+        "dlg_folder_not_found_text": "Der Repertoire-Ordner konnte nicht gefunden werden:\n{path}"
     },
     "training": {
         "lbl_notation": "NOTATION",
@@ -1946,7 +2000,9 @@
         "zip_no_pgns": "In '{names}' wurden keine PGN-Dateien gefunden.",
         "badge_model": "Muster",
         "badge_intro": "Einleitung",
-        "success_embedded_intro": "davon {count} aus Kapiteln extrahiert"
+        "success_embedded_intro": "davon {count} aus Kapiteln extrahiert",
+        "line_badge": "Linie",
+        "msg_pgn_parse_error": "Fehler beim Analysieren der PGN-Datei:\n{error}"
     },
     "stats": {
         "window_title": "Repertoire-Statistiken & Insights",
@@ -2013,7 +2069,8 @@
         "unit_minutes": "Min",
         "unit_hours": "Std",
         "unit_days": "Tage",
-        "unit_months": "Monate"
+        "unit_months": "Monate",
+        "lbl_total_positions_placeholder": "• <b>Gesamt-Stellungen:</b> --"
     },
     "update": {
         "window_title": "Opening Fenix - Update verfügbar",
@@ -2139,7 +2196,11 @@
         "job_title_combined": "Vollständiger Sync: {repo}",
         "job_title_batch": "Wartungs-Batch ({count} Repertoires)",
         "job_positions_fmt": "{cur}/{tot} Stellungen",
-        "batch_selected_count": "Ausgewählt: {sel} von {tot} Repertoires"
+        "batch_selected_count": "Ausgewählt: {sel} von {tot} Repertoires",
+        "btn_stopping": "⏳ Wird gestoppt...",
+        "job_canceling": "Wird abgebrochen...",
+        "msg_starting_maintenance": "Starte Wartung für {count} Repertoires...",
+        "lbl_batch_overall_progress": "Gesamtfortschritt ({completed}/{total} Repertoires fertig) — Zuletzt: {name} ✓"
     },
     "common": {
         "close": "Schließen",
@@ -2156,7 +2217,9 @@
         "unit_minutes": "Minuten",
         "unit_hours": "Stunden",
         "unit_days": "Tage",
-        "unit_months": "Monate"
+        "unit_months": "Monate",
+        "ok": "OK",
+        "done": "Fertig"
     },
     "update_rate_limited": "GitHub-Anfragelimit vorübergehend erreicht. Bitte versuche es in wenigen Minuten erneut.",
     "spellcheck.no_suggestions": "Keine Vorschläge",
@@ -2602,5 +2665,20 @@
         "msg_apply_error": "Fehler beim Speichern: {error}",
         "section_already_translated": "✓ Bereits übersetzt ({count})",
         "status_summary_v2": "{pending} neu zu übersetzen · {done} bereits übersetzt"
+    },
+    "maintenance": {
+        "msg_select_at_least_one_task": "Bitte mindestens eine Aufgabe auswählen.",
+        "lbl_selected_count": "Ausgewählt: {selected} von {total} Repertoires",
+        "msg_starting_parallel": "Starte parallele Wartung für {count} Repertoires...",
+        "tip_queued_both": "In Warteschlange (Analyse: Tiefe {analysis_depth}, Überleitungen: Tiefe {transpos_depth})",
+        "tip_queued_transpos": "In Warteschlange für Überleitungen (Ziel-Tiefe: {transpos_depth})",
+        "tip_queued_lichess": "In Warteschlange für Lichess-Import",
+        "tip_not_selected": "Nicht für Wartung ausgewählt",
+        "tip_tasks_done_zero": "0 von {total} Aufgaben erledigt",
+        "lbl_overall_progress": "Gesamtfortschritt ({current}/{total}): {name} erledigt ✓"
+    },
+    "lichess": {
+        "msg_config_read_error": "Konnte config.json nicht lesen: {error}",
+        "msg_config_write_error": "Konnte config.json nicht schreiben: {error}"
     }
 }

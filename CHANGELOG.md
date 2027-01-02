@@ -2,6 +2,16 @@
  
 All notable changes to this project will be documented in this file.
 
+## [1.4.22] - 2027-01-02
+
+### Added & Improved
+- **Checks (Hole Finder) UX & On-Demand Engine Evaluation**: Upgraded the Creator Checks tab with responsive level-assignment cells, an `Inspect` action to jump directly to Analysis, a configurable `Eval Top Moves` selector, animated on-demand single-move Stockfish evaluation, chunked result rendering, and automatic removal of resolved moves.
+- **Engine Identity & Smarter Cloud Eval Caching**: Tracked resolved UCI engine identifiers in the persistent engine cache and cloud sync schema, and added cloud evaluation expiration handling so stale evaluations refresh cleanly.
+- **Guidebook Formatting, Translations & UI Polish**: Added inline markdown rendering in the Help Handbook, improved tooltip visibility and dark/glass styling across dialogs, added a vector statistics icon (`stats_bars.svg`), and expanded DE/EN translations with automated translation integrity tests.
+
+### Fixed
+- **Repertoire Naming, Online Games & Stability**: Added invalid filename character validation when creating or renaming repertoires, hardened online game deviation upserts, and resolved Creator/Checks UI and dark-mode edge cases.
+
 ## [1.4.21] - 2026-12-29
 
 ### Added & Improved

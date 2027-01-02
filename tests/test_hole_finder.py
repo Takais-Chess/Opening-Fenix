@@ -1884,32 +1884,129 @@ def test_find_repertoire_holes_with_engine_eval_loss(backend, tmp_path):
     session.add(ld_e4)
     session.commit()
 
+    calls = []
+
     class MockHoleEngine:
         def analyse(self, board, limit, multipv=1):
-            # Black to move: c7c5 is best (score +20 relative to side to move), e7e5 is worse (score -30 -> 50cp worse for black)
-            return [
-                {
+            calls.append((board.fen(), limit.depth))
+            # Parent (Black to move after 1.e4): c7c5 is best (+20 cp for Black)
+            if board.turn == chess.BLACK:
+                return {
                     "pv": [chess.Move.from_uci("c7c5")],
-                    "score": chess.engine.PovScore(chess.engine.Cp(20), board.turn),
-                    "multipv": 1
-                },
-                {
-                    "pv": [chess.Move.from_uci("e7e5")],
-                    "score": chess.engine.PovScore(chess.engine.Cp(-30), board.turn),
-                    "multipv": 2
+                    "score": chess.engine.PovScore(chess.engine.Cp(20), chess.BLACK),
                 }
-            ]
+            # Child (White to move after 1.e4 e5): White is +30 cp -> Black is -30 cp -> 50 cp loss
+            return {
+                "pv": [chess.Move.from_uci("g1f3")],
+                "score": chess.engine.PovScore(chess.engine.Cp(30), chess.WHITE),
+            }
 
     test_cache = EngineCacheService(db_path=str(tmp_path / "test_engine_cache.db"))
-    holes = find_repertoire_holes(session, threshold=1.0, engine=MockHoleEngine(), cache_service=test_cache, include_user_gaps=False)
+    holes = find_repertoire_holes(
+        session,
+        threshold=1.0,
+        engine=MockHoleEngine(),
+        cache_service=test_cache,
+        include_user_gaps=False,
+        depth=22,
+        max_eval_count=5,
+    )
     assert len(holes) == 2
     c5_hole = next(h for h in holes if h["move_san"] == "c5")
     e5_hole = next(h for h in holes if h["move_san"] == "e5")
 
-    # c5 was best move, loss should be 0.00
+    # c5 was best move -> fast-path skip, loss 0.00, pos_prio 70%
     assert c5_hole["eval_loss"] == 0.0
-    # e5 was 50 cp worse than c5 for black
+    assert c5_hole["eval_depth"] == 22
+    assert c5_hole["eval_skipped"] is False
+    assert abs(c5_hole["pos_prio"] - 70.0) < 0.01
+    # e5 was evaluated via child at depth-1 (21) -> +30 for White => -30 for Black => 50 cp worse than +20
     assert e5_hole["eval_loss"] == 0.50
+    assert e5_hole["eval_depth"] == 22
+    assert e5_hole["eval_skipped"] is False
+    assert abs(e5_hole["pos_prio"] - 30.0) < 0.01
+    # Only 2 engine calls: parent(d22) and child after e5(d21); c5 skipped second call
+    assert len(calls) == 2
+    assert calls[0][1] == 22
+    assert calls[1][1] == 21
+
+
+def test_find_repertoire_holes_max_eval_count_cap(backend, tmp_path):
+    """Only top max_eval_count holes trigger engine evaluation; rest are marked eval_skipped."""
+    session = backend.session
+    session.query(RepertoireMove).delete()
+    session.query(Move).delete()
+    session.query(Position).delete()
+    session.commit()
+
+    session.add(Metadata(key="color", value="w"))
+    p_root = Position(fen=clean_fen(chess.STARTING_FEN))
+    p_e4 = Position(fen=clean_fen("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"))
+    session.add_all([p_root, p_e4])
+    session.flush()
+    m_e4 = Move(from_position_id=p_root.id, to_position_id=p_e4.id, uci="e2e4", san="e4")
+    session.add(m_e4)
+    session.flush()
+    session.add(RepertoireMove(move_id=m_e4.id, level=1, is_active=True))
+    session.commit()
+
+    ld_e4 = LichessData(
+        fen=clean_fen(p_e4.fen),
+        elo_range="high",
+        moves_json=json.dumps({
+            "c7c5": {"san": "c5", "total": 500},
+            "e7e5": {"san": "e5", "total": 300},
+            "e7e6": {"san": "e6", "total": 200},
+        }),
+    )
+    session.add(ld_e4)
+    session.commit()
+
+    calls = []
+
+    class MockEngine:
+        def analyse(self, board, limit, multipv=1):
+            calls.append(board.fen())
+            if board.turn == chess.BLACK:
+                return {"pv": [chess.Move.from_uci("c7c5")], "score": chess.engine.PovScore(chess.engine.Cp(10), chess.BLACK)}
+            return {"pv": [chess.Move.from_uci("g1f3")], "score": chess.engine.PovScore(chess.engine.Cp(25), chess.WHITE)}
+
+    test_cache = EngineCacheService(db_path=str(tmp_path / "test_cap_cache.db"))
+    holes = find_repertoire_holes(
+        session,
+        threshold=1.0,
+        engine=MockEngine(),
+        cache_service=test_cache,
+        include_user_gaps=False,
+        depth=22,
+        max_eval_count=2,
+    )
+    assert [h["move_san"] for h in holes] == ["c5", "e5", "e6"]
+    assert holes[0]["eval_loss"] == 0.0
+    assert holes[0]["eval_skipped"] is False
+    assert holes[1]["eval_loss"] == 0.35
+    assert holes[1]["eval_skipped"] is False
+    assert holes[2]["eval_loss"] is None
+    assert holes[2]["eval_skipped"] is True
+    assert len(calls) == 2
+
+
+def test_engine_cache_set_eval_data_merges_same_depth_and_guards_downgrade(tmp_path):
+    """set_eval_data never downgrades deeper entries and merges moves dicts at same depth."""
+    cache = EngineCacheService(db_path=str(tmp_path / "merge_cache.db"))
+    fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+    cache.set_eval_data(fen, 22, "c7c5", {"best_uci": "c7c5", "best_score": 20, "moves": {"c7c5": 20, "e7e5": 10}})
+    # Same depth write with a different move should merge, not wipe e7e5
+    cache.set_eval_data(fen, 22, "c7c5", {"best_uci": "c7c5", "best_score": 20, "moves": {"e7e6": 5}})
+    data = cache.get_eval_data(fen, min_depth=22)
+    assert data["moves"] == {"c7c5": 20, "e7e5": 10, "e7e6": 5}
+    # Lower depth write must be ignored
+    cache.set_eval_data(fen, 18, "d7d5", {"best_uci": "d7d5", "best_score": -50, "moves": {"d7d5": -50}})
+    data_after = cache.get_eval_data(fen, min_depth=18)
+    assert data_after["depth"] == 22
+    assert data_after["best_uci"] == "c7c5"
+    assert "d7d5" not in data_after["moves"]
+    cache.close()
 
 
 def test_2move_transposition_recheck_unadded_does_not_reanalyze_cached_spread_over_10cp(backend, tmp_path):

@@ -331,14 +331,22 @@ class LichessTokenDialog(QDialog):
                 with open(config_path, "r", encoding="utf-8") as f:
                     cfg = json.load(f)
             except Exception as e:
-                QMessageBox.warning(self, "Fehler", f"Konnte config.json nicht lesen: {e}")
+                QMessageBox.warning(
+                    self,
+                    tr_ui("common.error", "Error"),
+                    tr_ui("lichess.msg_config_read_error", "Could not read config.json: {error}", error=e),
+                )
                 return
         cfg["lichess_token"] = token
         try:
             with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(cfg, f, indent=4)
         except Exception as e:
-            QMessageBox.warning(self, "Fehler", f"Konnte config.json nicht schreiben: {e}")
+            QMessageBox.warning(
+                self,
+                tr_ui("common.error", "Error"),
+                tr_ui("lichess.msg_config_write_error", "Could not write config.json: {error}", error=e),
+            )
             return
 
         self.current_token = token

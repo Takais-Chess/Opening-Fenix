@@ -51,14 +51,20 @@ class ControlOverhaulTabMixin:
         card_outer.setSpacing(0)
 
         self.overhaul_scroll = QScrollArea()
+        self.overhaul_scroll.setObjectName("OverhaulScroll")
         self.overhaul_scroll.setWidgetResizable(True)
         self.overhaul_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.overhaul_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.overhaul_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        self.overhaul_scroll.setStyleSheet("#OverhaulScroll { background: transparent; border: none; }")
+        self.overhaul_scroll.viewport().setObjectName("OverhaulScrollViewport")
+        self.overhaul_scroll.viewport().setAutoFillBackground(False)
+        self.overhaul_scroll.viewport().setStyleSheet("#OverhaulScrollViewport { background: transparent; border: none; }")
         card_outer.addWidget(self.overhaul_scroll, 1)
 
         overhaul_content = QWidget()
+        overhaul_content.setObjectName("OverhaulContent")
         overhaul_content.setAutoFillBackground(False)
+        overhaul_content.setStyleSheet("#OverhaulContent { background: transparent; border: none; }")
         main_layout = QVBoxLayout(overhaul_content)
         main_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         main_layout.setContentsMargins(scale(8), scale(8), scale(8), scale(8))
@@ -524,7 +530,11 @@ class ControlOverhaulTabMixin:
             # START NEW SESSION
             lvl = self.combo_overhaul_level.currentData()
             if lvl is None:
-                QMessageBox.warning(self, tr_ui("creator.dlg_error", "Fehler"), "Bitte wähle zuerst ein Level aus.")
+                QMessageBox.warning(
+                    self,
+                    tr_ui("creator.dlg_error", "Error"),
+                    tr_ui("creator.msg_select_level_first", "Please select a level first."),
+                )
                 return
 
             self.overhaul_active = True

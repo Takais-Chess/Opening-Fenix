@@ -137,9 +137,18 @@ def test_settings_popover_updates_engine_depth_and_hub_meta(creator_window, qapp
     assert bool(creator_window.hole_settings_popover.windowFlags() & Qt.WindowType.NoDropShadowWindowHint)
     assert "background-color: #ffffff" in creator_window.btn_hole_settings.styleSheet()
 
-    creator_window.combo_hole_engine_depth.setCurrentText("22")
+    assert creator_window.combo_hole_engine_depth.currentText() == "22"
+    assert creator_window.combo_hole_engine_depth.findText("30") != -1
+    creator_window.combo_hole_engine_depth.setCurrentText("30")
     qapp.processEvents()
-    assert creator_window.config.get("hole_engine_depth") == "22"
+    assert creator_window.config.get("hole_engine_depth") == "30"
+
+    assert creator_window.combo_hole_eval_top_n.currentData() == 5
+    idx_10 = creator_window.combo_hole_eval_top_n.findData(10)
+    assert idx_10 >= 0
+    creator_window.combo_hole_eval_top_n.setCurrentIndex(idx_10)
+    qapp.processEvents()
+    assert creator_window.config.get("hole_eval_top_n") == 10
     assert creator_window.btn_hub_holes_meta.text() in ("Regeln", "Rules")
     creator_window.hole_settings_popover.hide()
 
@@ -280,5 +289,74 @@ def test_top50_option_mode_scoping_and_stale_repo_guard(creator_window, qapp):
     )
     assert creator_window.table_holes.rowCount() == 1
     assert creator_window.table_holes.item(0, 0).text() == "0.04%"
+
+
+def test_holes_mode_7_columns_row_click_inspect_and_auto_remove(creator_window, qapp):
+    """Holes mode shows 7 columns with dynamic depth header, row click stays on Search Mode,
+    Inspect button opens Analysis tab, and manual move addition removes the row."""
+    from PyQt6.QtWidgets import QPushButton
+
+    _ensure_holes_tab(creator_window, qapp)
+    creator_window._open_hole_mode_from_hub("holes", auto_scan=False)
+    qapp.processEvents()
+
+    assert creator_window.table_holes.columnCount() == 7
+    hdr_loss = creator_window.table_holes.horizontalHeaderItem(3).text()
+    assert "22" in hdr_loss
+
+    # Changing depth updates header immediately
+    creator_window.combo_hole_engine_depth.setCurrentText("30")
+    qapp.processEvents()
+    assert "30" in creator_window.table_holes.horizontalHeaderItem(3).text()
+
+    creator_window.combo_hole_engine_depth.setCurrentText("22")
+    qapp.processEvents()
+
+    fen_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -"
+    creator_window._add_hole_row(
+        {
+            "fen": fen_e4,
+            "move_san": "c5",
+            "move_uci": "c7c5",
+            "popularity": 1.2,
+            "pos_prio": 42.5,
+            "ply_depth": 1,
+            "eval_loss": 0.0,
+            "eval_depth": 22,
+            "eval_skipped": False,
+            "best_move_uci": "c7c5",
+        },
+        "holes",
+    )
+    assert creator_window.table_holes.rowCount() == 1
+    assert creator_window.table_holes.item(0, 1).text() == "42.5%"
+    assert creator_window.table_holes.item(0, 3).text() == "0.00"
+
+    # Row click stays on Search Mode tab (does NOT switch to Analysis)
+    idx_holes = creator_window.tabs.indexOf(creator_window.tab_holes)
+    creator_window.tabs.setCurrentIndex(idx_holes)
+    creator_window.on_hole_click(creator_window.table_holes.item(0, 0))
+    qapp.processEvents()
+    assert creator_window.tabs.currentIndex() == idx_holes
+
+    # Dedicated Inspect button (col 5) switches to Analysis tab
+    inspect_container = creator_window.table_holes.cellWidget(0, 5)
+    assert inspect_container is not None
+    btn_inspect = inspect_container.findChild(QPushButton)
+    assert btn_inspect is not None
+    btn_inspect.click()
+    qapp.processEvents()
+    assert creator_window.tabs.currentWidget() == creator_window.tab_analysis
+
+    # Dedicated Ignore column (col 6) has a button
+    ignore_container = creator_window.table_holes.cellWidget(0, 6)
+    assert ignore_container is not None
+    assert ignore_container.findChild(QPushButton) is not None
+
+    # Manually resolving the move removes the row from Search Mode table
+    creator_window.remove_resolved_hole_move(fen_e4, "c7c5", "c5")
+    qapp.processEvents()
+    assert creator_window.table_holes.rowCount() == 0
+
 
 

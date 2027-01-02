@@ -1324,7 +1324,7 @@ def test_transpos_depth_selector_and_move_number_formatting(creator_window, qapp
         "ply_depth": 0,
     }
     creator_window._add_hole_row(mock_hole_white, mode="holes")
-    assert creator_window.table_holes.item(0, 1).text() == "1.e4"
+    assert creator_window.table_holes.item(0, 2).text() == "1.e4"
 
     mock_hole_black = {
         "fen": "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
@@ -1334,7 +1334,7 @@ def test_transpos_depth_selector_and_move_number_formatting(creator_window, qapp
         "ply_depth": 1,
     }
     creator_window._add_hole_row(mock_hole_black, mode="holes")
-    assert creator_window.table_holes.item(1, 1).text() == "1...c5"
+    assert creator_window.table_holes.item(1, 2).text() == "1...c5"
 
     # 2. table_global_transpositions formatting
     creator_window.table_global_transpositions.setRowCount(0)
@@ -1871,24 +1871,29 @@ def test_hole_item_click_switches_to_analysis_and_highlights_move(creator_window
 
     assert creator_window.table_holes.rowCount() == 1
 
-    # Ensure we start in HOLES tab
+    # Ensure we start in HOLES tab when visible; capture starting tab so click must not switch away
     idx_holes = creator_window.tabs.indexOf(creator_window.tab_holes)
     if idx_holes != -1:
         creator_window.tabs.setCurrentIndex(idx_holes)
         qapp.processEvents()
+    tab_before = creator_window.tabs.currentWidget()
 
-    # Click on the unanalyzed popular move
+    # Click on the unanalyzed popular move: previews on board & highlights move without switching tabs
     item = creator_window.table_holes.item(0, 0)
     creator_window.on_hole_click(item)
     qapp.processEvents()
 
-    # Must jump to ANALYSIS tab
-    assert creator_window.tabs.currentWidget() == creator_window.tab_analysis
+    assert creator_window.tabs.currentWidget() == tab_before
 
     # Board must be at the position and highlight the candidate move
     assert creator_window.board_widget.board.fen().startswith("rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR")
     assert creator_window.board_widget.last_move == chess.Move.from_uci("c7c5")
     assert creator_window._search_highlight_move == chess.Move.from_uci("c7c5")
+
+    # Explicit Inspect action jumps to ANALYSIS tab
+    creator_window.open_hole_in_analysis(mock_item)
+    qapp.processEvents()
+    assert creator_window.tabs.currentWidget() == creator_window.tab_analysis
 
     # When switching position (e.g. going to start fen), search highlight should be cleared
     creator_window.set_board_to_fen(chess.STARTING_FEN)

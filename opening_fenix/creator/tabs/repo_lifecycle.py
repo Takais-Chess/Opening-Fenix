@@ -54,8 +54,13 @@ class RepoLifecycleMixin:
                     logger.error(f"CreatorWindow: Failed to reload corrupted repertoire '{active_repo}': {e}")
                     QMessageBox.critical(
                         self,
-                        tr_ui("main.dlg_db_defective_title", "Datenbank defekt"),
-                        f"Das Repertoire '{active_repo}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {e}"
+                        tr_ui("main.dlg_db_defective_title", "Database corrupted"),
+                        tr_ui(
+                            "creator.msg_repo_corrupted_load",
+                            "The repertoire '{name}' is corrupted and cannot be loaded.\n\nError: {error}",
+                            name=active_repo,
+                            error=e,
+                        ),
                     )
                     self.load_repertoire(None)
                     return
@@ -317,8 +322,15 @@ class RepoLifecycleMixin:
                     self.backend.load_repertoire(repo_name, self.is_test)
                 except Exception:
                     pass
-            QMessageBox.critical(self, tr_ui("creator.dlg_delete_error_title", "Fehler beim Löschen"), 
-                f"Das Repertoire konnte nicht vollständig gelöscht werden.\nWindows verweigert den Zugriff (Datei evtl. noch gesperrt).\n\nDetails: {msg}")
+            QMessageBox.critical(
+                self,
+                tr_ui("creator.dlg_delete_error_title", "Error deleting"),
+                tr_ui(
+                    "creator.msg_repo_delete_failed",
+                    "The repertoire could not be completely deleted.\nWindows denied access (a file may still be in use).\n\nError: {error}",
+                    error=msg,
+                ),
+            )
             return False, msg
 
     def import_course_dialog(self):
@@ -798,8 +810,13 @@ class RepoLifecycleMixin:
             logger.error(f"CreatorWindow: Failed to load corrupted repertoire '{repo_name}': {e}")
             QMessageBox.critical(
                 self,
-                tr_ui("main.dlg_db_defective_title", "Datenbank defekt"),
-                f"Das Repertoire '{repo_name}' ist beschädigt und kann nicht geladen werden.\n\nFehler: {e}"
+                tr_ui("main.dlg_db_defective_title", "Database corrupted"),
+                tr_ui(
+                    "creator.msg_repo_corrupted_load",
+                    "The repertoire '{name}' is corrupted and cannot be loaded.\n\nError: {error}",
+                    name=repo_name,
+                    error=e,
+                ),
             )
             self.load_repertoire(None)
             return
@@ -1277,7 +1294,11 @@ class RepoLifecycleMixin:
         if os.path.exists(path):
             os.startfile(path)
         else:
-            QMessageBox.warning(self, tr_ui("main.dlg_folder_not_found_title", "Ordner nicht gefunden"), tr_ui("main.dlg_folder_not_found_text", f"Der Repertoire-Ordner konnte nicht gefunden werden:\n{path}"))
+            QMessageBox.warning(
+                self,
+                tr_ui("main.dlg_folder_not_found_title", "Folder not found"),
+                tr_ui("main.dlg_folder_not_found_text", "The repertoire folder could not be found:\n{path}", path=path),
+            )
 
     def open_repertoire_statistics(self):
         """Opens the Repertoire Statistics & Insights dialog."""

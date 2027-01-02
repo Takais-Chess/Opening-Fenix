@@ -383,6 +383,8 @@ def test_click_row_does_not_switch_tab_in_promotion_or_demotion(qapp, mock_user_
     win._on_hole_scan_finished([fake_hole_normal], mode="holes")
     item_normal = win.table_holes.item(0, 1)
     win._handle_hole_item_activated(item_normal)
+    assert win.tabs.currentWidget() == win.tab_holes
+    win.open_hole_in_analysis(fake_hole_normal)
     assert win.tabs.currentWidget() == win.tab_analysis
     
     win.close()

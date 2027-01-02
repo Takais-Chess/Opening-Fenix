@@ -388,6 +388,295 @@ def test_editor_waterfall_shallow_cloud_not_shown(qapp, tmp_path):
         cache.close()
 
 
+def test_editor_waterfall_cloud_depth_buffer_plus_5(qapp, tmp_path):
+    """Cloud evals require target_depth + 5 (25 for target 20); local cache uses target_depth (20)."""
+    lines_2pv = [
+        {"uci_moves": ["e2e4", "e7e5"], "cp": 35, "mate": None},
+        {"uci_moves": ["d2d4", "d7d5"], "cp": 28, "mate": None},
+    ]
+
+    # 1. Live cloud eval at depth 24 (target 20 + 4): rejected, not shown, not cached, Stockfish continues
+    cache = EngineCacheService(db_path=str(tmp_path / "buf_live_24.db"))
+    try:
+        ed = _DummyEditor(cache)
+        ed._request_engine_analysis(START_FEN)
+        req_id = ed._engine_cloud_req_id
+
+        res_24 = {
+            "depth": 24,
+            "knodes": 8000,
+            "source": "lichess_cloud",
+            "multipv_count": 2,
+            "lines": lines_2pv,
+        }
+        ed._on_cloud_eval_ready(START_FEN, req_id, res_24)
+
+        assert ed.table_engine.rowCount() == 0
+        assert ed.lbl_engine_source_badge.isHidden() is True
+        assert ed.btn_engine_go_deeper.isHidden() is True
+        ed.engine_thread.clear_position.assert_not_called()
+        ed.backend.handle_engine_analysis_finished.assert_not_called()
+        assert cache.get_multipv(START_FEN) is None
+
+        # Local depth 20 can be cached cleanly without being blocked by the rejected cloud eval
+        ed.on_engine_cache_snapshot(START_FEN, 20, [
+            {"score": chess.engine.PovScore(chess.engine.Cp(25), chess.WHITE), "pv": [chess.Move.from_uci("e2e4"), chess.Move.from_uci("e7e5")]},
+            {"score": chess.engine.PovScore(chess.engine.Cp(18), chess.WHITE), "pv": [chess.Move.from_uci("d2d4"), chess.Move.from_uci("d7d5")]},
+        ])
+        stored_local = cache.get_multipv(START_FEN)
+        assert stored_local is not None
+        assert stored_local["source"] == "local"
+        assert stored_local["depth"] == 20
+    finally:
+        cache.close()
+
+    # 2. Tier 1 cached lichess_cloud entry at depth 24: not accepted, falls through to cloud + Stockfish
+    cache_t1_24 = EngineCacheService(db_path=str(tmp_path / "buf_t1_24.db"))
+    try:
+        cache_t1_24.set_multipv(START_FEN, 24, lines_2pv, source="lichess_cloud")
+        ed = _DummyEditor(cache_t1_24)
+        ed._request_engine_analysis(START_FEN)
+
+        assert ed.table_engine.rowCount() == 0
+        assert ed.lbl_engine_source_badge.isHidden() is True
+        assert ed.btn_engine_go_deeper.isHidden() is True
+        ed.cloud_worker.request.assert_called_once()
+        ed.engine_thread.set_position.assert_called_once_with(START_FEN, force_restart=True, infinite=False)
+    finally:
+        cache_t1_24.close()
+
+    # 3. Live cloud eval at depth 25 (target 20 + 5): accepted, shown, cached, stops Stockfish
+    cache_live_25 = EngineCacheService(db_path=str(tmp_path / "buf_live_25.db"))
+    try:
+        ed = _DummyEditor(cache_live_25)
+        ed._request_engine_analysis(START_FEN)
+        req_id = ed._engine_cloud_req_id
+
+        res_25 = {
+            "depth": 25,
+            "knodes": 9000,
+            "source": "lichess_cloud",
+            "multipv_count": 2,
+            "lines": lines_2pv,
+        }
+        ed._on_cloud_eval_ready(START_FEN, req_id, res_25)
+
+        assert ed.lbl_engine_source_badge.text() == "· Cloud"
+        assert ed.lbl_engine_source_badge.isHidden() is False
+        assert ed.btn_engine_go_deeper.isHidden() is False
+        ed.engine_thread.clear_position.assert_called_once()
+        ed.backend.handle_engine_analysis_finished.assert_called_once()
+        stored_cloud = cache_live_25.get_multipv(START_FEN)
+        assert stored_cloud is not None
+        assert stored_cloud["source"] == "lichess_cloud"
+        assert stored_cloud["depth"] == 25
+    finally:
+        cache_live_25.close()
+
+    # 4. Tier 1 cached lichess_cloud entry at depth 25: accepted and stops Stockfish
+    cache_t1_25 = EngineCacheService(db_path=str(tmp_path / "buf_t1_25.db"))
+    try:
+        cache_t1_25.set_multipv(START_FEN, 25, lines_2pv, source="lichess_cloud")
+        ed = _DummyEditor(cache_t1_25)
+        ed._request_engine_analysis(START_FEN)
+
+        assert ed.lbl_engine_source_badge.text() == "· Cloud"
+        assert ed.lbl_engine_source_badge.isHidden() is False
+        assert ed.btn_engine_go_deeper.isHidden() is False
+        ed.cloud_worker.request.assert_not_called()
+        ed.engine_thread.set_position.assert_not_called()
+        ed.engine_thread.clear_position.assert_called_once()
+    finally:
+        cache_t1_25.close()
+
+    # 5. Local cache at depth 20: still accepted without +5 buffer
+    cache_local_20 = EngineCacheService(db_path=str(tmp_path / "buf_local_20.db"))
+    try:
+        cache_local_20.set_multipv(START_FEN, 20, lines_2pv, source="local")
+        ed = _DummyEditor(cache_local_20)
+        ed._request_engine_analysis(START_FEN)
+
+        assert ed.lbl_engine_source_badge.text() == "· Cache"
+        assert ed.lbl_engine_source_badge.isHidden() is False
+        assert ed.btn_engine_go_deeper.isHidden() is False
+        ed.cloud_worker.request.assert_not_called()
+        ed.engine_thread.set_position.assert_not_called()
+        ed.engine_thread.clear_position.assert_called_once()
+    finally:
+        cache_local_20.close()
+
+
+def test_local_engine_id_tracking_and_upgrade(qapp, tmp_path):
+    """Switching or upgrading the local engine invalidates old local cache and overwrites it."""
+    lines_2pv = [
+        {"uci_moves": ["e2e4", "e7e5"], "cp": 35, "mate": None},
+        {"uci_moves": ["d2d4", "d7d5"], "cp": 28, "mate": None},
+    ]
+    sf18_infos = [
+        {"score": chess.engine.PovScore(chess.engine.Cp(40), chess.WHITE), "pv": [chess.Move.from_uci("e2e4"), chess.Move.from_uci("e7e5")]},
+        {"score": chess.engine.PovScore(chess.engine.Cp(30), chess.WHITE), "pv": [chess.Move.from_uci("d2d4"), chess.Move.from_uci("d7d5")]},
+    ]
+
+    cache = EngineCacheService(db_path=str(tmp_path / "engine_id.db"))
+    try:
+        # Cached depth-25 eval produced by Stockfish 17
+        assert cache.set_multipv(START_FEN, 25, lines_2pv, source="local", engine_id="Stockfish 17") is True
+
+        # Matching engine (Stockfish 17) hits Tier 1 immediately
+        ed_sf17 = _DummyEditor(cache)
+        ed_sf17.engine_thread.engine_id = "Stockfish 17"
+        ed_sf17._request_engine_analysis(START_FEN)
+        assert ed_sf17.lbl_engine_source_badge.text() == "· Cache"
+        assert ed_sf17.lbl_engine_source_badge.isHidden() is False
+        ed_sf17.engine_thread.set_position.assert_not_called()
+        ed_sf17.engine_thread.clear_position.assert_called_once()
+
+        # Upgraded engine (Stockfish 18) rejects Stockfish 17 cache (not even as placeholder)
+        ed_sf18 = _DummyEditor(cache)
+        ed_sf18.engine_thread.engine_id = "Stockfish 18"
+        ed_sf18._request_engine_analysis(START_FEN)
+        assert ed_sf18.table_engine.rowCount() == 0
+        assert ed_sf18.lbl_engine_source_badge.isHidden() is True
+        assert ed_sf18.btn_engine_go_deeper.isHidden() is True
+        ed_sf18.cloud_worker.request.assert_called_once()
+        ed_sf18.engine_thread.set_position.assert_called_once_with(START_FEN, force_restart=True, infinite=False)
+
+        # Stockfish 18 snapshot at lower depth (20 < 25) overwrites stale Stockfish 17 entry
+        ed_sf18.on_engine_cache_snapshot(START_FEN, 20, sf18_infos)
+        stored = cache.get_multipv(START_FEN)
+        assert stored is not None
+        assert stored["depth"] == 20
+        assert stored["engine"] == "Stockfish 18"
+
+        # Subsequent visit with Stockfish 18 hits Tier 1 immediately
+        ed_sf18_next = _DummyEditor(cache)
+        ed_sf18_next.engine_thread.engine_id = "Stockfish 18"
+        ed_sf18_next._request_engine_analysis(START_FEN)
+        assert ed_sf18_next.lbl_engine_source_badge.text() == "· Cache"
+        assert ed_sf18_next.lbl_engine_source_badge.isHidden() is False
+        ed_sf18_next.engine_thread.set_position.assert_not_called()
+        ed_sf18_next.engine_thread.clear_position.assert_called_once()
+
+        # Legacy local entry (engine=None) is also rejected when current engine is known and replaced
+        legacy_cache = EngineCacheService(db_path=str(tmp_path / "legacy_engine_id.db"))
+        try:
+            assert legacy_cache.set_multipv(START_FEN, 25, lines_2pv, source="local", engine_id=None) is True
+            assert legacy_cache.get_multipv(START_FEN)["engine"] is None
+
+            ed_leg = _DummyEditor(legacy_cache)
+            ed_leg.engine_thread.engine_id = "Stockfish 18"
+            ed_leg._request_engine_analysis(START_FEN)
+            assert ed_leg.table_engine.rowCount() == 0
+            assert ed_leg.lbl_engine_source_badge.isHidden() is True
+            ed_leg.engine_thread.set_position.assert_called_once_with(START_FEN, force_restart=True, infinite=False)
+
+            ed_leg.on_engine_cache_snapshot(START_FEN, 20, sf18_infos)
+            replaced = legacy_cache.get_multipv(START_FEN)
+            assert replaced["depth"] == 20
+            assert replaced["engine"] == "Stockfish 18"
+        finally:
+            legacy_cache.close()
+    finally:
+        cache.close()
+
+
+def test_lichess_cloud_eval_expires_after_one_year(qapp, tmp_path):
+    """Cached Lichess Cloud Eval entries expire after 365 days and are rechecked/overwritten."""
+    import datetime
+    import sqlite3
+    from opening_fenix.core.services.cloud_eval_service import is_cloud_eval_expired
+    from opening_fenix.core.services.engine_cache_service import _clean_fen
+
+    clean_start_fen = _clean_fen(START_FEN)
+
+    now = datetime.datetime(2027, 1, 2, 12, 0, 0, tzinfo=datetime.timezone.utc)
+    ts_364 = (now - datetime.timedelta(days=364)).strftime("%Y-%m-%d %H:%M:%S")
+    ts_365 = (now - datetime.timedelta(days=365)).strftime("%Y-%m-%d %H:%M:%S")
+    ts_400 = (now - datetime.timedelta(days=400)).strftime("%Y-%m-%d %H:%M:%S")
+    ts_100 = (now - datetime.timedelta(days=100)).strftime("%Y-%m-%d %H:%M:%S")
+
+    assert is_cloud_eval_expired(ts_364, now=now) is False
+    assert is_cloud_eval_expired(ts_365, now=now) is True
+    assert is_cloud_eval_expired(None, now=now) is True
+    assert is_cloud_eval_expired("", now=now) is True
+    assert is_cloud_eval_expired("not-a-timestamp", now=now) is True
+
+    lines_2pv = [
+        {"uci_moves": ["e2e4", "e7e5"], "cp": 35, "mate": None},
+        {"uci_moves": ["d2d4", "d7d5"], "cp": 28, "mate": None},
+    ]
+
+    cache = EngineCacheService(db_path=str(tmp_path / "cloud_expiry.db"))
+    try:
+        assert cache.set_multipv(START_FEN, 45, lines_2pv, source="lichess_cloud", knodes=50000) is True
+
+        # Backdate to 400 days ago (older than 1 year)
+        conn = sqlite3.connect(str(tmp_path / "cloud_expiry.db"))
+        with conn:
+            conn.execute(
+                "UPDATE engine_evals SET multipv_updated_at = ?, updated_at = ? WHERE fen = ?",
+                (ts_400, ts_400, clean_start_fen),
+            )
+        conn.close()
+        cache._multipv_cache.clear()
+
+        ed_exp = _DummyEditor(cache)
+        ed_exp._request_engine_analysis(START_FEN)
+        assert ed_exp.table_engine.rowCount() == 0
+        assert ed_exp.lbl_engine_source_badge.isHidden() is True
+        ed_exp.cloud_worker.request.assert_called_once()
+        ed_exp.engine_thread.set_position.assert_called_once_with(START_FEN, force_restart=True, infinite=False)
+
+        # Fresh cloud eval (depth 30 < old depth 45) overwrites expired cloud eval and refreshes timestamp
+        req_id = ed_exp._engine_cloud_req_id
+        ed_exp._on_cloud_eval_ready(START_FEN, req_id, {
+            "depth": 30,
+            "knodes": 12000,
+            "source": "lichess_cloud",
+            "multipv_count": 2,
+            "lines": lines_2pv,
+        })
+        refreshed = cache.get_multipv(START_FEN)
+        assert refreshed is not None
+        assert refreshed["source"] == "lichess_cloud"
+        assert refreshed["depth"] == 30
+        assert is_cloud_eval_expired(refreshed["updated_at"]) is False
+
+        # Subsequent visit hits Tier 1 cache immediately
+        ed_fresh = _DummyEditor(cache)
+        ed_fresh._request_engine_analysis(START_FEN)
+        assert ed_fresh.lbl_engine_source_badge.text() == "· Cloud"
+        assert ed_fresh.lbl_engine_source_badge.isHidden() is False
+        ed_fresh.cloud_worker.request.assert_not_called()
+        ed_fresh.engine_thread.set_position.assert_not_called()
+        ed_fresh.engine_thread.clear_position.assert_called_once()
+
+        # Cloud eval from 100 days ago is NOT expired and hits Tier 1 immediately
+        fresh_ts_db = str(tmp_path / "cloud_100d.db")
+        cache_100 = EngineCacheService(db_path=fresh_ts_db)
+        try:
+            assert cache_100.set_multipv(START_FEN, 40, lines_2pv, source="lichess_cloud") is True
+            conn = sqlite3.connect(fresh_ts_db)
+            with conn:
+                conn.execute(
+                    "UPDATE engine_evals SET multipv_updated_at = ?, updated_at = ? WHERE fen = ?",
+                    (ts_100, ts_100, clean_start_fen),
+                )
+            conn.close()
+            cache_100._multipv_cache.clear()
+            ed_100 = _DummyEditor(cache_100)
+            ed_100._request_engine_analysis(START_FEN)
+            assert ed_100.lbl_engine_source_badge.text() == "· Cloud"
+            assert ed_100.lbl_engine_source_badge.isHidden() is False
+            ed_100.cloud_worker.request.assert_not_called()
+            ed_100.engine_thread.set_position.assert_not_called()
+            ed_100.engine_thread.clear_position.assert_called_once()
+        finally:
+            cache_100.close()
+    finally:
+        cache.close()
+
+
 def test_toggle_engine_click_toggles_button_and_respects_disabled(qapp, tmp_path):
     cache = EngineCacheService(db_path=str(tmp_path / "cache.db"))
     try:

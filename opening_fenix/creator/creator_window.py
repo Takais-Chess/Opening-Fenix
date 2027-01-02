@@ -351,6 +351,9 @@ class CreatorWindow(
         # Support dropping .pgn / .zip files onto the Creator window
         self.setAcceptDrops(True)
 
+        # Re-enable updates before showMaximized() so Windows never maps an unpainted blank surface
+        self.setUpdatesEnabled(True)
+
     def _maybe_run_lichess_todo_autostart(self):
         import sys
         if "pytest" in sys.modules or "PYTEST_CURRENT_TEST" in os.environ:
@@ -707,9 +710,16 @@ class CreatorWindow(
         self.toolbar.addWidget(self.btn_resources)
 
         # Repertoire Statistics Button
-        self.btn_stats = QPushButton(tr_ui("creator.toolbar_stats", "📊 Statistiken"))
+        self.btn_stats = QPushButton(tr_ui("creator.toolbar_stats", "Statistiken"))
         self.btn_stats.setProperty("class", "GlassPill")
         self.btn_stats.setFixedHeight(scale(40))
+        stats_icon_path = os.path.join(get_base_path(), "assets", "Icons", "stats_bars.svg")
+        if os.path.exists(stats_icon_path):
+            self._stats_icon = get_theme_adapted_icon(stats_icon_path, 18)
+            self.btn_stats.setIcon(self._stats_icon)
+            self.btn_stats.setIconSize(QSize(scale(18), scale(18)))
+        else:
+            self._stats_icon = QIcon()
         self.repolish(self.btn_stats)
         self.btn_stats.setToolTip(tr_ui("creator.toolbar_stats_tooltip", "Öffne Repertoire-Statistiken & Insights"))
         self.btn_stats.clicked.connect(self.open_repertoire_statistics)
@@ -834,7 +844,8 @@ class CreatorWindow(
         # Lower Right - Tabs
         self.tabs = QTabWidget()
         self.tabs.setUsesScrollButtons(True)
-        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideRight)
+        self.tabs.tabBar().setElideMode(Qt.TextElideMode.ElideNone)
+        self.tabs.tabBar().setExpanding(False)
         self.tabs.setMinimumWidth(scale(260))
         self._last_tab_index = 0
         
@@ -1572,8 +1583,8 @@ class CreatorWindow(
         self._all_tabs = {
             "DETAILS": (self.tab_details, tr_ui("creator.tab_details", "Details")),
             "ANALYSIS": (self.tab_analysis, tr_ui("creator.tab_analysis", "Analyse")),
-            "HOLES": (self.tab_holes, tr_ui("creator.tab_holes", "Suchmodus")),
-            "KONTROLLE": (self.tab_kontrolle, tr_ui("creator.tab_kontrolle", "Rep. Kontrolle")),
+            "HOLES": (self.tab_holes, tr_ui("creator.tab_holes", "Check")),
+            "KONTROLLE": (self.tab_kontrolle, tr_ui("creator.tab_kontrolle", "Kontrollgang")),
             "TRANSPOSITIONS": (self.tab_transpositions, tr_ui("creator.tab_transpositions", "Transpositionen"))
         }
         

@@ -1585,8 +1585,8 @@ class LoginDialog(QDialog):
             logger.critical(f"Crash in create_new_profile: {traceback.format_exc()}")
             QMessageBox.critical(
                 self,
-                "Fehler",
-                f"Profil konnte nicht erstellt werden:\n{e}"
+                tr_ui("common.error", "Error"),
+                tr_ui("login.msg_profile_create_error", "Profile could not be created:\n{error}", error=e),
             )
 
     def request_creator(self):

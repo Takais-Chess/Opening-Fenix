@@ -97,6 +97,10 @@ def test_select_next_jobs_deduplicates_per_window():
     nxt = runner.select_next_jobs(state, "gemini-weekly", "2026-12-22T06:00:00Z", max_jobs=2)
     assert nxt == ["maintainability", "test-gaps"]
 
+    state["completed_by_window"][wkey] = ["perf-qa", "visual-qa", "maintainability", "test-gaps"]
+    assert "docs-audit" in runner.QA_JOBS
+    assert runner.select_next_jobs(state, "gemini-weekly", "2026-12-22T06:00:00Z") == ["docs-audit"]
+
     # New reset window starts fresh
     fresh = runner.select_next_jobs(state, "gemini-weekly", "2026-12-29T06:00:00Z")
     assert fresh == ["perf-qa"]

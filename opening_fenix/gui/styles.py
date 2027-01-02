@@ -1,8 +1,8 @@
 import os
 import re
-from PyQt6.QtCore import QObject, QEvent
+from PyQt6.QtCore import QObject, QEvent, Qt
 from PyQt6.QtGui import QIcon, QPalette, QColor
-from PyQt6.QtWidgets import QComboBox, QAbstractSpinBox, QSlider
+from PyQt6.QtWidgets import QComboBox, QAbstractSpinBox, QSlider, QWidget
 from opening_fenix.core.utils import get_base_path
 from opening_fenix.gui.scaling import scale
 
@@ -342,6 +342,19 @@ def get_dark_global_stylesheet() -> str:
         background-color: #262b35;
         color: #f1f5f9;
     }}
+    QTabBar QToolButton {{
+        background-color: #262b35;
+        border: 1px solid #353b48;
+        color: #f1f5f9;
+    }}
+    QTabBar QToolButton:hover {{
+        background-color: #323846;
+    }}
+    QTabBar QToolButton:disabled {{
+        background-color: #1c2026;
+        border-color: #2a2f3a;
+        color: #6b7280;
+    }}
     QCheckBox, QRadioButton {{
         color: #e5e7eb;
     }}
@@ -641,6 +654,31 @@ def setup_app_palette(app, dark_mode=None):
             app._tooltip_fix_filter = flt
         except Exception as e:
             logger.debug(f"Could not install global tooltip fix filter: {e}")
+
+    # Install app-wide filter so tooltips also appear when hovering over inactive windows
+    if hasattr(app, "installEventFilter") and not getattr(app, "_always_show_tooltips_filter", None):
+        try:
+            class _AlwaysShowTooltipsFilter(QObject):
+                def eventFilter(self, obj, event):
+                    if event.type() == QEvent.Type.Show and isinstance(obj, QWidget) and obj.isWindow():
+                        try:
+                            obj.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+                        except Exception:
+                            pass
+                    return False
+
+            tt_flt = _AlwaysShowTooltipsFilter(app)
+            app.installEventFilter(tt_flt)
+            app._always_show_tooltips_filter = tt_flt
+        except Exception as e:
+            logger.debug(f"Could not install always-show-tooltips filter: {e}")
+
+    if hasattr(app, "topLevelWidgets"):
+        for w in app.topLevelWidgets():
+            try:
+                w.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips, True)
+            except Exception:
+                pass
 
     # Install app-wide filter disabling scroll-wheel changes on input controls by default
     install_global_no_wheel_filter(app)
@@ -1725,6 +1763,27 @@ def get_creator_window_style():
     QTabBar::tab:hover:!selected {{
         background: rgba(255, 255, 255, 0.3);
     }}
+    QTabBar::scroller {{
+        width: {scale(44)}px;
+    }}
+    QTabBar::tear {{
+        width: 0px;
+        border: none;
+        image: none;
+    }}
+    QTabBar QToolButton {{
+        background: rgba(255, 255, 255, 0.55);
+        border: 1px solid {COLORS['glass_border']};
+        border-radius: {scale(8)}px;
+        margin: {scale(2)}px {scale(1)}px;
+    }}
+    QTabBar QToolButton:hover {{
+        background: rgba(255, 255, 255, 0.85);
+    }}
+    QTabBar QToolButton:disabled {{
+        background: rgba(255, 255, 255, 0.25);
+        border-color: rgba(0, 0, 0, 0.08);
+    }}
 
     QPushButton[class="SymbolButton"] {{
         background-color: {COLORS['glass_bg']};
@@ -2618,6 +2677,19 @@ def get_bw_glass_style():
     QTabBar::tab:selected {{
         background-color: #262b35;
         color: #f1f5f9;
+    }}
+    QTabBar QToolButton {{
+        background-color: #262b35;
+        border: 1px solid #353b48;
+        color: #f1f5f9;
+    }}
+    QTabBar QToolButton:hover {{
+        background-color: #323846;
+    }}
+    QTabBar QToolButton:disabled {{
+        background-color: #1c2026;
+        border-color: #2a2f3a;
+        color: #6b7280;
     }}
     QSlider::groove:horizontal, QSlider::add-page:horizontal {{
         background: #353b48;

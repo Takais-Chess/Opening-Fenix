@@ -782,3 +782,112 @@ def test_token_username_auto_added_and_sync_handoff(qtbot):
         pog._TOKEN_USERNAME_CACHE.pop("lip_test_token_123", None)
         tm.close()
         rm.close()
+
+
+def test_deviations_ordered_most_recent_first_including_after_rescan(mock_user_dir):
+    """Pending deviations are ordered by played_at descending (newest game = #1), including after rescan."""
+    db_path = os.path.join(get_user_dir(), "profiles", "OrderProf.db")
+    os.makedirs(os.path.dirname(db_path), exist_ok=True)
+    db = DatabaseManager(db_path, base=UserBase)
+    sess = db.get_session()
+    try:
+        t_morning = datetime.datetime(2026, 12, 29, 10, 0, 0)
+        t_evening = datetime.datetime(2026, 12, 29, 19, 0, 0)
+
+        # Two deviations on the same day at different timestamps
+        d_morning = UserDeviationItem(
+            repertoire_name="TestRepo",
+            fen="fen_morning",
+            expected_uci="e2e4",
+            expected_san="e4",
+            last_played_uci="d2d4",
+            last_played_san="d4",
+            status="pending",
+            last_seen_at=t_morning,
+        )
+        d_evening = UserDeviationItem(
+            repertoire_name="TestRepo",
+            fen="fen_evening",
+            expected_uci="g1f3",
+            expected_san="Nf3",
+            last_played_uci="b1c3",
+            last_played_san="Nc3",
+            status="pending",
+            last_seen_at=t_evening,
+        )
+        sess.add_all([d_morning, d_evening])
+        sess.commit()
+
+        ordered = game_deviation_service.get_pending_user_deviations(sess)
+        assert [r["fen"] for r in ordered] == ["fen_evening", "fen_morning"]
+
+        # Seed two already-cached games for the morning deviation where the newer game is from 20:00
+        t_latest = datetime.datetime(2026, 12, 29, 20, 0, 0)
+        g_old = OnlineGameRecord(
+            platform="lichess",
+            username="alice",
+            external_game_id="g_old",
+            played_at=t_morning,
+            user_color="w",
+            opponent_name="OppOld",
+            time_control="blitz",
+            result="loss",
+            game_url="https://lichess.org/g_old",
+            uci_moves=["e2e4", "e7e5"],
+        )
+        g_new = OnlineGameRecord(
+            platform="lichess",
+            username="alice",
+            external_game_id="g_new",
+            played_at=t_latest,
+            user_color="w",
+            opponent_name="OppNew",
+            time_control="blitz",
+            result="loss",
+            game_url="https://lichess.org/g_new",
+            uci_moves=["e2e4", "e7e5"],
+        )
+        analysis = game_deviation_service.GameAnalysisResult(
+            matched_repertoire="TestRepo",
+            deviation_type="user",
+            in_book_plies=2,
+            deviation_ply=3,
+            deviation_fen="fen_morning",
+            played_uci="d2d4",
+            played_san="d4",
+            expected_uci="e2e4",
+            expected_san="e4",
+        )
+        # First insert both games as cached rows without updating the deviation
+        sess.add(ImportedGame(
+            platform="lichess", username="alice", external_game_id="g_old",
+            played_at=t_morning, user_color="w", opponent_name="OppOld",
+            time_control="blitz", result="loss", game_url="https://lichess.org/g_old",
+            matched_repertoire="TestRepo", deviation_type="user",
+        ))
+        new_row = ImportedGame(
+            platform="lichess", username="alice", external_game_id="g_new",
+            played_at=t_latest, user_color="w", opponent_name="OppNew",
+            time_control="blitz", result="loss", game_url="https://lichess.org/g_new",
+            matched_repertoire="TestRepo", deviation_type="user",
+        )
+        sess.add(new_row)
+        sess.flush()
+        d_morning.occurrences = 2
+        sess.commit()
+
+        # Re-evaluating cached games oldest-first must update last_seen_at/last_game_id without double-counting
+        game_deviation_service._upsert_game_and_deviation(sess, g_old, analysis, re_evaluate_existing=True)
+        game_deviation_service._upsert_game_and_deviation(sess, g_new, analysis, re_evaluate_existing=True)
+        sess.commit()
+
+        sess.refresh(d_morning)
+        assert d_morning.last_seen_at == t_latest
+        assert d_morning.last_game_id == new_row.id
+        assert d_morning.occurrences == 2
+
+        ordered_after = game_deviation_service.get_pending_user_deviations(sess)
+        assert [r["fen"] for r in ordered_after] == ["fen_morning", "fen_evening"]
+    finally:
+        sess.close()
+        db.close()

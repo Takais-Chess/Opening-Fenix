@@ -2199,7 +2199,13 @@ class TaskCenterDialog(QDialog):
                     pb.setFormat("-")
 
         self.pb_batch_overall.setValue(0)
-        self.lbl_batch_overall.setText(f"Starte Wartung für {len(selected_repos)} Repertoires...")
+        self.lbl_batch_overall.setText(
+            tr_ui(
+                "task_center.msg_starting_maintenance",
+                "Starting maintenance for {count} repertoire(s)...",
+                count=len(selected_repos),
+            )
+        )
         job = BatchMaintenanceJob(repo_configs, tasks, eng_settings)
         self.tm.enqueue(job)
 
@@ -2362,7 +2368,13 @@ class TaskCenterDialog(QDialog):
         if sip.isdeleted(self):
             return
         self.lbl_batch_overall.setText(
-            f"Gesamtfortschritt ({completed_count}/{total_count} Repertoires fertig) — Zuletzt: {last_name} ✓"
+            tr_ui(
+                "task_center.lbl_batch_overall_progress",
+                "Overall progress ({completed}/{total} repertoires done) — Last: {name} ✓",
+                completed=completed_count,
+                total=total_count,
+                name=last_name,
+            )
         )
 
     def _on_batch_repo_status(self, job, name: str, task_type: str, pct: int, status_text: str):

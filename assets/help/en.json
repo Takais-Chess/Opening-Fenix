@@ -64,7 +64,7 @@
           ],
           "bullets": [
             "Trainer: Practice due moves, learn new lines, and track your progress.",
-            "Creator (✏️ button or C): Edit moves, write comments, draw arrows, manage levels, and find missing opponent replies (repertoire holes) in the Search Mode / HOLES tab (hidden by default—enable it with the + tab button). Clicking ✏️ opens the starting position; click a move in the Notation panel to jump straight to that position."
+            "Creator (✏️ button or C): Edit moves, write comments, draw arrows, manage levels, and find missing opponent replies (repertoire holes) in the Checks / HOLES tab (hidden by default—enable it with the + tab button). Clicking ✏️ opens the starting position; click a move in the Notation panel to jump straight to that position."
           ]
         },
         {
@@ -885,6 +885,7 @@
         "delete level",
         "candidate moves",
         "rep. control",
+        "audit",
         "shortcuts"
       ],
       "related": [
@@ -907,7 +908,7 @@
             "Repertoire Identity & Levels — Click ⚙ Settings in the Creator toolbar to jump straight to Repertoire Identity & Levels. There you can rename the course, edit its description (with spell check), set Comment Language, choose Your Color (note: changing color doesn't immediately flip an already-open Creator board), set Prio-Score ELO (Low, Mid, High, or Masters — picks the Lichess group used for move priorities, separate from a level's Trainer Target Elo), upload a cover image (PNG/JPG), view course stats, manage Levels, or permanently delete the repertoire in the Danger Zone.",
             "Toolbar & file drop — The top bar gives quick access to Active Repertoire, ⚙ Settings, Variation Tree, Lichess, Resources, and Statistics (you can also drag and drop .pgn or .zip files onto the Creator).",
             "Candidate Moves table — Shows Move, Prio, Pos-Prio, Comment, and Level, always sorted highest Prio first. A 6th Active column appears only on your turn when there are 2 or more candidate moves (it's hidden on opponent turns and single-move positions). Toggle Show Move Arrows in the header for priority-scaled arrows, and see Priorities for how Prio and Pos-Prio work (on opponent turns, Pos-Prio shows Lichess frequency or relative share).",
-            "Bottom-right tabs — Fresh installs show Details (comments, eval symbols, translation, and up to 3 variation names), Analysis, and Transpositions by default. Search Mode (Hole Finder) and Rep. Control are hidden by default. Click the + tab at the right end of the tab bar (or open Settings → Creator → Workspace & Editor) to show or hide tabs; right-click any tab to hide it. At least one tab always stays visible."
+            "Bottom-right tabs — Fresh installs show Details (comments, eval symbols, translation, and up to 3 variation names), Analysis, and Transpositions by default. Checks (Hole Finder) and Audit are hidden by default. Click the + tab at the right end of the tab bar (or open Settings → Creator → Workspace & Editor) to show or hide tabs; right-click any tab to hide it. At least one tab always stays visible."
           ],
           "diagram": "creator_workspace_layout"
         },
@@ -987,6 +988,7 @@
         "missing moves",
         "recommendation",
         "search mode",
+        "checks",
         "missing opponent moves",
         "unanswered moves",
         "level promotion",
@@ -1011,12 +1013,12 @@
         {
           "heading": "All 5 Search Modes at a Glance",
           "paragraphs": [
-            "Search Mode (the **HOLES** tab in Repertoire Creator) is hidden on fresh installs — enable it from the **`+` tab menu** (or workspace settings). It opens on an **Overview** screen with all five modes and shared filters, and running any mode switches to the **Results** view.",
+            "Checks (the **HOLES** tab in Repertoire Creator) is hidden on fresh installs — enable it from the **`+` tab menu** (or workspace settings). It opens on an **Overview** screen with all five modes and shared filters, and running any mode switches to the **Results** view.",
             "This is separate from the *Transpositions* tab's \"Search Modes\". If your Lichess data coverage is missing or low, a warning banner lets you open the Task Center to download more."
           ],
           "table": {
             "headers": [
-              "Search Mode",
+              "Checks",
               "What It Finds",
               "Best Used When"
             ],
@@ -1054,8 +1056,8 @@
           "heading": "Filters & Settings",
           "bullets": [
             "**Variation & \"Up to move:\":** *Variation* filters by your assigned variation tags (1–3). **Up to move:** uses fixed presets from **≤ 5** to **≤ 20 moves** plus **All Moves** (not a custom half-move number). Changing either filter re-scans immediately in *Unanswered Moves* and *Level Health*, but in the other three modes you need to click **Search** again. Filter choices stay synced between Overview and Results.",
-            "**Popularity Threshold (`Min. Pop.` / `Max. Pop.`):** Measures **cumulative reach probability** from move 1 — not how often an opponent picks the reply at that single position (for example, a 10% position × a 5% reply = **0.5%**, so it is hidden at the default **1.0%** setting). In **Missing Opponent Moves**, choose **All (Top 50)** or **0.1%–10.0%** (default **1.0%**). The same threshold also powers **Level Promotion** (**Min. Pop.:** moves at or above the threshold) and **Level Demotion** (**Max. Pop.:** moves at or below it, including moves with no frequency data), without *Top 50*. It is hidden in **Unanswered Moves**. If your active Elo bracket has no cached Lichess data, Search Mode falls back to another available rating range and shows a notice.",
-            "**Settings Gear / \"Rules\" Button:** Open it via the **gear icon** in the **Results** header (or **Rules** on the *Missing Opponent Moves* card on Overview). **Engine Depth** (default **18**) and **Recommendation Rules** apply *only* to Missing Opponent Moves: the **blunder rule (eval loss)** runs first (enabled by default at **≥ 2.00 pawns**, recommending your deepest level with **★**), before per-level popularity thresholds (defaults: **L1 1.0%, L2 0.5%, L3 0.1%, L4+ 0.05%**). Without a configured engine, only popularity rules run. **Ignored positions** shows a count and a **Reset** button to clear ignored entries at once (there is no list to restore individual positions)."
+            "**Popularity Threshold (`Min. Pop.` / `Max. Pop.`):** Measures **cumulative reach probability** from move 1 — not how often an opponent picks the reply at that single position (for example, a 10% position × a 5% reply = **0.5%**, so it is hidden at the default **1.0%** setting). In **Missing Opponent Moves**, choose **All (Top 50)** or **0.1%–10.0%** (default **1.0%**). The same threshold also powers **Level Promotion** (**Min. Pop.:** moves at or above the threshold) and **Level Demotion** (**Max. Pop.:** moves at or below it, including moves with no frequency data), without *Top 50*. It is hidden in **Unanswered Moves**. If your active Elo bracket has no cached Lichess data, Checks falls back to another available rating range and shows a notice.",
+            "**Settings Gear / \"Rules\" Button:** Open it via the **gear icon** in the **Results** header (or **Rules** on the *Missing Opponent Moves* card on Overview). **Engine Depth** (default **18**) and **Recommendation Rules** apply *only* to Missing Opponent Moves: the **blunder rule (eval loss)** runs first (enabled by default at **≥ 2.00 pawns**, recommending your deepest level with **★**), before per-level popularity thresholds (defaults: **L1 1.0%, L2 0.3%, L3 0.1%, L4+ 0.05%**). Without a configured engine, only popularity rules run. **Ignored positions** shows a count and a **Reset** button to clear ignored entries at once (there is no list to restore individual positions)."
           ]
         },
         {
@@ -1064,14 +1066,14 @@
             "**Add Missing Moves (`+ L1`, `+ L2`, …):** Adds the reply (★ marks the recommended level), removes the row, and switches to the **Analysis** tab (enabling it if hidden).",
             "**Answer Dead Ends (`Find answer →`):** Jumps straight to the position in the **Analysis** tab (enabling it if hidden).",
             "**Ignore (`×`):** Ignoring a position is **per-mode** across all 5 Search Modes and Transpositions — hiding it in one mode does **not** hide it in any other mode. A **5-second Undo** bar appears right after ignoring; later, use **Reset** in Settings to restore ignored positions.",
-            "**Promote / Demote Rows:** Click a row to preview it on the board without leaving Search Mode. Applying a change runs with **no automatic backup**: promotions also pull up the earlier moves needed to reach the line (plus forced single-move follow-ups), and all affected rows clear from the list.",
+            "**Promote / Demote Rows:** Click a row to preview it on the board without leaving Checks. Applying a change runs with **no automatic backup**: promotions also pull up the earlier moves needed to reach the line (plus forced single-move follow-ups), and all affected rows clear from the list.",
             "**Level Health Repairs:** **Group by root causes** is on by default so you aren't overwhelmed by follow-up isolated moves. Per-row fixes run **without** an automatic backup. **Safely fix all** creates a backup first and defaults to **\"Review gaps manually (only fix isolated moves)\"**, leaving structural gaps untouched unless you choose a gap-repair option."
           ]
         }
       ],
-      "sidebar_title": "Search Mode (Hole Finder)",
-      "summary": "Search Mode (the HOLES tab) audits your repertoire with five specialized modes: missing opponent moves, unanswered dead ends, level promotions, level demotions, and level health.",
-      "title": "Search Mode (Hole Finder) – All 5 Modes Explained"
+      "sidebar_title": "Checks (Hole Finder)",
+      "summary": "Checks (the HOLES tab) audits your repertoire with five specialized modes: missing opponent moves, unanswered dead ends, level promotions, level demotions, and level health.",
+      "title": "Checks (Hole Finder) – All 5 Modes Explained"
     },
     {
       "category": "creator",
@@ -1189,7 +1191,7 @@
           "heading": "How a Control Session Works",
           "paragraphs": [
             "Instead of clicking randomly through your repertoire tree, Repertoire Control jumps you to the nearest unchecked position in your chosen scope. (This is a Creator audit tool, separate from daily Due Moves practice and Online Game Review.)",
-            "The tab is hidden by default on a fresh install: click + on the Creator panel tab bar to enable Rep. Control, or turn on ✅ Control (Variation Filtering) in Settings → Workspace & Editor."
+            "The tab is hidden by default on a fresh install: click + on the Creator panel tab bar to enable Audit, or turn on ✅ Audit (Repertoire Review) in Settings → Workspace & Editor."
           ],
           "bullets": [
             "1. Choose your Review Level (default: All Levels (1–99)) and optionally narrow Variation (default: All Variations). Levels are cumulative—picking Level 2 covers active moves reachable through Levels 1 and 2, skipping deactivated lines and higher-numbered levels. Both dropdowns lock once a session starts, even while paused; end the session to change them.",
@@ -1209,8 +1211,8 @@
           ]
         }
       ],
-      "sidebar_title": "Repertoire Control",
-      "summary": "Repertoire Control (the Rep. Control tab) helps you systematically audit every active position in a chosen Review Level and Variation. Positions are marked reviewed automatically as you view them or save edits, with session progress you can pause and resume.",
+      "sidebar_title": "Audit (Repertoire Control)",
+      "summary": "Repertoire Control (the Audit tab) helps you systematically audit every active position in a chosen Review Level and Variation. Positions are marked reviewed automatically as you view them or save edits, with session progress you can pause and resume.",
       "title": "Repertoire Control – Systematic Review"
     },
     {

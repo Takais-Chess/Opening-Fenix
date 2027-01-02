@@ -17,10 +17,15 @@ import chess.engine
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from opening_fenix.core.logger import logger
-from opening_fenix.core.services.engine_cache_service import _clean_fen
+from opening_fenix.core.services.engine_cache_service import (
+    CLOUD_EVAL_MAX_AGE_DAYS,
+    _clean_fen,
+    is_cloud_eval_expired,
+)
 from opening_fenix.core.services.lichess_service import clean_lichess_token
 
 LICHESS_CLOUD_EVAL_URL = "https://lichess.org/api/cloud-eval"
+CLOUD_EVAL_DEPTH_BUFFER = 5
 _NOT_FOUND_TTL_SECONDS = 30.0 * 60.0
 _MAX_NOT_FOUND_ENTRIES = 4096
 _RATE_LIMIT_COOLDOWN_SECONDS = 60.0

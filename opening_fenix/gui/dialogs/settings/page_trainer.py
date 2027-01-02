@@ -662,7 +662,11 @@ class TrainerPagesMixin:
                     self.main_window.refresh_repertoire_buttons()
                 if hasattr(self.main_window, '_do_update_stats_display'):
                     self.main_window._do_update_stats_display()
-            QMessageBox.information(self, tr_ui("settings.reset_title", "Fortschritt zurücksetzen"), "Trainingsfortschritt erfolgreich zurückgesetzt.")
+            QMessageBox.information(
+                self,
+                tr_ui("settings.reset_title", "Reset Progress"),
+                tr_ui("settings.msg_training_progress_reset", "Training progress reset successfully."),
+            )
 
     # ─── PAGE 3.2: Training Behavior (Trainer) ──────────────────────────────
 

@@ -341,7 +341,14 @@ class MaintenancePageMixin:
             cb = self._get_row_checkbox(r)
             if cb and cb.isChecked():
                 selected += 1
-        self.lbl_m_repo_count.setText(f"Ausgewählt: {selected} von {total} Repertoires")
+        self.lbl_m_repo_count.setText(
+            tr_ui(
+                "maintenance.lbl_selected_count",
+                "Selected: {selected} of {total} repertoires",
+                selected=selected,
+                total=total,
+            )
+        )
 
     def _select_all_maintenance(self, checked: bool):
         for r in range(self.main_table.rowCount()):
@@ -489,7 +496,11 @@ class MaintenancePageMixin:
         }
 
         if not any(tasks.values()):
-            QMessageBox.warning(self, tr_ui("repo_settings.title", "Wartung"), "Bitte mindestens eine Aufgabe auswählen.")
+            QMessageBox.warning(
+                self,
+                tr_ui("repo_settings.title", "Maintenance"),
+                tr_ui("maintenance.msg_select_at_least_one_task", "Please select at least one task."),
+            )
             return
 
         engine_path = self.get_config().get("engine_path", "")
@@ -531,38 +542,65 @@ class MaintenancePageMixin:
                     pb.setRange(0, total_tasks_count)
                     pb.setValue(0)
                     pb.setFormat(f"0/{total_tasks_count} {tr_ui('repo_settings.progress_done', 'erledigt')}")
-                    pb.setToolTip(f"0 von {total_tasks_count} Aufgaben erledigt")
+                    pb.setToolTip(tr_ui("maintenance.tip_tasks_done_zero", "0 of {total} tasks done", total=total_tasks_count))
 
                 cell_a = self._get_row_dual_cell(r, 3)
                 if cell_a:
                     if tasks.get('engine') and tasks.get('transpositions'):
-                        cell_a.setToolTip(f"In Warteschlange (Analyse: Tiefe {depth}, Überleitungen: Tiefe {transpos_depth})")
+                        cell_a.setToolTip(
+                            tr_ui(
+                                "maintenance.tip_queued_both",
+                                "Queued (Analysis: Depth {analysis_depth}, Transpositions: Depth {transpos_depth})",
+                                analysis_depth=depth,
+                                transpos_depth=transpos_depth,
+                            )
+                        )
                     elif tasks.get('engine'):
                         cell_a.setToolTip(tr_ui("repo_settings.engine_queued_tooltip", "In Warteschlange für Analyse (Ziel-Tiefe: {depth})", depth=depth))
                     elif tasks.get('transpositions'):
-                        cell_a.setToolTip(f"In Warteschlange für Überleitungen (Ziel-Tiefe: {transpos_depth})")
+                        cell_a.setToolTip(
+                            tr_ui(
+                                "maintenance.tip_queued_transpos",
+                                "Queued for Transpositions (Target depth: {transpos_depth})",
+                                transpos_depth=transpos_depth,
+                            )
+                        )
 
                 cell_c = self._get_row_dual_cell(r, 4)
                 if cell_c and tasks.get('lichess'):
-                    cell_c.setToolTip("In Warteschlange für Lichess-Import")
+                    cell_c.setToolTip(tr_ui("maintenance.tip_queued_lichess", "Queued for Lichess import"))
             else:
                 if pb:
                     pb.setValue(0)
                     pb.setFormat("-")
-                    pb.setToolTip("Nicht für Wartung ausgewählt")
+                    pb.setToolTip(tr_ui("maintenance.tip_not_selected", "Not selected for maintenance"))
 
         self.m_thread = MaintenanceThread(configs, tasks, settings)
         self.pb_m_overall.setRange(0, len(configs))
         self.pb_m_overall.setValue(0)
-        self.lbl_m_overall.setText(f"Starte parallele Wartung für {len(configs)} Repertoires...")
-        self.btn_start_batch.setText(tr_ui("repo_settings.btn_stop_batch_run", "🛑 Wartungs-Batch stoppen"))
+        self.lbl_m_overall.setText(
+            tr_ui(
+                "maintenance.msg_starting_parallel",
+                "Starting parallel maintenance for {count} repertoire(s)...",
+                count=len(configs),
+            )
+        )
+        self.btn_start_batch.setText(tr_ui("repo_settings.btn_stop_batch_run", "🛑 Stop maintenance batch"))
         self.start_loading_animation()
 
         # Overall progress: (completed_count, total_repos, last_completed_name)
         self.m_thread.overall_progress_signal.connect(
             lambda c, t, n: (
                 self.pb_m_overall.setValue(c),
-                self.lbl_m_overall.setText(f"Gesamtfortschritt ({c}/{t}): {n} erledigt ✓")
+                self.lbl_m_overall.setText(
+                    tr_ui(
+                        "maintenance.lbl_overall_progress",
+                        "Overall progress ({current}/{total}): {name} done ✓",
+                        current=c,
+                        total=t,
+                        name=n,
+                    )
+                ),
             )
         )
 

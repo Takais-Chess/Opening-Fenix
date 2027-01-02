@@ -3487,7 +3487,11 @@ class MainWindow(QMainWindow):
         if os.path.exists(path):
             os.startfile(path)
         else:
-            QMessageBox.warning(self, tr_ui("main.dlg_folder_not_found_title", "Ordner nicht gefunden"), f"Der Repertoire-Ordner konnte nicht gefunden werden:\n{path}")
+            QMessageBox.warning(
+                self,
+                tr_ui("main.dlg_folder_not_found_title", "Folder not found"),
+                tr_ui("main.dlg_folder_not_found_text", "The repertoire folder could not be found:\n{path}", path=path),
+            )
 
     def repolish(self, widget):
         if widget:
